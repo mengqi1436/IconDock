@@ -505,7 +505,6 @@ impl UiState {
         self.search_selected = 0;
         // 先把命中项的静态信息取出来（含图标键），再统一走可变的图标请求
         struct Pending {
-            lib: usize,
             name: String,
             invalid: bool,
             key: IconKey,
@@ -522,7 +521,6 @@ impl UiState {
                 .and_then(|d| d.icon.clone())
                 .unwrap_or_default();
             pendings.push(Pending {
-                lib,
                 name: item.name.clone(),
                 invalid: item.invalid,
                 key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
@@ -530,10 +528,12 @@ impl UiState {
             });
         }
         let mut models = Vec::with_capacity(pendings.len());
-        for p in pendings {
+        for (position, p) in pendings.into_iter().enumerate() {
             let (icon, has_icon) = self.icon_or_request(&p.key, Some(p.target));
             models.push(SearchHit {
-                index: p.lib as i32,
+                // 结果在列表里的位置。界面高亮、上下键、回车启动都按它对齐，
+                // 与 hits_library_index 的下标是同一个数；应用库里的下标只在 Rust 侧用
+                index: position as i32,
                 name: p.name.into(),
                 icon,
                 has_icon,
@@ -1182,7 +1182,6 @@ impl UiState {
         self.add_shown = indices.clone();
         // 先把命中项的静态信息取出来，再统一走可变的图标请求（与搜索覆盖层同法）
         struct Pending {
-            lib: usize,
             name: String,
             type_label: &'static str,
             selected: bool,
@@ -1202,7 +1201,6 @@ impl UiState {
                 .and_then(|d| d.icon.clone())
                 .unwrap_or_default();
             pendings.push(Pending {
-                lib,
                 name: item.name.clone(),
                 type_label: type_name(&item.target),
                 selected: self.add_view.selected.contains(&lib),
@@ -1220,7 +1218,9 @@ impl UiState {
             let identity = pending.key.identity.clone();
             let (icon, has_icon) = self.icon_or_request(&pending.key, Some(pending.target));
             let entry = crate::AddItem {
-                index: pending.lib as i32,
+                // 在筛选结果里的位置：点击时逻辑侧拿它去查 add_shown。
+                // 没有筛选时它恰好等于应用库下标，所以填错时平时看不出来
+                index: i as i32,
                 name: pending.name.into(),
                 icon,
                 has_icon,
