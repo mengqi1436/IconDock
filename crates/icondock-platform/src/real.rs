@@ -58,6 +58,10 @@ impl Platform for RealPlatform {
         crate::fullscreen::foreground_process_name()
     }
 
+    fn foreground_is_ours(&self) -> bool {
+        crate::fullscreen::foreground_is_ours()
+    }
+
     fn monitors(&self) -> PlatformResult<Vec<Monitor>> {
         crate::monitors::monitors()
     }

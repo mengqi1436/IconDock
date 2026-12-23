@@ -34,6 +34,8 @@ pub struct FakeState {
     pub fullscreen: bool,
     /// 前台进程的可执行文件名，与 `fullscreen` 无关，可以分别安排
     pub foreground_process: Option<String>,
+    /// 前台窗口是不是本进程的（面板弹出的菜单、对话框算，别的程序不算）
+    pub foreground_ours: bool,
     pub monitors: Vec<Monitor>,
     pub cursor: Option<Point>,
     pub desktop_icons_hidden: bool,
@@ -62,6 +64,7 @@ impl Default for FakeState {
             icons: HashMap::new(),
             fullscreen: false,
             foreground_process: Some("explorer.exe".to_owned()),
+            foreground_ours: false,
             // 一块 1920x1080、缩放 100% 的主屏
             monitors: vec![Monitor {
                 bounds: Rect {
@@ -194,6 +197,10 @@ impl Platform for FakePlatform {
 
     fn foreground_process_name(&self) -> Option<String> {
         lock(&self.state).foreground_process.clone()
+    }
+
+    fn foreground_is_ours(&self) -> bool {
+        lock(&self.state).foreground_ours
     }
 
     fn monitors(&self) -> PlatformResult<Vec<Monitor>> {
@@ -409,6 +416,19 @@ mod tests {
             ))
         );
         assert!(!platform.ran_tool(SystemTool::Hibernate));
+    }
+
+    #[test]
+    fn foreground_ownership_follows_the_arranged_scene() {
+        // 默认前台是别的程序
+        let platform = FakePlatform::new(FakeState::default());
+        assert!(!platform.foreground_is_ours());
+        // 安排成"前台是面板弹出的菜单"
+        let platform = FakePlatform::new(FakeState {
+            foreground_ours: true,
+            ..Default::default()
+        });
+        assert!(platform.foreground_is_ours());
     }
 
     #[test]

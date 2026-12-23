@@ -1,4 +1,5 @@
-//! 直接面向窗口的几个调用：取前台、系统背景、深色模式。应用层在界面线程上调用。
+//! 直接面向窗口的几个调用：取前台、系统背景、深色模式、启动失败的提示框。
+//! 应用层在界面线程上调用。
 //!
 //! 窗口句柄用 `isize` 传，这样 `windows` crate 的类型不会进入应用层。
 
@@ -23,6 +24,23 @@ pub enum Backdrop {
     None,
     Mica,
     Acrylic,
+}
+
+/// 弹一个系统的错误提示框，置顶显示。发布版没有控制台，启动失败时如果不弹这个框，
+/// 用户只会看到"托盘图标没出现"，什么线索都没有。只在这种不告诉用户就无从排查的地方用。
+pub fn show_error_box(title: &str, message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+    // 安全性：模态显示一个系统对话框，直到用户点"确定"；不读写任何状态
+    unsafe {
+        MessageBoxW(
+            None,
+            &windows::core::HSTRING::from(message),
+            &windows::core::HSTRING::from(title),
+            MB_ICONERROR | MB_OK | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
 }
 
 /// 把窗口设为前台窗口，返回是否成功。

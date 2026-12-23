@@ -26,7 +26,7 @@ mod window;
 
 pub use real::RealPlatform;
 pub use single_instance::{acquire_single_instance, ShowRequestListener, SingleInstanceGuard};
-pub use window::{set_backdrop, set_dark_mode, set_foreground_window, Backdrop};
+pub use window::{set_backdrop, set_dark_mode, set_foreground_window, show_error_box, Backdrop};
 
 /// 进程级的初始化，程序启动后要最先调用：声明按显示器感知 DPI，之后拿到的坐标才
 /// 都是物理像素。重复调用或被程序清单固定时失败，直接忽略。

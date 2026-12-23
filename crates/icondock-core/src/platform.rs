@@ -173,6 +173,10 @@ pub trait Platform: Send + Sync {
     /// 前台窗口所属进程的可执行文件名，不含路径，例如 `explorer.exe`。取不到时返回 `None`。
     fn foreground_process_name(&self) -> Option<String>;
 
+    /// 当前前台窗口是不是本进程的。面板因自己的右键菜单、文件对话框、添加窗口失去前台时
+    /// 用它判断这次失焦不算"点到了别处"（方案 7.2）。查询失败按"不是"处理。
+    fn foreground_is_ours(&self) -> bool;
+
     /// 当前的显示器列表。至少有一块，其中恰好有一块是主屏。
     fn monitors(&self) -> PlatformResult<Vec<Monitor>>;
 
@@ -241,6 +245,7 @@ pub fn contract_violations(platform: &dyn Platform) -> Vec<String> {
     // 只要求不 panic
     let _ = platform.foreground_is_fullscreen();
     let _ = platform.foreground_process_name();
+    let _ = platform.foreground_is_ours();
     let _ = platform.cursor_position();
 
     problems

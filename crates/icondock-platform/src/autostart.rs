@@ -35,6 +35,11 @@ pub(crate) fn set_autostart_enabled(enabled: bool) -> PlatformResult<()> {
         registry::close_key(hkey);
         result
     } else {
+        // 值本来就不在时不必申请写权限。以写权限打开自启动键这个动作本身就会被一些
+        // 安全软件拦截或报警（本机实测返回"拒绝访问"），从没开过自启的用户不该看到失败
+        if !autostart_enabled()? {
+            return Ok(());
+        }
         let hkey = registry::open_key(RUN_KEY, windows::Win32::System::Registry::KEY_SET_VALUE)?;
         let name = windows::core::HSTRING::from(VALUE_NAME);
         // 安全性：RegDeleteValueW 只读参数

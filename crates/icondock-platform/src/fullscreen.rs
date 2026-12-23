@@ -73,6 +73,23 @@ pub(crate) fn foreground_is_fullscreen() -> bool {
     }
 }
 
+/// 当前前台窗口是不是本进程的。没有前台窗口或查询失败都按"不是"处理。
+///
+/// 面板自己的右键菜单、文件对话框、添加窗口都是本进程的窗口：它们抢走前台时面板会
+/// 收到失焦事件，但用户并没有点去别处，界面层据此不隐藏面板（方案 7.2）。
+pub(crate) fn foreground_is_ours() -> bool {
+    // 安全性：只读窗口归属
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid == GetCurrentProcessId()
+    }
+}
+
 /// 前台窗口所属进程的可执行文件名（不含路径）。取不到返回 `None`。
 pub(crate) fn foreground_process_name() -> Option<String> {
     // 安全性：只读窗口与进程信息；进程句柄在出口 CloseHandle
