@@ -1,15 +1,17 @@
 // IconDock 面板（M4）。
 // 窗口属性（no-frame / always-on-top / transparent / 圆角 12 / 雅黑字体）来自 G2 探针实测。
 // 结构：标签栏（顶部或左侧，第一项固定"系统工具"）+ 行分组网格 + 搜索覆盖层 +
-// 右键菜单（ContextMenuArea 编程式弹出，enabled 关掉自动弹，坐标全部手动换算）+
+// 右键菜单（三个自绘的弹出卡片，坐标全部手动换算成内容区坐标）+
 // 通用确认框与重命名框（PopupWindow，no-auto-close）+ 条目拖动排序（TouchArea 手写）。
 // 键盘：面板获得焦点后直接打字即搜索（4.5），Esc 先清搜索再隐藏面板。
 
 import { EdgeHotzone } from "edge_zone.slint";
-import { Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow } from "common.slint";
+import {
+    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow,
+    ThemedButton, PlusIcon, SearchIcon, TextInputField, MenuEntry, ContextMenu,
+} from "common.slint";
 import { AddWindow } from "add_window.slint";
 import { PropsWindow } from "props_window.slint";
-import { LineEdit } from "std-widgets.slint";
 
 // 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件；
 // 添加与属性窗口从 Rust 侧独立创建，也要从这里转发导出
@@ -25,51 +27,25 @@ export { AddWindow, PropsWindow }
 // 网格几何常量（与 Rust 侧 panel_ui::grid 的常量保持一致）
 // PAD=12 SP=8 名称区 22（18 文字 + 4 间距）
 
-component ThemedButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> danger;
-    in property <bool> primary;
-    callback clicked();
-
-    height: 30px;
-    min-width: 76px;
-    border-radius: 8px;
-    background: self.pressed ? (danger ? Theme.danger : primary ? Theme.primary-pressed : Theme.hover)
-        : danger ? Theme.danger : primary ? Theme.primary-bg : Theme.button;
-    property <bool> pressed: ta.pressed;
-
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-    Text {
-        text: root.label;
-        font-size: 13px;
-        color: danger ? white : primary ? Theme.on-primary : Theme.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
 // 按键提示：键帽样式的按键名加一句说明（搜索覆盖层底部）。宽度随内容
 component KeyHint inherits Rectangle {
     in property <string> key;
     in property <string> label;
 
-    height: 22px;
+    height: 24px;
     HorizontalLayout {
-        spacing: 4px;
+        spacing: 6px;
         Rectangle {
-            width: key-text.preferred-width + 12px;
-            height: 20px;
-            border-radius: 4px;
+            width: key-text.preferred-width + 14px;
+            height: 22px;
+            border-radius: 8px;
             background: Theme.button;
             border-width: 1px;
             border-color: Theme.border;
             key-text := Text {
                 text: root.key;
                 font-size: 12px;
-                color: Theme.text-body;
+                color: Theme.text-dim;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -83,8 +59,8 @@ component KeyHint inherits Rectangle {
     }
 }
 
-// 标签栏里的一页。顶部模式宽 110px 高 28px；左侧模式宽撑满、高 32px。
-// 宽度、间距与起点是定值：拖动排序的落点按它们换算（见下方 drag-update），不要单独改。
+// 标签栏里的一页，与选项芯片同一副样子：胶囊形、素底，当前页的边框是操作蓝的实线。
+// 尺寸、间距与起点由 Rust 侧下发（App 的 tab-* 属性），拖动排序的落点按它们换算
 component TabButton inherits Rectangle {
     in property <string> label;
     in property <bool> is-system;
@@ -100,11 +76,13 @@ component TabButton inherits Rectangle {
     callback drag-update(int, length, length);
     callback drag-commit(int, int);
 
-    // 胶囊形。当前页只靠底色抬升一级来区分，不用彩色块
     border-radius: 9999px;
-    background: root.current ? Theme.tab-active
-        : root.drag-target ? Theme.hover
-        : ta.has-hover || ta.pressed ? Theme.hover : transparent;
+    background: root.drag-target || ta.has-hover ? Theme.hover : Theme.button;
+    border-width: 2px;
+    border-color: root.current ? Theme.accent : transparent;
+    // 正被拖动的那一个变淡
+    opacity: root.drag-from ? 0.4 : 1.0;
+    animate background, border-color, opacity { duration: 150ms; }
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -146,7 +124,7 @@ component TabButton inherits Rectangle {
         width: parent.width - 16px;
         text: root.label;
         font-size: 14px;
-        color: root.current ? Theme.text : Theme.text-body;
+        color: Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: TextOverflow.elide;
@@ -154,17 +132,19 @@ component TabButton inherits Rectangle {
     }
 }
 
-// 网格里的一个条目。宽 icon-size，高 icon-size + 22。
+// 网格里的一个条目。宽 cell-w（图标边长），高 cell-w 加名称区。
+// 格子的内边距、间距都由调用处给，这里不写数值
 component EntryCell inherits Rectangle {
     in property <UiEntry> entry;
-    in property <int> icon-size;
+    in property <length> cell-w;
+    in property <length> name-area;
     callback activated(string);
     callback menu-requested(string, length, length);
     callback drag-move(string, length, length);
     callback drag-start(string, length, length);
 
-    width: root.icon-size * 1px;
-    height: root.icon-size * 1px + 22px;
+    width: root.cell-w;
+    height: root.cell-w + root.name-area;
     background: transparent;
 
     property <length> press-x: 0px;
@@ -199,15 +179,17 @@ component EntryCell inherits Rectangle {
         }
     }
 
-    // 图标格。没有图标（还在提取，或取不到）时是占位底加一个空心方框；
+    // 图标格：配件网格那样的圆角方卡，但平时不画底，让图标自己说话，只在鼠标悬停时
+    // 浮起一层。没有图标（还在提取，或取不到）时是浅色卡片加一个空心方框；
     // 失效/置灰只让图标本身变淡，名称变次要色，角标保持醒目
     icon-box := Rectangle {
         y: 0;
-        width: root.icon-size * 1px;
-        height: root.icon-size * 1px;
-        border-radius: 8px;
-        background: ta.has-hover ? (root.entry.has-icon ? Theme.hover : Theme.tab-active)
+        width: root.cell-w;
+        height: root.cell-w;
+        border-radius: 18px;
+        background: ta.has-hover ? Theme.hover
             : (root.entry.has-icon ? transparent : Theme.tile);
+        animate background { duration: 150ms; }
 
         Image {
             visible: root.entry.has-icon;
@@ -249,12 +231,12 @@ component EntryCell inherits Rectangle {
         }
     }
     Text {
-        y: root.icon-size * 1px + 4px;
+        y: root.cell-w + 4px;
         width: parent.width;
         height: 18px;
         text: root.entry.name;
         font-size: 12px;
-        color: root.entry.invalid || root.entry.dimmed ? Theme.text-dim : Theme.text-body;
+        color: root.entry.invalid || root.entry.dimmed ? Theme.text-dim : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: TextOverflow.elide;
@@ -263,42 +245,43 @@ component EntryCell inherits Rectangle {
 }
 
 // 通用确认框（关机、重启、睡眠、休眠、注销等有后果的动作）。
+// 样式是官网的工具卡片：圆角 18、实底、一圈细线。
 // 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438），
 // 焦点交给内部 FocusScope 也要借这里的 public function。
 component ConfirmDialog inherits PopupWindow {
     callback accepted();
     callback cancelled();
 
-    width: 340px;
-    height: 168px;
+    width: 360px;
+    height: 200px;
     close-policy: PopupClosePolicy.no-auto-close;
 
     in property <string> title;
     in property <string> message <=> message-label.text;
 
     Rectangle {
-        border-radius: 12px;
+        border-radius: 18px;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
 
         VerticalLayout {
-            padding: 16px;
+            padding: 24px;
             spacing: 12px;
             Text {
                 text: root.title;
-                font-size: 15px;
-                font-weight: 700;
+                font-size: 17px;
+                font-weight: 600;
                 color: Theme.text;
             }
             message-label := Text {
-                font-size: 13px;
+                font-size: 14px;
                 color: Theme.text-dim;
                 wrap: word-wrap;
                 vertical-stretch: 1;
             }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 12px;
                 Rectangle { horizontal-stretch: 1; }
                 ThemedButton {
                     label: "取消";
@@ -334,34 +317,34 @@ component RenameDialog inherits PopupWindow {
     callback confirmed(string);
     callback cancelled();
 
-    width: 320px;
-    height: 150px;
+    width: 360px;
+    height: 208px;
     close-policy: PopupClosePolicy.no-auto-close;
 
     in property <string> title;
     in-out property <string> value <=> rename-edit.text;
 
     Rectangle {
-        border-radius: 12px;
+        border-radius: 18px;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
 
         VerticalLayout {
-            padding: 16px;
+            padding: 24px;
             spacing: 12px;
             Text {
                 text: root.title;
-                font-size: 15px;
-                font-weight: 700;
+                font-size: 17px;
+                font-weight: 600;
                 color: Theme.text;
             }
-            rename-edit := LineEdit {
-                placeholder-text: "输入新名称";
+            rename-edit := TextInputField {
+                placeholder: "输入新名称";
                 accepted(text) => { root.confirmed(text); }
             }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 12px;
                 Rectangle { horizontal-stretch: 1; }
                 ThemedButton {
                     label: "取消";
@@ -402,6 +385,20 @@ export component App inherits Window {
     // 外观。dark 由 Rust 按设置写入，与 Theme 双向同步
     in-out property <bool> dark <=> Theme.dark;
 
+    // ---- 几何（Rust 侧按 panel_ui::grid 的常量写入，这里只引用，不另写数值） ----
+    // 网格四周的内边距、条目间距、图标下方的名称区高度
+    in property <length> grid-pad;
+    in property <length> grid-gap;
+    in property <length> cell-name-area;
+    // 标签栏的高（顶部模式）或宽（左侧模式）
+    in property <length> tab-bar-h;
+    in property <length> tab-bar-w;
+    // 标签芯片的宽与高、芯片间距、标签栏首端留白
+    in property <length> tab-w;
+    in property <length> tab-h;
+    in property <length> tab-gap;
+    in property <length> tab-pad;
+
     // ---- 数据（Rust 侧写入） ----
     in property <[UiTab]> tabs;
     in property <int> current-tab;
@@ -418,6 +415,12 @@ export component App inherits Window {
     in property <bool> menu-invalid;
     in property <bool> menu-has-path;
     in property <bool> menu-can-props;
+    // 右键菜单的弹出位置（内容区坐标，弹出层就放在内容区里）。三个菜单共用：同时只会开一个
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+    // 内容区的尺寸：菜单放不下时要贴它的边
+    property <length> content-w: root.width - (root.tab-bar-left ? root.tab-bar-w : 0px);
+    property <length> content-h: root.height - (root.tab-bar-left ? 0px : root.tab-bar-h);
     // 标签右键的目标是否系统工具分页（决定重命名/删除是否可用）
     in property <bool> tab-is-system;
     // 弹出物文案
@@ -482,7 +485,7 @@ export component App inherits Window {
         rename-pop.close();
     }
 
-    // 面板底：圆角 12、半透明，系统 Mica 从底下透出来；四周一圈细线勾出轮廓
+    // 面板底：圆角 12、毛玻璃质感的半透明底，系统 Mica 从底下透出来；四周一圈细线
     Rectangle {
         border-radius: 12px;
         background: Theme.panel-bg;
@@ -495,53 +498,56 @@ export component App inherits Window {
         if root.tab-bar-left: Rectangle {
             x: 0;
             y: 0;
-            width: 132px;
+            width: root.tab-bar-w;
             height: 100%;
 
             WindowMoveArea {}
             VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+                padding: root.tab-pad;
+                spacing: root.tab-gap;
                 for tab[t] in root.tabs: TabButton {
                     label: tab.name;
                     is-system: tab.is-system;
                     current: t == root.current-tab;
                     index: t;
-                    height: 32px;
+                    height: root.tab-h;
                     drag-from: root.tab-drag-active && root.tab-drag-from == t;
                     drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
                     drop-indicator: root.tab-drag-indicator;
                     selected(t) => { root.tab-selected(t); }
-                    context(i, x, y) => { root.tab-context-requested(i); tab-menu.show({ x: x, y: y }); }
+                    context(i, x, y) => {
+                        root.tab-context-requested(i);
+                        root.menu-x = x - (root.tab-bar-left ? root.tab-bar-w : 0px);
+                        root.menu-y = y - (root.tab-bar-left ? 0px : root.tab-bar-h);
+                        tab-menu.show();
+                    }
                     rename-tap(i) => { root.tab-rename-requested(i); }
                     drag-update(i, x, y) => {
                         if (!root.tab-drag-active) {
                             root.tab-drag-active = true;
                             root.tab-drag-from = i;
                         }
-                        // 落点：按 32px 高 + 4px 间距换算成行号，与 Rust tab_drop_index 同式
-                        root.tab-drag-indicator = Math.clamp(Math.floor((y - 8px) / 36px), 0, root.tabs.length - 1);
+                        // 落点：按"芯片高加间距"换算成行号，与 Rust tab_drop_index 同式
+                        root.tab-drag-indicator = Math.clamp(
+                            Math.floor((y - root.tab-pad) / (root.tab-h + root.tab-gap)),
+                            0, root.tabs.length - 1);
                     }
                     drag-commit(i, to) => {
                         root.tab-drag-active = false;
                         root.tab-move-requested(i, to);
                     }
                 }
+                // 新建分页
                 Rectangle {
-                    height: 32px;
-                    border-radius: 8px;
+                    height: root.tab-h;
+                    border-radius: 9999px;
                     background: plus-ta-side.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 150ms; }
                     plus-ta-side := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.tab-create-requested(); }
                     }
-                    Text {
-                        text: "＋";
-                        font-size: 16px;
-                        color: Theme.text-dim;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    PlusIcon {}
                 }
                 Rectangle {}
             }
@@ -560,55 +566,58 @@ export component App inherits Window {
             x: 0;
             y: 0;
             width: parent.width;
-            height: 36px;
+            height: root.tab-bar-h;
 
             WindowMoveArea {}
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 4px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 4px;
+                padding-left: root.tab-pad;
+                padding-right: root.tab-pad;
+                padding-top: (root.tab-bar-h - root.tab-h) / 2;
+                padding-bottom: (root.tab-bar-h - root.tab-h) / 2;
+                spacing: root.tab-gap;
                 for tab[t] in root.tabs: TabButton {
                     label: tab.name;
                     is-system: tab.is-system;
                     current: t == root.current-tab;
                     index: t;
-                    width: 110px;
+                    width: root.tab-w;
                     drag-from: root.tab-drag-active && root.tab-drag-from == t;
                     drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
                     drop-indicator: root.tab-drag-indicator;
                     selected(t) => { root.tab-selected(t); }
-                    context(i, x, y) => { root.tab-context-requested(i); tab-menu.show({ x: x, y: y }); }
+                    context(i, x, y) => {
+                        root.tab-context-requested(i);
+                        root.menu-x = x - (root.tab-bar-left ? root.tab-bar-w : 0px);
+                        root.menu-y = y - (root.tab-bar-left ? 0px : root.tab-bar-h);
+                        tab-menu.show();
+                    }
                     rename-tap(i) => { root.tab-rename-requested(i); }
                     drag-update(i, x, y) => {
                         if (!root.tab-drag-active) {
                             root.tab-drag-active = true;
                             root.tab-drag-from = i;
                         }
-                        // 落点：按 110px 宽 + 4px 间距换算成列号，与 Rust tab_drop_index 同式
-                        root.tab-drag-indicator = Math.clamp(Math.floor((x - 8px) / 114px), 0, root.tabs.length - 1);
+                        // 落点：按"芯片宽加间距"换算成列号，与 Rust tab_drop_index 同式
+                        root.tab-drag-indicator = Math.clamp(
+                            Math.floor((x - root.tab-pad) / (root.tab-w + root.tab-gap)),
+                            0, root.tabs.length - 1);
                     }
                     drag-commit(i, to) => {
                         root.tab-drag-active = false;
                         root.tab-move-requested(i, to);
                     }
                 }
+                // 新建分页
                 Rectangle {
-                    width: 28px;
+                    width: root.tab-h;
                     border-radius: 9999px;
                     background: plus-ta-top.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 150ms; }
                     plus-ta-top := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.tab-create-requested(); }
                     }
-                    Text {
-                        text: "＋";
-                        font-size: 15px;
-                        color: Theme.text-dim;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    PlusIcon {}
                 }
             }
             // 与内容区之间的分隔线
@@ -623,94 +632,78 @@ export component App inherits Window {
 
         // ---- 内容区 ----
         content := Rectangle {
-            y: root.tab-bar-left ? 0 : 36px;
-            x: root.tab-bar-left ? 132px : 0;
-            width: parent.width - (root.tab-bar-left ? 132px : 0px);
-            height: parent.height - (root.tab-bar-left ? 0px : 36px);
+            y: root.tab-bar-left ? 0 : root.tab-bar-h;
+            x: root.tab-bar-left ? root.tab-bar-w : 0;
+            width: parent.width - (root.tab-bar-left ? root.tab-bar-w : 0px);
+            height: parent.height - (root.tab-bar-left ? 0px : root.tab-bar-h);
 
             // 宽度变化（缩放窗口）→ Rust 重算列数并重建行模型
             changed width => { root.grid-width-changed(self.width); }
 
-            // 空白处右键菜单（分页空白：添加 / 按名称排序 / 新建分页）。
+            // 三个右键菜单都是自绘的弹出卡片：界面库自带的菜单不跟随主题。
+            // 放不下时贴着内容区的边
+            // 分页空白处（添加 / 按名称排序 / 新建分页）。
             // 动作编号 21–23 是这个菜单专用的：它不经 Rust 就弹出，分派时不能依赖
             // "上次右键的是谁"（编号定义在 panel_ui/menus.rs）
-            blank-menu := ContextMenuArea {
-                enabled: false;
-                Menu {
-                    MenuItem { title: "添加"; activated => { root.menu-action(21); } }
-                    MenuItem { title: "按名称排序"; activated => { root.menu-action(22); } }
-                    MenuItem { title: "新建分页"; activated => { root.menu-action(23); } }
-                }
+            blank-menu := ContextMenu {
+                x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
+                y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
+                entries: [
+                    { title: "添加", action: 21, enabled: true, checked: false, line: false },
+                    { title: "按名称排序", action: 22, enabled: true, checked: false, line: false },
+                    { title: "新建分页", action: 23, enabled: true, checked: false, line: false },
+                ];
+                picked(act) => { root.menu-action(act); }
             }
             // 条目右键菜单（4.7）。上下文属性由 Rust 在 menu-requested 回调里同步设置
-            entry-menu := ContextMenuArea {
-                enabled: false;
-                Menu {
-                    MenuItem { title: "打开"; enabled: true; activated => { root.menu-action(1); } }
-                    MenuItem {
-                        title: "以管理员身份运行";
-                        enabled: root.menu-can-admin && !root.menu-invalid;
-                        activated => { root.menu-action(2); }
-                    }
-                    MenuItem {
-                        title: "始终以管理员身份运行";
-                        checkable: true;
-                        checked: root.menu-checked-admin;
-                        enabled: root.menu-can-admin;
-                        activated => { root.menu-action(3); }
-                    }
-                    MenuSeparator {}
-                    MenuItem {
-                        title: "重命名";
-                        enabled: root.menu-can-props;
-                        activated => { root.menu-action(4); }
-                    }
-                    MenuItem {
-                        title: "更改图标";
-                        enabled: root.menu-can-props;
-                        activated => { root.menu-action(5); }
-                    }
-                    MenuItem {
-                        title: "打开所在位置";
-                        enabled: root.menu-has-path && !root.menu-invalid;
-                        activated => { root.menu-action(6); }
-                    }
-                    MenuItem {
-                        title: "属性";
-                        enabled: root.menu-can-props;
-                        activated => { root.menu-action(7); }
-                    }
-                    MenuSeparator {}
-                    MenuItem {
-                        title: "移出本分页";
-                        enabled: true;
-                        activated => { root.menu-action(9); }
-                    }
-                    MenuItem {
-                        title: "重新定位";
-                        enabled: root.menu-invalid;
-                        activated => { root.menu-action(10); }
-                    }
-                }
+            entry-menu := ContextMenu {
+                x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
+                y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
+                entries: [
+                    { title: "打开", action: 1, enabled: true, checked: false, line: false },
+                    {
+                        title: "以管理员身份运行",
+                        action: 2,
+                        enabled: root.menu-can-admin && !root.menu-invalid,
+                        checked: false,
+                        line: false,
+                    },
+                    {
+                        title: "始终以管理员身份运行",
+                        action: 3,
+                        enabled: root.menu-can-admin,
+                        checked: root.menu-checked-admin,
+                        line: false,
+                    },
+                    { title: "", action: 0, enabled: false, checked: false, line: true },
+                    { title: "重命名", action: 4, enabled: root.menu-can-props, checked: false, line: false },
+                    { title: "更改图标", action: 5, enabled: root.menu-can-props, checked: false, line: false },
+                    {
+                        title: "打开所在位置",
+                        action: 6,
+                        enabled: root.menu-has-path && !root.menu-invalid,
+                        checked: false,
+                        line: false,
+                    },
+                    { title: "属性", action: 7, enabled: root.menu-can-props, checked: false, line: false },
+                    { title: "", action: 0, enabled: false, checked: false, line: true },
+                    { title: "移出本分页", action: 9, enabled: true, checked: false, line: false },
+                    { title: "重新定位", action: 10, enabled: root.menu-invalid, checked: false, line: false },
+                ];
+                picked(act) => { root.menu-action(act); }
             }
             // 标签右键菜单
-            tab-menu := ContextMenuArea {
-                enabled: false;
-                Menu {
-                    MenuItem {
-                        title: "重命名";
-                        enabled: !root.tab-is-system;
-                        activated => { root.menu-action(13); }
-                    }
-                    MenuItem {
-                        title: "删除";
-                        enabled: !root.tab-is-system;
-                        activated => { root.menu-action(14); }
-                    }
-                    MenuSeparator {}
-                    MenuItem { title: "添加"; activated => { root.menu-action(11); } }
-                    MenuItem { title: "新建分页"; activated => { root.menu-action(12); } }
-                }
+            tab-menu := ContextMenu {
+                x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
+                y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
+                entries: [
+                    { title: "重命名", action: 13, enabled: !root.tab-is-system, checked: false, line: false },
+                    { title: "删除", action: 14, enabled: !root.tab-is-system, checked: false, line: false },
+                    { title: "", action: 0, enabled: false, checked: false, line: true },
+                    { title: "添加", action: 11, enabled: true, checked: false, line: false },
+                    { title: "新建分页", action: 12, enabled: true, checked: false, line: false },
+                ];
+                picked(act) => { root.menu-action(act); }
             }
 
             // 网格：行分组，Flickable 纵向滚动（G2 探针结构）。搜索时整个让位给覆盖层
@@ -723,10 +716,15 @@ export component App inherits Window {
 
                 // viewport 容器：拖动浮层、指示线与网格同一坐标系，换算只在此一处。
                 // 高度取"行总高"与视口高的较大者；行坐标手写（显式 y/height），避免布局循环。
+                // x、y 必须写：只给尺寸的容器会被摆在视口正中，条目多到要滚动时上下各溢出一半，
+                // 第一行就被标签栏挡住了
                 viewport := Rectangle {
+                    x: 0;
+                    y: 0;
                     width: flick.width;
                     height: Math.max(flick.height,
-                        24px + root.rows.length * (root.icon-size * 1px + 30px));
+                        2 * root.grid-pad + root.rows.length
+                            * (root.icon-size * 1px + root.cell-name-area + root.grid-gap));
 
                     // 空白区域（行之外）：右键弹空白菜单
                     blank-touch := TouchArea {
@@ -734,33 +732,33 @@ export component App inherits Window {
                         height: 100%;
                         pointer-event(e) => {
                             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
-                                blank-menu.show({
-                                    x: blank-touch.mouse-x,
-                                    y: blank-touch.mouse-y - flick.content-y,
-                                });
+                                root.menu-x = blank-touch.mouse-x;
+                                root.menu-y = blank-touch.mouse-y - flick.content-y;
+                                blank-menu.show();
                             }
                         }
                     }
 
-                    // 插入位置指示线（拖动排序）
+                    // 插入位置指示线（拖动排序）：落在落点格子的左边界上，高到名称区为止
                     if root.drag-indicator-visible: Rectangle {
                         x: root.drag-indicator-x;
                         y: root.drag-indicator-y;
                         width: 3px;
-                        height: root.icon-size * 1px + 22px - 8px;
-                        border-radius: 2px;
+                        height: root.icon-size * 1px + root.cell-name-area - root.grid-gap / 2;
+                        border-radius: 1.5px;
                         background: Theme.accent;
                     }
 
-                    for row[r] in root.rows: HorizontalLayout {
-                        x: 12px;
-                        y: 12px + r * (root.icon-size * 1px + 30px);
-                        width: viewport.width - 24px;
-                        height: root.icon-size * 1px + 22px;
-                        spacing: 8px;
+                    for row[r] in root.rows: row-item := HorizontalLayout {
+                        x: root.grid-pad;
+                        y: root.grid-pad + r * (root.icon-size * 1px + root.cell-name-area + root.grid-gap);
+                        width: viewport.width - 2 * root.grid-pad;
+                        height: root.icon-size * 1px + root.cell-name-area;
+                        spacing: root.grid-gap;
                         for cell in row.cells: cell-item := EntryCell {
                             entry: cell;
-                            icon-size: root.icon-size;
+                            cell-w: root.icon-size * 1px;
+                            name-area: root.cell-name-area;
                             activated(id) => {
                                 if (root.drag-active) {
                                     // 拖动放手：提交落点（Rust 侧按记录的指示下标执行移动）
@@ -771,45 +769,43 @@ export component App inherits Window {
                                     root.entry-activated(id);
                                 }
                             }
+                            // 鼠标在条目内的位置，加上条目在行内的位置、行在滚动区里的位置，
+                            // 才是滚动区内容系的坐标。漏掉行的那一段时，第二行往后的条目
+                            // 菜单会弹错位置、拖动的落点会算到上一行去
                             menu-requested(id, mx, my) => {
                                 root.entry-menu-requested(id);
-                                // 条目在 viewport 系的坐标，换算成内容区坐标再减滚动量
-                                entry-menu.show({
-                                    x: cell-item.x + mx,
-                                    y: cell-item.y + my - flick.content-y,
-                                });
+                                // 菜单挂在内容区上而不是滚动区里，再加上滚动偏移换到可视区
+                                root.menu-x = row-item.x + cell-item.x + mx;
+                                root.menu-y = row-item.y + cell-item.y + my + flick.content-y;
+                                entry-menu.show();
                             }
                             drag-start(id, mx, my) => {
                                 root.drag-active = true;
                                 root.drag-icon = cell.icon;
-                                root.drag-x = cell-item.x + mx;
-                                root.drag-y = cell-item.y + my;
-                                root.entry-drag-start(id, cell-item.x + mx, cell-item.y + my);
+                                root.drag-x = row-item.x + cell-item.x + mx;
+                                root.drag-y = row-item.y + cell-item.y + my;
+                                root.entry-drag-start(id, root.drag-x, root.drag-y);
                             }
                             drag-move(id, mx, my) => {
-                                root.drag-x = cell-item.x + mx;
-                                root.drag-y = cell-item.y + my;
-                                root.entry-drag-move(id, cell-item.x + mx, cell-item.y + my);
+                                root.drag-x = row-item.x + cell-item.x + mx;
+                                root.drag-y = row-item.y + cell-item.y + my;
+                                root.entry-drag-move(id, root.drag-x, root.drag-y);
                             }
                         }
                     }
 
-                    // 拖动浮层：跟随鼠标的图标
+                    // 拖动浮层：跟随鼠标的图标，不带底
                     if root.drag-active: Rectangle {
                         x: root.drag-x - root.icon-size * 1px / 2;
                         y: root.drag-y - root.icon-size * 1px / 2;
                         width: root.icon-size * 1px;
                         height: root.icon-size * 1px;
-                        border-radius: 8px;
-                        background: Theme.window-bg;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        opacity: 0.85;
                         Image {
                             source: root.drag-icon;
                             image-fit: ImageFit.contain;
                             width: 100%;
                             height: 100%;
+                            opacity: 0.9;
                         }
                     }
                 }
@@ -826,50 +822,26 @@ export component App inherits Window {
                 TouchArea {}
 
                 VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
+                    padding: root.grid-pad;
+                    spacing: 12px;
 
-                    // 搜索框：放大镜、查询词、结果数
+                    // 搜索框：胶囊形、44 高，放大镜、查询词、结果数
                     Rectangle {
-                        height: 36px;
-                        border-radius: 8px;
-                        background: Theme.tile;
+                        height: 44px;
+                        border-radius: 9999px;
+                        background: Theme.button;
                         border-width: 1px;
                         border-color: Theme.border;
 
                         HorizontalLayout {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            spacing: 8px;
+                            x: 18px;
+                            width: parent.width - 36px;
+                            spacing: 10px;
 
-                            // 放大镜：一个圆环加一截斜柄
-                            Rectangle {
-                                width: 16px;
-                                height: 16px;
-                                Rectangle {
-                                    width: 12px;
-                                    height: 12px;
-                                    border-radius: 6px;
-                                    border-width: 1.5px;
-                                    border-color: Theme.text-dim;
-                                }
-                                Path {
-                                    x: 9.3px;
-                                    y: 9.3px;
-                                    width: 4px;
-                                    height: 4px;
-                                    viewbox-x: 0;
-                                    viewbox-y: 0;
-                                    viewbox-width: 4;
-                                    viewbox-height: 4;
-                                    stroke: Theme.text-dim;
-                                    stroke-width: 1.5px;
-                                    commands: "M 0 0 L 4 4";
-                                }
-                            }
+                            SearchIcon { cross-axis-self-alignment: center; }
                             Text {
                                 text: root.search-query;
-                                font-size: 14px;
+                                font-size: 17px;
                                 color: Theme.text;
                                 vertical-alignment: center;
                                 overflow: TextOverflow.elide;
@@ -883,15 +855,19 @@ export component App inherits Window {
                             }
                         }
                     }
-                    // 结果列表：最多 50 条，上下键选择，Enter 启动
+                    // 结果列表：最多 50 条，上下键选择，Enter 启动。
+                    // 每一行是一颗选项芯片：选中时边框变成操作蓝的实线
                     flick-results := Flickable {
                         VerticalLayout {
-                            spacing: 2px;
+                            spacing: 4px;
                             for hit in root.search-hits: Rectangle {
-                                height: 36px;
-                                border-radius: 6px;
-                                background: root.search-selected == hit.index ? Theme.selected
+                                height: 44px;
+                                border-radius: 9999px;
+                                background: root.search-selected == hit.index ? Theme.button
                                     : (hit-ta.has-hover ? Theme.hover : transparent);
+                                border-width: 2px;
+                                border-color: root.search-selected == hit.index ? Theme.accent : transparent;
+                                animate background, border-color { duration: 150ms; }
                                 hit-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { root.search-confirm(); }
@@ -901,23 +877,25 @@ export component App inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    x: 10px;
+                                    x: 12px;
                                     y: 0;
-                                    width: parent.width - 20px;
+                                    width: parent.width - 24px;
                                     height: parent.height;
-                                    spacing: 10px;
-                                    // 图标格：没有图标时是占位底
+                                    spacing: 12px;
+                                    // 图标格：没有图标时是占位底。
+                                    // 布局里固定尺寸的元素默认贴着行顶，要在行内居中得明说
                                     Rectangle {
-                                        width: 24px;
-                                        height: 24px;
-                                        border-radius: 6px;
+                                        cross-axis-self-alignment: center;
+                                        width: 28px;
+                                        height: 28px;
+                                        border-radius: 8px;
                                         background: hit.has-icon ? transparent : Theme.tile;
                                         Image {
                                             visible: hit.has-icon;
                                             source: hit.icon;
                                             image-fit: ImageFit.contain;
-                                            width: 24px;
-                                            height: 24px;
+                                            width: 28px;
+                                            height: 28px;
                                             opacity: hit.invalid ? 0.38 : 1.0;
                                         }
                                     }
@@ -935,8 +913,8 @@ export component App inherits Window {
                     }
                     // 底部的按键提示
                     HorizontalLayout {
-                        height: 22px;
-                        spacing: 12px;
+                        height: 24px;
+                        spacing: 16px;
                         KeyHint { key: "↑ ↓"; label: "选择"; }
                         KeyHint { key: "Enter"; label: "打开"; }
                         KeyHint { key: "Esc"; label: "清空"; }

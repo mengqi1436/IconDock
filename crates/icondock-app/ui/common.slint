@@ -1,47 +1,282 @@
-// IconDock 面板的公共类型与主题（M4）。
+// IconDock 面板的公共类型、主题与几个共用的小组件。
 // 结构体只能由 .slint 导出给 Rust（W1 验证结论），全部集中在这里，
 // 供 app.slint / add_window.slint / props_window.slint 引用。
 // 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
 
 // 主题：深浅两套颜色都写出来。dark 由 Rust 侧按设置设置（跟随系统由后续里程碑接入）。
-// 深色一套的色值与层级取自 raycast 的设计规范（近黑底、细线描边、靠底色深浅分层）；
-// 该规范没有浅色，浅色一套按同样的层级自拟。
+// 两套的色值取自苹果官网的设计规范：只有一种强调色（操作蓝），其余是白、羊皮纸灰与近黑；
+// 靠表面的明暗和留白分层，不用阴影与渐变。规范文档以浅色为主、没有给出深色下的
+// 毛玻璃条与次要文字，这两处的深色值取官网深色模式自己的那一套。
 // 颜色字面量是 #RRGGBBAA，透明度在最后两位。
 export global Theme {
     in-out property <bool> dark: true;
 
-    // 面板半透明底：系统 Mica 设置成功时从底下透出来，失败时它就是全部背景
-    in property <color> panel-bg: dark ? #0b0b0db8 : #f5f5f7d0;
-    // 独立窗口（添加、属性）与对话框的不透明底
-    in property <color> window-bg: dark ? #1c1c1e : #f5f5f7;
-    // 悬停
-    in property <color> hover: dark ? #ffffff14 : #0000000d;
-    // 选中高亮底（上面的文字是白色）
-    in property <color> selected: dark ? #ffffff26 : #2f6fdb;
-    // 当前标签的底：比悬停亮一级，上面的文字用主要文字色
-    in property <color> tab-active: dark ? #ffffff26 : #0000001a;
-    // 强调色：开关打开态、已加入标记、拖动时的插入位置
-    in property <color> accent: dark ? #4c8dff : #2f6fdb;
-    // 主按钮：深色主题白底黑字，浅色主题黑底白字
-    in property <color> primary-bg: dark ? #ffffff : #1a1a1c;
-    in property <color> primary-pressed: dark ? #e8e8e8 : #3a3a40;
-    in property <color> on-primary: dark ? #0b0b0d : #ffffff;
+    // 面板半透明底：羊皮纸灰按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的毛玻璃；
+    // 没有 Mica 时它就是全部背景
+    in property <color> panel-bg: dark ? #272729cc : #f5f5f7cc;
+    // 独立窗口（添加、属性）与对话框的实底：比面板亮一级，盖在面板上才分得出层
+    in property <color> window-bg: dark ? #323234 : #ffffff;
+    // 盖在面板上的菜单：比独立窗口再亮一级，深色下才和半透明的面板底分得开
+    in property <color> menu-bg: dark ? #3a3a3c : #ffffff;
+    // 浮起一层的控件底（芯片、搜索框、键帽）。深色下不写死一个灰，而是叠一层 8% 的白，
+    // 这样它在半透明的面板上和更亮的窗口实底上都是"比所在底面亮一级"；
+    // 浅色下是比羊皮纸灰略亮的珍珠白
+    in property <color> button: dark ? #ffffff14 : #fafafc;
+    // 没有图标时格子的占位底（配件网格那样的浅色卡片）
+    in property <color> tile: dark ? #ffffff14 : #ffffffcc;
+    // 悬停：叠在素底之上再亮一级
+    in property <color> hover: dark ? #ffffff1f : #0000000a;
+    // 操作蓝：深色表面上要亮一档才看得清。用于当前页与选中行的边框、开关打开态、文字链接
+    in property <color> accent: dark ? #2997ff : #0066cc;
+    // 主按钮：蓝底白字，深浅两套一样
+    in property <color> primary-bg: #0066cc;
+    in property <color> on-primary: #ffffff;
     // 主要文字
-    in property <color> text: dark ? #f4f4f6 : #1a1a1c;
-    // 正文文字（图标名称、未选中的标签）
-    in property <color> text-body: dark ? #cdcdcd : #44444a;
-    // 次要文字
-    in property <color> text-dim: dark ? #9c9c9d : #6b6b70;
-    // 分隔线与描边
+    in property <color> text: dark ? #f5f5f7 : #1d1d1f;
+    // 次要文字：取官网的次要文字色。规范文档里的 #7a7a7a 是给禁用文字和法律小字用的，
+    // 在羊皮纸灰上只有 4.3:1，够不到正文要求的 4.5:1
+    in property <color> text-dim: dark ? #a1a1a6 : #6e6e73;
+    // 细线：分隔线与描边
     in property <color> border: dark ? #ffffff1f : #00000014;
-    // 危险动作（删除分页等）
-    in property <color> danger: dark ? #ff6161 : #d63b3b;
-    // 失效角标
-    in property <color> warning: #ffc533;
-    // 按钮底
-    in property <color> button: dark ? #262628 : #e6e6ea;
-    // 没有图标时格子的占位底
-    in property <color> tile: dark ? #ffffff0d : #0000000a;
+    // 危险动作（删除分页等）：红字。规范里没有语义色，取官网的错误红，保证在白底上够 4.5:1
+    in property <color> danger: dark ? #ff453a : #d70015;
+    // 失效角标的底。同样不在规范里，取苹果系统色的橙
+    in property <color> warning: dark ? #ff9f0a : #ff9500;
+}
+
+// 按钮：胶囊形。主按钮蓝底白字；次按钮透明底、蓝字、蓝边；危险按钮同次按钮但用红字红边。
+// 按下时整体变淡：苹果规范的按下态是缩小一点，Slint 没有缩放，改用变淡，不占布局
+export component ThemedButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> primary;
+    in property <bool> disabled;
+    callback clicked();
+
+    height: 36px;
+    // 宽度随文字：至少 88，文字长时左右各留 16。在布局里不参与剩余空间分配，
+    // 多余的宽度留给旁边的输入框
+    horizontal-stretch: 0;
+    min-width: Math.max(88px, label.preferred-width + 32px);
+    border-radius: 9999px;
+    background: root.danger ? transparent : root.primary ? Theme.primary-bg : transparent;
+    border-width: 1px;
+    border-color: root.primary ? transparent : root.danger ? Theme.danger : Theme.accent;
+    opacity: root.disabled ? 0.4 : ta.pressed ? 0.7 : 1.0;
+    animate opacity { duration: 120ms; }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+    label := Text {
+        text: root.label;
+        font-size: 14px;
+        color: root.primary ? Theme.on-primary : root.danger ? Theme.danger : Theme.accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 选项芯片：胶囊形的可选项，宽高随文字，平时是浮起一层的素底，
+// 选中时边框升级为操作蓝的实线，形状与内容都不变（官网配置器的选项芯片）
+export component OptionChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback picked();
+
+    width: label-text.preferred-width + 32px;
+    height: 32px;
+    border-radius: 9999px;
+    background: ta.has-hover ? Theme.hover : Theme.button;
+    border-width: 2px;
+    border-color: root.selected ? Theme.accent : transparent;
+    animate background, border-color { duration: 150ms; }
+
+    ta := TouchArea {
+        clicked => { root.picked(); }
+        mouse-cursor: pointer;
+    }
+    label-text := Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 勾选框：勾上时底色是操作蓝
+export component CheckBox inherits Rectangle {
+    in property <bool> checked;
+
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.border;
+    background: root.checked ? Theme.accent : Theme.button;
+    animate background, border-color { duration: 150ms; }
+    Text {
+        text: "✓";
+        font-size: 12px;
+        color: #ffffff;
+        visible: root.checked;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 单行输入框。界面库自带的输入框颜色取自它自己的一套配色，跟随的是系统的深浅色而不是本主题，
+// 放进深色面板里会是一块浅色，所以自己画。结构照它的通用底层：文字比框宽时跟着光标滚动，
+// 输入法预编辑期间不显示占位文字，右键有编辑菜单。
+// 这层右键菜单还是库自带的，外观跟着系统走（深色主题下是白底）：换成自绘的要在输入框上另放一层
+// 接右键，再处理菜单往哪边展开、嵌在对话框里被裁的问题，这些只有真机上才验证得了，留到那时再做
+export component TextInputField inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <string> placeholder;
+    in property <bool> enabled <=> field.enabled;
+    in property <length> font-size: 14px;
+    // 胶囊（搜索框）还是小圆角（表单字段）
+    in property <bool> pill: false;
+    callback edited(string);
+    callback accepted(string);
+
+    height: 36px;
+    // 宽不足 1 像素时文本输入元素拿不到焦点
+    min-width: 1px;
+    border-radius: root.pill ? 9999px : 8px;
+    border-width: 1px;
+    border-color: field.has-focus ? Theme.accent : Theme.border;
+    background: Theme.button;
+    opacity: root.enabled ? 1.0 : 0.4;
+    animate border-color { duration: 150ms; }
+    forward-focus: field;
+    clip: true;
+
+    placeholder-text := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.text == "" && field.preedit-text == "" ? root.placeholder : "";
+        font-size: root.font-size;
+        color: Theme.text-dim;
+        overflow: TextOverflow.elide;
+    }
+
+    ContextMenuArea {
+        enabled: root.enabled;
+        Menu {
+            MenuItem {
+                title: "撤销";
+                activated => { field.undo(); }
+            }
+            MenuItem {
+                title: "重做";
+                activated => { field.redo(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "剪切";
+                activated => { field.cut(); }
+            }
+            MenuItem {
+                title: "复制";
+                activated => { field.copy(); }
+            }
+            MenuItem {
+                title: "粘贴";
+                activated => { field.paste(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "全选";
+                activated => { field.select-all(); }
+            }
+        }
+
+        field := TextInput {
+            // 文字比框宽时向左挪的量，由光标位置推动
+            property <length> scroll-x;
+            x: 12px + scroll-x;
+            width: Math.max(parent.width - 24px - self.text-cursor-width, self.preferred-width);
+            height: 100%;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: root.font-size;
+            single-line: true;
+            cursor-position-changed(cursor-position) => {
+                if (cursor-position.x + scroll-x < 0px) {
+                    scroll-x = -cursor-position.x;
+                } else if (cursor-position.x + scroll-x > parent.width - 24px - self.text-cursor-width) {
+                    scroll-x = parent.width - 24px - cursor-position.x - self.text-cursor-width;
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
+        }
+    }
+}
+
+// 表单字段的说明文字
+export component FieldLabel inherits Text {
+    font-size: 12px;
+    color: Theme.text-dim;
+    height: 16px;
+}
+
+// 加号
+export component PlusIcon inherits Path {
+    width: 12px;
+    height: 12px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: Theme.text;
+    stroke-width: 1.5px;
+    commands: "M 6 0 L 6 12 M 0 6 L 12 6";
+}
+
+// 叉号
+export component CloseIcon inherits Path {
+    width: 10px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    stroke: Theme.text;
+    stroke-width: 1.5px;
+    commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+}
+
+// 放大镜：一个圆环加一截斜柄
+export component SearchIcon inherits Rectangle {
+    width: 16px;
+    height: 16px;
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 1.5px;
+        border-color: Theme.text-dim;
+    }
+    Path {
+        x: 9.3px;
+        y: 9.3px;
+        width: 4px;
+        height: 4px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 4;
+        viewbox-height: 4;
+        stroke: Theme.text-dim;
+        stroke-width: 1.5px;
+        commands: "M 0 0 L 4 4";
+    }
 }
 
 // 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。
@@ -91,4 +326,103 @@ export struct AddItem {
 
 export struct AddRow {
     cells: [AddItem],
+}
+
+// 右键菜单里的一项。line 为真时是分隔线，其余字段不用。
+// action 是动作编号，点击时原样交给菜单的 picked 回调
+export struct MenuEntry {
+    title: string,
+    action: int,
+    enabled: bool,
+    checked: bool,
+    line: bool,
+}
+
+// 菜单里的一行：悬停时浮起一层，禁用的项变淡，勾选项在左侧画勾。
+// 每行都留出勾位，文字才对得齐
+component MenuRow inherits Rectangle {
+    in property <MenuEntry> entry;
+    callback picked(int);
+
+    height: root.entry.line ? 9px : 28px;
+
+    if root.entry.line: Rectangle {
+        x: 10px;
+        y: 4px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    if !root.entry.line: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        border-radius: 8px;
+        background: row-ta.has-hover ? Theme.hover : transparent;
+        opacity: root.entry.enabled ? 1.0 : 0.4;
+        animate background { duration: 100ms; }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 12px;
+            spacing: 6px;
+            Text {
+                width: 16px;
+                text: root.entry.checked ? "✓" : "";
+                font-size: 13px;
+                color: Theme.accent;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.entry.title;
+                font-size: 14px;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: TextOverflow.elide;
+            }
+        }
+        row-ta := TouchArea {
+            enabled: root.entry.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.picked(root.entry.action); }
+        }
+    }
+}
+
+// 右键菜单：一张圆角小卡片，每行一项。界面库自带的菜单外观跟随系统风格而不是本主题，
+// 深色面板上会是一块白，所以自己画。点一项就触发 picked 并收起，点卡片以外也收起。
+// 键盘导航没有：库里自带的菜单同样没有。
+// 弹出层不能重复创建，所以每个菜单位置各建一个实例，由调用方设置 x、y
+export component ContextMenu inherits PopupWindow {
+    close-policy: PopupClosePolicy.close-on-click-outside;
+    in property <[MenuEntry]> entries;
+    callback picked(int);
+
+    // 尺寸要写在弹出层自己身上：显示时它被当成一个独立窗口的根来实例化，
+    // 写在里面的卡片上不会被当成弹出层的尺寸。
+    // 高取各行的首选高度之和；宽给死：行宽是被布局拉出来的，不算进首选宽度，
+    // 按最长的一项（十个字的标题）留足
+    width: 196px;
+    height: rows.preferred-height;
+
+    Rectangle {
+        border-radius: 12px;
+        background: Theme.menu-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+
+        rows := VerticalLayout {
+            padding: 4px;
+            for e in root.entries: MenuRow {
+                entry: e;
+                picked(action) => {
+                    root.picked(action);
+                    root.close();
+                }
+            }
+        }
+    }
 }

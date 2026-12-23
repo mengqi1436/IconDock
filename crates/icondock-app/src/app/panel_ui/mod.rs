@@ -173,7 +173,8 @@ impl UiState {
         }
     }
 
-    /// 应用深浅色外观（跟随系统由后续里程碑接入，System 按深色处理）。
+    /// 应用深浅色外观（跟随系统由后续里程碑接入，System 按深色处理），
+    /// 同时把网格与标签栏的几何交给界面：数值只在 `grid` 里定义，落点换算也用同一组。
     fn apply_look(&self) {
         let dark = !matches!(self.settings.theme, icondock_core::model::Theme::Light);
         let icon = self.layout.panel.icon_size;
@@ -181,10 +182,22 @@ impl UiState {
             self.layout.panel.tab_bar,
             icondock_core::model::TabBarPos::Left
         );
+        // 主题对象在每个窗口里各有一份。添加窗口与属性窗口是独立的顶层窗口，要各自设置
+        self.add.global::<Theme>().set_dark(dark);
+        self.props.global::<Theme>().set_dark(dark);
         self.with_app(|app| {
             app.global::<Theme>().set_dark(dark);
             app.set_icon_size(icon as i32);
             app.set_tab_bar_left(left);
+            app.set_grid_pad(grid::GRID_PAD);
+            app.set_grid_gap(grid::GRID_SP);
+            app.set_cell_name_area(grid::CELL_NAME_AREA);
+            app.set_tab_bar_h(grid::TAB_BAR_H);
+            app.set_tab_bar_w(grid::TAB_BAR_W);
+            app.set_tab_w(grid::TAB_CHIP_W);
+            app.set_tab_h(grid::TAB_CHIP_H);
+            app.set_tab_gap(grid::TAB_GAP);
+            app.set_tab_pad(grid::TAB_PAD);
         });
     }
 
@@ -1068,7 +1081,7 @@ impl UiState {
         if let Some((scale, logical_w)) = geometry {
             self.window_scale = scale;
             let sidebar = if self.layout.panel.tab_bar == icondock_core::model::TabBarPos::Left {
-                132.0
+                grid::TAB_BAR_W
             } else {
                 0.0
             };
@@ -1214,7 +1227,7 @@ impl UiState {
         }
         let mut rows_src: Vec<AddRow> = Vec::new();
         self.add_identity_cells.clear();
-        let cols = self.cols.max(1);
+        let cols = grid::ADD_ROW_CELLS;
         for (i, pending) in pendings.into_iter().enumerate() {
             let r = i / cols;
             let identity = pending.key.identity.clone();

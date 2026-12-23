@@ -17,7 +17,7 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint::{ComponentHandle, Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
+use slint::{Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
 
 use icondock_core::fake::{FakePlatform, FakeState};
 use icondock_core::layout_ops;
@@ -36,32 +36,35 @@ use crate::panel::PopupCounter;
 use crate::App;
 
 thread_local! {
-    /// 主面板的内存窗口。建面板前把 [`NEXT_IS_MAIN`] 置位，紧接着创建的那个窗口就是它
-    static MAIN_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
-    static NEXT_IS_MAIN: Cell<bool> = const { Cell::new(false) };
+    /// 本线程创建过的全部内存窗口，按创建顺序：主面板、添加窗口、属性窗口
+    static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
     /// 本线程是否已经装过平台
     static PLATFORM_INSTALLED: Cell<bool> = const { Cell::new(false) };
+    /// 快照平台的时钟起点。把它往前拨，界面上的过渡动画就等于走完了
+    static CLOCK_ORIGIN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// 只负责"给组件一块可以画的区域"的平台，并把主面板的句柄记下来。
-struct SnapshotPlatform {
-    start: Instant,
+/// 一个面板连同它的两个附属窗口的内存窗口
+struct PanelWindows {
+    main: Rc<MinimalSoftwareWindow>,
+    add: Rc<MinimalSoftwareWindow>,
+    props: Rc<MinimalSoftwareWindow>,
 }
+
+/// 只负责"给组件一块可以画的区域"的平台，并记下创建过的窗口。
+struct SnapshotPlatform;
 
 impl Platform for SnapshotPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        // 不能按"最先创建的"来找主面板：上一个面板的添加窗口可能还留着记录
-        if NEXT_IS_MAIN.with(|flag| flag.replace(false)) {
-            MAIN_WINDOW.with(|cell| {
-                *cell.borrow_mut() = Some(window.clone());
-            });
-        }
+        WINDOWS.with(|cell| cell.borrow_mut().push(window.clone()));
         Ok(window)
     }
 
     fn duration_since_start(&self) -> Duration {
-        self.start.elapsed()
+        CLOCK_ORIGIN
+            .get()
+            .map_or(Duration::ZERO, |origin| origin.elapsed())
     }
 }
 
@@ -73,10 +76,19 @@ fn install_platform() {
     if PLATFORM_INSTALLED.with(|flag| flag.replace(true)) {
         return;
     }
-    slint::platform::set_platform(Box::new(SnapshotPlatform {
-        start: Instant::now(),
-    }))
-    .expect("装快照平台不应失败");
+    CLOCK_ORIGIN.with(|cell| cell.set(Some(Instant::now())));
+    slint::platform::set_platform(Box::new(SnapshotPlatform)).expect("装快照平台不应失败");
+}
+
+/// 把快照平台的时钟往前拨两秒，再让 Slint 过一遍定时器与动画。
+///
+/// 这个环境没有事件循环，没人替我们推进时间：带过渡的属性会停在动画的第一帧
+/// （比如切换分页后，蓝边框还留在上一个标签上）。拨过时钟再画，画的就是动画走完的样子
+fn advance_clock() {
+    if let Some(origin) = CLOCK_ORIGIN.get() {
+        CLOCK_ORIGIN.set(origin.checked_sub(Duration::from_secs(2)));
+    }
+    slint::platform::update_timers_and_animations();
 }
 
 fn snapshot_dir() -> PathBuf {
@@ -157,6 +169,20 @@ fn sample_layout(tab_bar: TabBarPos, icon_size: u32) -> Layout {
     layout
 }
 
+/// 样例布局的"常用"分页换成 40 个条目：64 像素档、720 宽时是 5 行，多到网格要滚动。
+/// 条目少的分页看不出滚动区的容器有没有被居中（内容不超过视口时偏移恰好是 0）
+fn sample_layout_many(tab_bar: TabBarPos, icon_size: u32) -> Layout {
+    let mut layout = sample_layout(tab_bar, icon_size);
+    let mut ids = IdGenerator::new();
+    let tab = layout.tabs[0].id.clone();
+    for i in 0..40 {
+        let target = file_target(&format!("程序 {i}"), &format!(r"C:\Apps\App{i}pp.exe"));
+        layout_ops::add_target_to_tab(&mut layout, &tab, &target, &mut ids)
+            .expect("加入分页不应失败");
+    }
+    layout
+}
+
 /// 样例扫描结果：几条还没加入任何分页的应用库条目，搜索时才会出现。
 fn sample_scan() -> Vec<ScannedTarget> {
     let url = |name: &str, url: &str| ScannedTarget {
@@ -188,13 +214,13 @@ fn sample_scan() -> Vec<ScannedTarget> {
 }
 
 /// 建一个带样例数据的面板。调用方用自己的临时目录守着 `dir`。
-/// 返回的面板、内存窗口与假平台都归调用方，测试借假平台查看启动请求。
+/// 返回的面板、三个内存窗口与假平台都归调用方，测试借假平台查看启动请求。
 fn build_panel(
     dir: &Path,
     layout: &Layout,
     settings: &Settings,
     scan: &[ScannedTarget],
-) -> (App, Rc<MinimalSoftwareWindow>, Arc<FakePlatform>) {
+) -> (App, PanelWindows, Arc<FakePlatform>) {
     storage::save_layout(dir, layout).expect("写布局不应失败");
     storage::save_settings(dir, settings).expect("写设置不应失败");
 
@@ -206,11 +232,9 @@ fn build_panel(
         }),
         ..FakeState::default()
     }));
-    NEXT_IS_MAIN.with(|flag| flag.set(true));
+    // 把上一个面板留下的记录清掉：先取走再建，这次创建的就全是本面板的
+    WINDOWS.with(|cell| cell.borrow_mut().clear());
     let app = App::new().expect("创建面板不应失败");
-    let window = MAIN_WINDOW
-        .with(|cell| cell.borrow_mut().take())
-        .expect("创建面板时应已建好主窗口");
     attach(
         &app,
         Arc::clone(&platform) as Arc<dyn icondock_core::platform::Platform>,
@@ -219,9 +243,23 @@ fn build_panel(
     )
     .expect("接线不应失败");
 
+    // 创建顺序：App::new 建主面板，attach 里依次建添加窗口与属性窗口
+    let windows = WINDOWS.with(|cell| cell.borrow_mut().split_off(0));
+    let mut windows = windows.into_iter();
+    let mut take = |which: &str| {
+        windows
+            .next()
+            .unwrap_or_else(|| panic!("创建面板时应当已建好{which}的窗口"))
+    };
+    let panel_windows = PanelWindows {
+        main: take("主面板"),
+        add: take("添加窗口"),
+        props: take("属性窗口"),
+    };
+
     super::dispatch(|st| st.apply_scan(scan.to_vec()));
     fill_icons(&[]);
-    (app, window, platform)
+    (app, panel_windows, platform)
 }
 
 /// 等后台线程把启动请求记下来，最多等几秒。
@@ -238,9 +276,17 @@ fn wait_for_launch(platform: &FakePlatform) -> LaunchRequest {
 
 /// 把图标直接填进缓存并刷新到界面上。`skip` 里的片段若出现在条目的标识里，
 /// 这一条就不给图标，用来看占位的样子。
+/// 网格、搜索结果、添加窗口三处的条目都要覆盖：图标到达后的分发看的是条目标识，
+/// 但前提是缓存里有它那把钥匙（带各自的图标变体）
 fn fill_icons(skip: &[&str]) {
     super::dispatch(|st| {
         let size = st.phys_icon_size();
+        let variant_of = |item: &icondock_core::library::LibraryItem| {
+            item.target
+                .display()
+                .and_then(|d| d.icon.clone())
+                .unwrap_or_default()
+        };
         // 网格里的条目，加上搜索结果里来自应用库的条目
         let mut keys: Vec<(IconKey, String)> = st
             .identity_cells
@@ -254,13 +300,21 @@ fn fill_icons(skip: &[&str]) {
             .collect();
         for &lib in &st.hits_library_index {
             if let Some(item) = st.library.get(lib) {
-                let variant = item
-                    .target
-                    .display()
-                    .and_then(|d| d.icon.clone())
-                    .unwrap_or_default();
                 let identity = item.target.identity_key();
-                keys.push((IconKey::new(identity.clone(), size, variant), identity));
+                keys.push((
+                    IconKey::new(identity.clone(), size, variant_of(item)),
+                    identity,
+                ));
+            }
+        }
+        // 添加窗口里在列的条目
+        for &lib in &st.add_shown {
+            if let Some(item) = st.library.get(lib) {
+                let identity = item.target.identity_key();
+                keys.push((
+                    IconKey::new(identity.clone(), size, variant_of(item)),
+                    identity,
+                ));
             }
         }
 
@@ -323,31 +377,33 @@ fn rounded_icon(size: u32, color_index: usize) -> RgbaIcon {
     RgbaIcon::new(size, size, pixels)
 }
 
-/// 把面板显示出来并画稳。建好面板之后、弹出任何东西之前先调用一次。
+/// 把一个窗口显示出来、设成给定尺寸并画稳。
 ///
-/// 内存窗口显示之后尺寸是 0x0，必须给它面板的默认尺寸，否则什么都画不出来，
-/// 弹出来的对话框也会按 0x0 去摆位置。不换成别的尺寸：没有事件循环，尺寸一变，
-/// 面板里的边框、圆角和内容会新旧尺寸混在一起，画出来的图不可信。
-/// 缩小窗口后的布局留给人工验证。
-fn show_panel(app: &App, window: &MinimalSoftwareWindow) {
-    app.show().expect("在内存窗口上显示不应失败");
-    app.window()
-        .set_size(PhysicalSize::new(PANEL_WIDTH, PANEL_HEIGHT));
-    draw_twice(window, "显示");
+/// 内存窗口显示之后尺寸是 0x0，不设尺寸就什么都画不出来，弹出来的对话框也会按 0x0
+/// 去摆位置。尺寸只能用窗口自己的默认尺寸：没有事件循环，从默认尺寸再变一次的话，
+/// 窗口里的边框、圆角和内容会新旧尺寸混在一起，画出来的图不可信。
+/// 面板缩小后的布局留给人工验证。
+fn show_window(window: &MinimalSoftwareWindow, width: u32, height: u32) {
+    window.show().expect("在内存窗口上显示不应失败");
+    window.set_size(PhysicalSize::new(width, height));
+    draw_stable(window, "显示", width, height);
 }
 
-/// 画两遍并取后一遍：第一遍是为了触发布局与"宽度变了"的回调，第二遍才稳定。
-fn draw_twice(
+/// 画三遍并取后一遍：第一遍是为了触发布局与"宽度变了"的回调，第二遍之后过渡动画
+/// 已经走完，第三遍才是稳定的画面
+fn draw_stable(
     window: &MinimalSoftwareWindow,
     name: &str,
+    width: u32,
+    height: u32,
 ) -> SharedPixelBuffer<PremultipliedRgbaColor> {
     let mut shot = None;
-    for _ in 0..2 {
+    for _ in 0..3 {
+        advance_clock();
         window.request_redraw();
-        let mut buffer =
-            SharedPixelBuffer::<PremultipliedRgbaColor>::new(PANEL_WIDTH, PANEL_HEIGHT);
+        let mut buffer = SharedPixelBuffer::<PremultipliedRgbaColor>::new(width, height);
         let drawn = window.draw_if_needed(|renderer| {
-            renderer.render(buffer.make_mut_slice(), PANEL_WIDTH as usize);
+            renderer.render(buffer.make_mut_slice(), width as usize);
         });
         assert!(drawn, "{name}：没有画出任何东西");
         shot = Some(buffer);
@@ -355,9 +411,13 @@ fn draw_twice(
     shot.expect("至少画了一遍")
 }
 
-/// 面板的默认尺寸，与 app.slint 里根组件的 width / height 一致
+/// 各窗口的默认尺寸，与界面文件里根组件的 width / height 一致
 const PANEL_WIDTH: u32 = 720;
 const PANEL_HEIGHT: u32 = 520;
+const ADD_WIDTH: u32 = 580;
+const ADD_HEIGHT: u32 = 540;
+const PROPS_WIDTH: u32 = 480;
+const PROPS_HEIGHT: u32 = 380;
 
 /// 画一张图存成 PNG，并把合成好的画面返回给调用方检查。
 ///
@@ -367,18 +427,15 @@ fn snapshot(
     window: &MinimalSoftwareWindow,
     name: &str,
     light: bool,
+    width: u32,
+    height: u32,
 ) -> SharedPixelBuffer<Rgb8Pixel> {
-    let shot = draw_twice(window, name);
+    let shot = draw_stable(window, name, width, height);
     let composed = composite(&shot, if light { MICA_LIGHT } else { MICA_DARK });
 
     let path = snapshot_dir().join(format!("{name}.png"));
     write_png(&path, &composed);
-    eprintln!(
-        "[快照] {name} {}x{} → {}",
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-        path.display()
-    );
+    eprintln!("[快照] {name} {width}x{height} → {}", path.display());
     composed
 }
 
@@ -438,11 +495,14 @@ fn write_png(path: &Path, buffer: &SharedPixelBuffer<Rgb8Pixel>) {
         .expect("写 PNG 数据不应失败");
 }
 
-/// 数一块区域里"当前标签的底色"有几个像素。坐标是面板内的，不含边距。
-///
-/// 深色主题下，面板底叠在 Mica 上亮度约 20，当前标签的底再叠一层白，亮度约 48。
-/// 样例图标全是彩色、文字比这亮得多，都不会被算进来。
-fn count_tab_active(
+/// 一块区域里给定位置的那个像素（坐标是面板内的，不含边距）。
+fn pixel_at(buffer: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32) -> Rgb8Pixel {
+    buffer.as_slice()[((y + MARGIN) * buffer.width() + x + MARGIN) as usize]
+}
+
+/// 数一块区域里"操作蓝"有几个像素（当前标签与选中行的边框色，不透明，合成后不变）。
+/// 样例图标里最蓝的色块是 (43,108,176)，比它亮得多才算是边框
+fn count_accent(
     buffer: &SharedPixelBuffer<Rgb8Pixel>,
     x0: u32,
     x1: u32,
@@ -452,9 +512,11 @@ fn count_tab_active(
     let mut count = 0;
     for y in y0..y1 {
         for x in x0..x1 {
-            let p = buffer.as_slice()[((y + MARGIN) * buffer.width() + x + MARGIN) as usize];
-            let near = |a: u8, b: u8| a.abs_diff(b) < 6;
-            if (38..64).contains(&p.r) && near(p.r, p.g) && near(p.g, p.b) {
+            let p = pixel_at(buffer, x, y);
+            // 深色主题的边框是 #2997ff，浅色是 #0066cc
+            let dark_blue = p.b >= 240 && p.r <= 60 && (130..170).contains(&p.g);
+            let light_blue = (190..220).contains(&p.b) && p.r <= 20 && (90..115).contains(&p.g);
+            if dark_blue || light_blue {
                 count += 1;
             }
         }
@@ -462,34 +524,33 @@ fn count_tab_active(
     count
 }
 
-/// 当前标签的胶囊在顶部标签栏那一带（y 4 到 32），面板中部那一带没有它。
+/// 当前标签的芯片在顶部标签栏那一带（栏高 52，芯片上下各留 8），面板中部那一带没有它。
 /// 当前是第几个标签不限，所以数的是整行。
 fn assert_tab_bar_on_top(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     let width = buffer.width() - 2 * MARGIN;
-    let in_bar = count_tab_active(buffer, 0, width, 6, 30);
+    let in_bar = count_accent(buffer, 0, width, 6, 46);
     assert!(
-        in_bar > 1000,
-        "顶部标签栏里应当有当前标签的底色，实际只有 {in_bar} 个像素"
+        in_bar > 300,
+        "顶部标签栏里应当有当前标签的蓝边框，实际只有 {in_bar} 个像素"
     );
-    // 两个样例分页在 720 宽下都是前两行放完，y 244 到 276 这一带只有面板底。
-    // 左右各让开 4px：窗口一圈细线边框的亮度和标签底色相同
-    let mid = count_tab_active(buffer, 4, width - 4, 244, 276);
+    // 两个样例分页在 720 宽下都是前两行放完（第二行到 y 208），y 244 到 276 这一带只有面板底
+    let mid = count_accent(buffer, 0, width, 244, 276);
     assert!(
         mid < 20,
         "面板中部不该出现标签栏（只写尺寸不写坐标会被摆到正中间），实际有 {mid} 个像素"
     );
 }
 
-/// 当前标签的胶囊在左侧标签栏那一带（x 8 到 124），内容区顶部那一带没有它。
+/// 当前标签的芯片在左侧标签栏那一带（x 12 到 120），内容区顶部那一带没有它。
 fn assert_tab_bar_on_left(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     let height = buffer.height() - 2 * MARGIN;
-    let in_bar = count_tab_active(buffer, 10, 122, 0, height);
+    let in_bar = count_accent(buffer, 10, 122, 0, height);
     assert!(
-        in_bar > 500,
-        "左侧标签栏里应当有当前标签的底色，实际只有 {in_bar} 个像素"
+        in_bar > 300,
+        "左侧标签栏里应当有当前标签的蓝边框，实际只有 {in_bar} 个像素"
     );
     // 720 宽的面板，132 宽的标签栏若被居中会落在 x 294 到 426
-    let miscentered = count_tab_active(buffer, 296, 424, 10, 38);
+    let miscentered = count_accent(buffer, 296, 424, 10, 46);
     assert!(
         miscentered < 20,
         "内容区顶部不该出现标签栏（只写尺寸不写坐标会被摆到正中间），实际有 {miscentered} 个像素"
@@ -504,20 +565,47 @@ fn render_panel_snapshots() {
     // "浏览器"故意不给图标，连同失效的那一条一起看占位与角标
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let (app, window, _) = build_panel(
+        let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
             &Settings::default(),
             &sample_scan(),
         );
-        show_panel(&app, &window);
-        let shot = snapshot(&window, "01-system-tab-top-64", false);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        let shot = snapshot(
+            &windows.main,
+            "01-system-tab-top-64",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
         assert_tab_bar_on_top(&shot);
         select_tab(&app, 1, &["cmd.exe", "gone"]);
-        let shot = snapshot(&window, "02-user-tab-top-64", false);
+        let shot = snapshot(
+            &windows.main,
+            "02-user-tab-top-64",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        // 切到"常用"之后，蓝边框应当在第二个芯片上：x 128 起是它，x 0 到 120 是第一个芯片
+        assert!(
+            count_accent(&shot, 0, 120, 6, 46) < 20,
+            "切走之后，第一个标签上不该还留着当前页的蓝边框"
+        );
+        assert!(
+            count_accent(&shot, 126, 238, 6, 46) > 300,
+            "切过去之后，第二个标签上应当有当前页的蓝边框"
+        );
         assert_tab_bar_on_top(&shot);
         select_tab(&app, 2, &["gone"]);
-        snapshot(&window, "03-small-tab-top-64", false);
+        snapshot(
+            &windows.main,
+            "03-small-tab-top-64",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
 
         // 搜索覆盖层：用拼音首字母搜
         app.set_search_query("wx".into());
@@ -525,7 +613,13 @@ fn render_panel_snapshots() {
         fill_icons(&["wechat old"]);
         let hits = app.get_search_hits().row_count();
         assert!(hits >= 3, "搜索 wx 应当命中多条，实际 {hits} 条");
-        snapshot(&window, "04-search-overlay", false);
+        snapshot(
+            &windows.main,
+            "04-search-overlay",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
     }
 
     // 场景二：左侧标签栏，图标 96
@@ -536,89 +630,374 @@ fn render_panel_snapshots() {
             tab_bar: TabBarPos::Left,
             ..Settings::default()
         };
-        let (app, window, _) = build_panel(
+        let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Left, 96),
             &settings,
             &sample_scan(),
         );
-        show_panel(&app, &window);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
         select_tab(&app, 1, &[]);
-        let shot = snapshot(&window, "05-user-tab-left-96", false);
+        let shot = snapshot(
+            &windows.main,
+            "05-user-tab-left-96",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
         assert_tab_bar_on_left(&shot);
     }
 
-    // 场景三：浅色主题
+    // 场景三：浅色主题，连同搜索覆盖层
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
         let settings = Settings {
             theme: Theme::Light,
             ..Settings::default()
         };
-        let (app, window, _) = build_panel(
+        let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
             &settings,
             &sample_scan(),
         );
-        show_panel(&app, &window);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
         select_tab(&app, 1, &["gone"]);
-        snapshot(&window, "06-user-tab-light", true);
+        snapshot(
+            &windows.main,
+            "06-user-tab-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
 
         app.set_search_query("wx".into());
         app.invoke_search_query_changed("wx".into());
         fill_icons(&[]);
-        snapshot(&window, "07-search-light", true);
+        snapshot(
+            &windows.main,
+            "07-search-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
     }
 
-    // 场景四：关机前的确认框，应当在面板正中
+    // 场景四：一个分页里的条目多到要滚动，第一行必须还在标签栏下面
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let (app, window, _) = build_panel(
+        let (app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout_many(TabBarPos::Top, 64),
+            &Settings::default(),
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        select_tab(&app, 1, &[]);
+        let shot = snapshot(
+            &windows.main,
+            "12-grid-scrolls",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        assert_grid_first_row_intact(&shot);
+    }
+
+    // 场景五：条目的右键菜单。在第一个条目（左上角，图标中心）上按右键
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (_app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
             &Settings::default(),
             &sample_scan(),
         );
-        show_panel(&app, &window);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        fill_icons(&[]);
+        let pos = slint::LogicalPosition::new(
+            super::grid::GRID_PAD + 32.0,
+            super::grid::TAB_BAR_H + super::grid::GRID_PAD + 32.0,
+        );
+        let button = slint::platform::PointerEventButton::Right;
+        windows
+            .main
+            .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                position: pos,
+                button,
+            });
+        windows
+            .main
+            .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                position: pos,
+                button,
+            });
+        let shot = snapshot(
+            &windows.main,
+            "13-context-menu",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        assert_context_menu_at(&shot);
+    }
+
+    // 场景六：关机前的确认框，应当在面板正中
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &Settings::default(),
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
         app.invoke_entry_activated(
             system_entry_id(icondock_core::model::SystemTool::Shutdown).into(),
         );
-        let shot = snapshot(&window, "08-confirm-dialog", false);
+        let shot = snapshot(
+            &windows.main,
+            "08-confirm-dialog",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
         assert_dialog_centered(&shot);
+    }
+
+    // 场景七、八：添加窗口，深色与浅色各一张。选中两条规定看芯片的选中态
+    for (name, light) in [("09-add-window", false), ("10-add-window-light", true)] {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = if light {
+            Settings {
+                theme: Theme::Light,
+                ..Settings::default()
+            }
+        } else {
+            Settings::default()
+        };
+        let (_app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &settings,
+            &sample_scan(),
+        );
+        // 第一条还没加入任何分页的条目：它只在添加窗口里出现，图标要靠分发才能到
+        let fresh = super::dispatch(|st| {
+            st.open_add_window();
+            st.add_view.selected = [2usize, 5].into_iter().collect();
+            st.refresh_add_rows();
+            st.add_shown
+                .iter()
+                .position(|&lib| st.library.get(lib).is_some_and(|item| !item.in_tabs))
+        })
+        .flatten()
+        .expect("样例应用库里应当有还没加入分页的条目");
+        fill_icons(&[]);
+        show_window(&windows.add, ADD_WIDTH, ADD_HEIGHT);
+        let shot = snapshot(&windows.add, name, light, ADD_WIDTH, ADD_HEIGHT);
+        // 主题对象每个窗口各有一份，独立窗口要单独设置过才对得上主题
+        assert_window_chrome(&shot, light, ADD_WIDTH);
+        assert_add_icons(&shot, fresh);
+    }
+
+    // 场景九：属性窗口，浅色
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: Theme::Light,
+            ..Settings::default()
+        };
+        let (_app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &settings,
+            &sample_scan(),
+        );
+        super::dispatch(|st| {
+            let props = &st.props;
+            props.set_entry_name("Visual Studio Code".into());
+            props.set_type_name("文件".into());
+            props.set_name("Visual Studio Code".into());
+            props.set_path(r"C:\Apps\VSCode\Code.exe".into());
+            props.set_args("--disable-gpu".into());
+            props.set_working_dir(r"C:\Apps\VSCode".into());
+            props.set_path_editable(true);
+            props.set_admin_editable(true);
+            props.set_run_as_admin(false);
+        });
+        show_window(&windows.props, PROPS_WIDTH, PROPS_HEIGHT);
+        let shot = snapshot(
+            &windows.props,
+            "11-props-window-light",
+            true,
+            PROPS_WIDTH,
+            PROPS_HEIGHT,
+        );
+        assert_window_chrome(&shot, true, PROPS_WIDTH);
     }
 }
 
-/// 确认框（340x168）盖在面板正中。取它四边的留白处来看：留白处没有文字，
-/// 颜色就是对话框的实底；再看面板四边与四角，都还是面板底。
+/// 网格要滚动时第一行还在原位：第一个图标格的中心是图标色块，它与标签栏之间的留白里没有。
+/// 可视区容器只写了尺寸没写位置的话会被摆在视口正中，行数一多第一行就上移到标签栏底下
+fn assert_grid_first_row_intact(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
+    let pad = super::grid::GRID_PAD as u32;
+    let top = super::grid::TAB_BAR_H as u32;
+    let saturation = |y: u32| {
+        let x = pad + 32;
+        let p = pixel_at(buffer, x, y);
+        p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b)
+    };
+    // 64 像素的图标格，中心在内边距往下 32
+    assert!(
+        saturation(top + pad + 32) > 40,
+        "网格要滚动时，第一行的第一个图标格中心应当是图标色块：第一行被整体上移了"
+    );
+    assert!(
+        saturation(top + pad / 2) < 12,
+        "标签栏与第一行之间的留白里不该有图标：第一行被整体上移了"
+    );
+}
+
+/// 条目的右键菜单是一张跟随主题的卡片，左上角就在右键按下的位置上。
+/// 条目的坐标要加上它所在行的那一段，漏了的话菜单会弹到鼠标的左上方；
+/// 弹出层的尺寸要写在它自己身上，位置是相对内容区的：这两处写错时它要么整个不出来，
+/// 要么跑到窗口边上。库里自带的菜单在这里会是一块白
+fn assert_context_menu_at(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
+    // 右键按在第一个图标格的中心：内容区 (52, 52)
+    let (left, top) = (52u32, 52 + super::grid::TAB_BAR_H as u32);
+    let near = |x: u32, y: u32, want: [u8; 3], what: &str| {
+        let p = pixel_at(buffer, x, y);
+        assert!(
+            p.r.abs_diff(want[0]) <= 3 && p.g.abs_diff(want[1]) <= 3 && p.b.abs_diff(want[2]) <= 3,
+            "({x},{y}) 处应当是{what}，实际 ({},{},{})",
+            p.r,
+            p.g,
+            p.b
+        );
+    };
+    // 菜单底是 #3a3a3c，宽 196。取样点避开行里的文字，也避开左上角（鼠标停在那里，行会高亮）
+    const MENU: [u8; 3] = [0x3a, 0x3a, 0x3c];
+    near(left + 100, top + 110, MENU, "右键菜单的底");
+    near(left + 188, top + 110, MENU, "右键菜单的底");
+    // 面板底的亮度是 40：菜单右缘之外、下缘之外都应当回到它
+    let is_panel = |x: u32, y: u32, what: &str| {
+        let p = pixel_at(buffer, x, y);
+        assert!(
+            (36..44).contains(&p.r),
+            "{what}（{x},{y}）应当是面板底，实际 ({},{},{})",
+            p.r,
+            p.g,
+            p.b
+        );
+    };
+    is_panel(left + 202, top + 4, "菜单右缘之外");
+    // 十行加两条分隔线，上下各留 4：菜单高 278
+    is_panel(left + 100, top + 284, "菜单下缘之外");
+}
+
+/// 独立窗口的"窗框"：底色跟得上主题，标题文字在顶部那一条里。
+/// 标题条只写了尺寸没写位置时会被摆到窗口正中，顶部就空了；主题没单独设置时浅色下仍是深色
+fn assert_window_chrome(buffer: &SharedPixelBuffer<Rgb8Pixel>, light: bool, width: u32) {
+    let bg = pixel_at(buffer, width / 2, 4);
+    if light {
+        assert!(
+            bg.r >= 250 && bg.g >= 250 && bg.b >= 250,
+            "浅色主题下独立窗口的底应当是白的，实际 ({},{},{})",
+            bg.r,
+            bg.g,
+            bg.b
+        );
+    } else {
+        assert!(
+            (40..64).contains(&bg.r) && bg.r.abs_diff(bg.g) < 4,
+            "深色主题下独立窗口的底应当是比面板亮一级的灰，实际 ({},{},{})",
+            bg.r,
+            bg.g,
+            bg.b
+        );
+    }
+    // 标题条高 52，标题 17 号字，文字落在 y 14 到 38 之间；关闭按钮在右端，不进这段
+    let mut ink = 0;
+    for y in 14..38 {
+        for x in 24..width - 96 {
+            let p = pixel_at(buffer, x, y);
+            if p.r.abs_diff(bg.r) > 60 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(
+        ink > 150,
+        "独立窗口顶部的标题条里应当有标题文字，实际只有 {ink} 个像素与底色不同"
+    );
+}
+
+/// 添加窗口列表里第 `index` 条（筛选结果里的位置）的图标格中心。
+/// 对应 add_window.slint 的排布：标题条 52，内边距 20，搜索框 44，筛选行 32，中间两处间距 12，
+/// 每行 3 条、行高 44、行距 4，条目内容从左边 10 起，图标 28 在条目里垂直居中
+fn add_icon_center(index: usize) -> (u32, u32) {
+    const PAD: u32 = 20;
+    const LIST_TOP: u32 = 52 + PAD + 44 + 12 + 32 + 12;
+    const ROW_STEP: u32 = 44 + 4;
+    let cols = super::grid::ADD_ROW_CELLS as u32;
+    let cell_w = (ADD_WIDTH - 2 * PAD - (cols - 1) * 4) / cols;
+    let (col, row) = (index as u32 % cols, index as u32 / cols);
+    (
+        PAD + col * (cell_w + 4) + 10 + 14,
+        LIST_TOP + row * ROW_STEP + 22,
+    )
+}
+
+/// 添加窗口的条目有图标。图标是按条目标识分发的，只在添加窗口里出现的条目
+/// （还没加入任何分页）也必须能收到
+fn assert_add_icons(buffer: &SharedPixelBuffer<Rgb8Pixel>, fresh: usize) {
+    for (what, index) in [("第一条", 0), ("第一条还没加入分页的", fresh)] {
+        let (x, y) = add_icon_center(index);
+        let p = pixel_at(buffer, x, y);
+        let sat = p.r.max(p.g).max(p.b) - p.r.min(p.g).min(p.b);
+        assert!(
+            sat > 40,
+            "添加窗口列表里{what}条目（第 {index} 条）的图标格 ({x},{y}) 应当是图标色块，实际 ({},{},{})",
+            p.r,
+            p.g,
+            p.b
+        );
+    }
+}
+
+/// 确认框（360x200，卡片式）盖在面板正中。卡片的实底比面板亮一级，四周再有一圈细线，
+/// 所以看的是四条边的中点：那里有细线，面板四边与卡片内部都没有。
 fn assert_dialog_centered(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     let (w, h) = (PANEL_WIDTH as i32, PANEL_HEIGHT as i32);
-    let (dw, dh) = (340, 168);
+    let (dw, dh) = (360, 200);
     let left = (w - dw) / 2;
     let top = (h - dh) / 2;
-    // 对话框的实底（28）比面板底（18）亮
-    let is_dialog = |x: i32, y: i32| {
-        let x = (x + MARGIN as i32) as u32;
-        let y = (y + MARGIN as i32) as u32;
-        let p = buffer.as_slice()[(y * buffer.width() + x) as usize];
-        p.r > 24 && p.r < 40
+    // 细线是卡片实底（亮度 50）上叠 12% 的白，亮度约 75；面板底 40
+    let is_line = |x: i32, y: i32| {
+        let p = pixel_at(buffer, x as u32, y as u32);
+        (68..84).contains(&p.r) && p.r.abs_diff(p.g) < 6 && p.g.abs_diff(p.b) < 6
     };
-    assert!(is_dialog(w / 2, top + 8), "确认框的上边应当在面板中部");
-    assert!(is_dialog(w / 2, top + dh - 8), "确认框的下边应当在面板中部");
-    assert!(is_dialog(left + 8, h / 2), "确认框的左边应当在面板中部偏左");
+    assert!(is_line(w / 2, top), "确认框的上边应当在面板中部");
+    assert!(is_line(w / 2, top + dh - 1), "确认框的下边应当在面板中部");
+    assert!(is_line(left, h / 2), "确认框的左边应当在面板中部偏左");
     assert!(
-        is_dialog(left + dw - 8, h / 2),
+        is_line(left + dw - 1, h / 2),
         "确认框的右边应当在面板中部偏右"
     );
     for (x, y) in [
-        (10, 10),
-        (w - 10, 10),
-        (10, h - 10),
-        (w - 10, h - 10),
-        (10, h / 2),
-        (w / 2, 10),
+        (w / 2, 12),
+        (w / 2, h - 12),
+        (12, h / 2),
+        (w - 12, h / 2),
+        (w / 2, top + 40),
+        // 卡片内部左下角的留白：只有实底
+        (left + 20, top + dh - 20),
     ] {
-        assert!(!is_dialog(x, y), "面板 ({x},{y}) 处不该是确认框");
+        assert!(
+            !is_line(x, y),
+            "({x},{y}) 处不该是确认框的边线：面板四边与卡片内部都没有细线"
+        );
     }
 }
 
@@ -628,7 +1007,7 @@ fn assert_dialog_centered(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
 fn 搜索结果的序号是它在列表里的位置() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
-    let (app, _window, platform) = build_panel(
+    let (app, _windows, platform) = build_panel(
         dir.path(),
         &sample_layout(TabBarPos::Top, 64),
         &Settings::default(),
@@ -658,13 +1037,75 @@ fn 搜索结果的序号是它在列表里的位置() {
     assert_eq!(wait_for_launch(&platform).target, expected);
 }
 
+/// 拖动第二行里的条目，落点按它在滚动区里的真实位置算。
+/// 界面传上来的坐标曾经漏掉条目所在行的那一段，第二行往后每一条都被算到上面几行去
+#[test]
+fn 拖动第二行的条目时落点按真实位置算() {
+    use super::grid;
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows, _) = build_panel(
+        dir.path(),
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings::default(),
+        &sample_scan(),
+    );
+    show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+    // "常用"分页有 11 个条目
+    select_tab(&app, 1, &[]);
+    let cols = grid::grid_columns(PANEL_WIDTH as f32, 64);
+    assert_eq!(cols, 8, "720 宽、64 像素档应当是 8 列，第二行才有 3 个条目");
+    let order =
+        || super::dispatch(|st| st.layout.tabs[0].entries.clone()).expect("界面状态应当还在");
+    let before = order();
+    assert_eq!(before.len(), 11, "样例的\"常用\"分页应当有 11 个条目");
+
+    let (pad, gap, name_area, icon) = (grid::GRID_PAD, grid::GRID_SP, grid::CELL_NAME_AREA, 64.0);
+    // 第二行第 n 格的中心。事件坐标是相对窗口的：内容区在标签栏下面，先加上标签栏的高度
+    let y = grid::TAB_BAR_H + pad + icon + name_area + gap + icon / 2.0;
+    let at = |col: f32| slint::LogicalPosition::new(pad + col * (icon + gap) + icon / 2.0, y);
+    let left = slint::platform::PointerEventButton::Left;
+    windows
+        .main
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: at(0.0),
+            button: left,
+        });
+    // 先越过拖动阈值（6 像素）进入拖动，再挪到目标格上
+    windows
+        .main
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(at(0.0).x + 10.0, y),
+        });
+    windows
+        .main
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved { position: at(2.0) });
+    assert_eq!(
+        app.get_drag_indicator_index(),
+        (cols + 2) as i32,
+        "拖到第二行第 2 格上时，插入位置指示线应当在下标 10 处"
+    );
+    windows
+        .main
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: at(2.0),
+            button: left,
+        });
+
+    // 放手之后，原来在下标 8 的那一条挪到了末尾
+    let mut expected = before[..8].to_vec();
+    expected.extend_from_slice(&before[9..]);
+    expected.push(before[8].clone());
+    assert_eq!(order(), expected, "原来在下标 8 的条目应当被挪到末尾");
+}
+
 /// 添加窗口里每一项的序号是它在筛选结果里的位置：点击时逻辑侧拿它去查筛选结果。
 /// 填成应用库下标的话，没有筛选时恰好相等看不出来，一筛选就点 A 加 B。
 #[test]
 fn 添加窗口的序号是它在筛选结果里的位置() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
-    let (app, _window, _) = build_panel(
+    let (app, _windows, _) = build_panel(
         dir.path(),
         &sample_layout(TabBarPos::Top, 64),
         &Settings::default(),

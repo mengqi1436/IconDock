@@ -1,39 +1,18 @@
 // 属性窗口（M4，方案 4.7）：显示并修改条目的显示名、目标路径/参数/工作目录、
 // 是否始终以管理员身份运行。独立顶层窗口：打开期间面板靠"自有弹出物计数"不失焦。
 // 路径/参数/工作目录只对快捷方式与文件可编辑（Rust 侧按目标类型设置开关）。
+// 样式是苹果官网的工具卡片：圆角 18、实底、一圈细线，靠留白分组，不铺色条。
 
-import { Theme } from "common.slint";
-import { LineEdit } from "std-widgets.slint";
-
-component PropsButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary;
-    callback clicked();
-
-    height: 30px;
-    min-width: 84px;
-    border-radius: 6px;
-    background: ta.pressed ? (primary ? Theme.primary-pressed : Theme.hover)
-        : primary ? Theme.primary-bg : Theme.button;
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-    Text {
-        text: root.label;
-        font-size: 13px;
-        color: primary ? Theme.on-primary : Theme.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
+import {
+    Theme, ThemedButton, CheckBox, FieldLabel, TextInputField,
+} from "common.slint";
 
 export component PropsWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
     width: 480px;
-    height: 430px;
+    height: 380px;
     title: "属性";
     default-font-family: "Microsoft YaHei UI";
 
@@ -59,121 +38,122 @@ export component PropsWindow inherits Window {
     forward-focus: key-scope;
 
     Rectangle {
-        border-radius: 10px;
+        border-radius: 18px;
         background: Theme.window-bg;
+        border-width: 1px;
+        border-color: Theme.border;
         clip: true;
 
-        // 顶部标题条：可拖动
+        // 顶部标题条：可拖动。y 必须写：只给尺寸的元素会被摆在父元素正中
         Rectangle {
+            x: 0;
+            y: 0;
             width: 100%;
-            height: 34px;
-            background: Theme.hover;
+            height: 52px;
 
             WindowMoveArea {}
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 10px;
-                spacing: 8px;
+                padding-left: 24px;
+                padding-right: 20px;
+                spacing: 10px;
                 Text {
                     text: root.entry-name;
-                    font-size: 13px;
-                    font-weight: 700;
+                    font-size: 17px;
+                    font-weight: 600;
                     color: Theme.text;
                     vertical-alignment: center;
                     overflow: TextOverflow.elide;
                     wrap: no-wrap;
                 }
-                Rectangle { horizontal-stretch: 1; }
+                // 目标类型
                 Rectangle {
-                    width: 46px;
-                    border-radius: 4px;
-                    background: Theme.selected;
-                    Text {
+                    cross-axis-self-alignment: center;
+                    width: type-text.preferred-width + 20px;
+                    height: 24px;
+                    border-radius: 9999px;
+                    background: Theme.button;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    type-text := Text {
                         text: root.type-name;
-                        font-size: 10px;
-                        color: Theme.text;
+                        font-size: 12px;
+                        color: Theme.text-dim;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
             }
         }
+        // 标题与表单之间的分隔线
+        Rectangle {
+            y: 51px;
+            width: 100%;
+            height: 1px;
+            background: Theme.border;
+        }
 
         VerticalLayout {
-            y: 34px;
+            y: 52px;
             width: 100%;
-            height: parent.height - 34px;
-            padding: 14px;
+            height: parent.height - 52px;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
             spacing: 8px;
 
-            Text { text: "显示名称"; font-size: 12px; color: Theme.text-dim; height: 16px; }
-            name-edit := LineEdit {
+            FieldLabel { text: "显示名称"; }
+            name-edit := TextInputField {
                 text <=> root.name;
-                height: 30px;
             }
 
-            Text { text: "目标路径"; font-size: 12px; color: Theme.text-dim; height: 16px; }
-            path-edit := LineEdit {
+            FieldLabel { text: "目标路径"; }
+            path-edit := TextInputField {
                 enabled: root.path-editable;
                 text <=> root.path;
-                height: 30px;
             }
 
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 12px;
                 VerticalLayout {
                     spacing: 4px;
                     horizontal-stretch: 1;
-                    Text { text: "参数"; font-size: 12px; color: Theme.text-dim; height: 16px; }
-                    LineEdit {
+                    FieldLabel { text: "参数"; }
+                    TextInputField {
                         enabled: root.path-editable;
                         text <=> root.args;
-                        height: 30px;
                     }
                 }
                 VerticalLayout {
                     spacing: 4px;
                     horizontal-stretch: 1;
-                    Text { text: "工作目录"; font-size: 12px; color: Theme.text-dim; height: 16px; }
-                    LineEdit {
+                    FieldLabel { text: "工作目录"; }
+                    TextInputField {
                         enabled: root.path-editable;
                         text <=> root.working-dir;
-                        height: 30px;
                     }
                 }
             }
 
-            // 始终以管理员身份运行（勾选框自绘，与面板风格一致）
+            // 始终以管理员身份运行
             admin-ta := TouchArea {
-                height: 30px;
+                height: 36px;
                 enabled: root.admin-editable;
                 clicked => {
                     root.run-as-admin = !root.run-as-admin;
                 }
                 mouse-cursor: pointer;
+                opacity: root.admin-editable ? 1.0 : 0.4;
                 HorizontalLayout {
-                    spacing: 8px;
-                    Rectangle {
-                        y: 7px;
-                        width: 16px;
-                        height: 16px;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: root.run-as-admin && root.admin-editable ? Theme.accent : Theme.button;
-                        Text {
-                            text: "✓";
-                            font-size: 12px;
-                            color: white;
-                            visible: root.run-as-admin;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    spacing: 10px;
+                    CheckBox {
+                        y: 9px;
+                        checked: root.run-as-admin && root.admin-editable;
                     }
                     Text {
                         text: "始终以管理员身份运行";
-                        font-size: 13px;
-                        color: root.admin-editable ? Theme.text : Theme.text-dim;
+                        font-size: 14px;
+                        color: Theme.text;
                         vertical-alignment: center;
                         vertical-stretch: 1;
                     }
@@ -183,13 +163,13 @@ export component PropsWindow inherits Window {
             Rectangle { vertical-stretch: 1; }
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 12px;
                 Rectangle { horizontal-stretch: 1; }
-                PropsButton {
+                ThemedButton {
                     label: "取消";
                     clicked => { root.cancelled(); }
                 }
-                PropsButton {
+                ThemedButton {
                     label: "确定";
                     primary: true;
                     clicked => {

@@ -2,41 +2,20 @@
 // 单击条目加入当前分页（窗口保持打开）；Ctrl/Shift 多选后"添加所选"；
 // "选择文件 / 选择文件夹 / 添加网址"三个入口由 Rust 侧调用系统对话框。
 // 从本窗口拖条目到分页网格明确不做（留给后续里程碑）。
+// 样式是苹果官网的工具卡片：圆角 18、实底、一圈细线；筛选是一排选项芯片，
+// 每个条目也是一颗芯片，多选时边框变成操作蓝。
+// 类型筛选按钮的值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
 
-import { Theme, AddRow } from "common.slint";
-import { LineEdit } from "std-widgets.slint";
-
-// 类型筛选按钮。filter 值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
-component FilterChip inherits Rectangle {
-    in property <string> label;
-    in property <int> filter;
-    in property <int> current;
-    callback picked(int);
-
-    height: 24px;
-    min-width: 52px;
-    border-radius: 12px;
-    background: root.current == root.filter ? Theme.selected
-        : (ta.has-hover ? Theme.hover : Theme.button);
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.picked(root.filter); }
-    }
-    Text {
-        text: root.label;
-        font-size: 11px;
-        color: root.current == root.filter ? white : Theme.text-dim;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
+import {
+    Theme, AddRow, ThemedButton, OptionChip, CloseIcon, CheckBox, TextInputField,
+} from "common.slint";
 
 export component AddWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
     width: 580px;
-    height: 500px;
+    height: 540px;
     title: "添加";
     default-font-family: "Microsoft YaHei UI";
 
@@ -69,89 +48,109 @@ export component AddWindow inherits Window {
     }
 
     Rectangle {
-        border-radius: 10px;
+        border-radius: 18px;
         background: Theme.window-bg;
+        border-width: 1px;
+        border-color: Theme.border;
         clip: true;
 
-        // 顶部：标题 + 搜索框 + 关闭
+        // 顶部标题条：标题与关闭，可拖动。y 必须写：只给尺寸的元素会被摆在父元素正中
         Rectangle {
+            x: 0;
+            y: 0;
             width: 100%;
-            height: 34px;
-            background: Theme.hover;
+            height: 52px;
 
             WindowMoveArea {}
             Text {
-                x: 14px;
+                x: 24px;
+                width: parent.width - 96px;
                 text: "添加到分页";
-                font-size: 13px;
-                font-weight: 700;
+                font-size: 17px;
+                font-weight: 600;
                 color: Theme.text;
                 vertical-alignment: center;
             }
-            close-ta := TouchArea {
-                x: parent.width - 30px;
-                width: 26px;
-                height: 26px;
-                y: 4px;
-                mouse-cursor: pointer;
-                clicked => { root.close-requested(); }
-                Text {
-                    text: "✕";
-                    font-size: 13px;
-                    color: Theme.text-dim;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+            // 关闭
+            Rectangle {
+                x: parent.width - 48px;
+                y: 12px;
+                width: 28px;
+                height: 28px;
+                border-radius: 9999px;
+                background: close-ta.has-hover ? Theme.hover : Theme.button;
+                animate background { duration: 150ms; }
+                close-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close-requested(); }
                 }
+                CloseIcon {}
             }
+        }
+        // 标题与内容之间的分隔线
+        Rectangle {
+            y: 51px;
+            width: 100%;
+            height: 1px;
+            background: Theme.border;
         }
 
         VerticalLayout {
-            y: 34px;
+            y: 52px;
             width: 100%;
-            height: parent.height - 34px;
-            padding: 12px;
-            spacing: 8px;
+            height: parent.height - 52px;
+            padding: 20px;
+            spacing: 12px;
 
-            // 搜索与筛选行
-            search-edit := LineEdit {
-                height: 30px;
-                placeholder-text: "搜索应用、文件夹、文件、网址";
+            search-edit := TextInputField {
+                height: 44px;
+                pill: true;
+                font-size: 16px;
+                placeholder: "搜索应用、文件夹、文件、网址";
                 edited(text) => { root.query-changed(text); }
             }
+
+            // 类型筛选与"仅看未加入任何分页"
             HorizontalLayout {
-                spacing: 6px;
-                FilterChip { label: "全部"; filter: 0; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
-                FilterChip { label: "应用"; filter: 1; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
-                FilterChip { label: "文件夹"; filter: 2; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
-                FilterChip { label: "文件"; filter: 3; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
-                FilterChip { label: "网址"; filter: 4; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                spacing: 8px;
+                OptionChip {
+                    label: "全部";
+                    selected: root.type-filter == 0;
+                    picked => { root.type-filter-changed(0); }
+                }
+                OptionChip {
+                    label: "应用";
+                    selected: root.type-filter == 1;
+                    picked => { root.type-filter-changed(1); }
+                }
+                OptionChip {
+                    label: "文件夹";
+                    selected: root.type-filter == 2;
+                    picked => { root.type-filter-changed(2); }
+                }
+                OptionChip {
+                    label: "文件";
+                    selected: root.type-filter == 3;
+                    picked => { root.type-filter-changed(3); }
+                }
+                OptionChip {
+                    label: "网址";
+                    selected: root.type-filter == 4;
+                    picked => { root.type-filter-changed(4); }
+                }
                 Rectangle { horizontal-stretch: 1; }
-                // "仅看未加入任何分页"
                 only-ta := TouchArea {
-                    width: 150px;
+                    width: 172px;
                     mouse-cursor: pointer;
                     clicked => {
                         root.only-new = !root.only-new;
                         root.only-new-toggled(root.only-new);
                     }
                     HorizontalLayout {
-                        spacing: 6px;
-                        Rectangle {
-                            y: 4px;
-                            width: 16px;
-                            height: 16px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            background: root.only-new ? Theme.accent : Theme.button;
-                            Text {
-                                text: "✓";
-                                font-size: 12px;
-                                color: white;
-                                visible: root.only-new;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                        spacing: 8px;
+                        CheckBox {
+                            y: 7px;
+                            checked: root.only-new;
                         }
                         Text {
                             text: "仅看未加入任何分页";
@@ -163,25 +162,31 @@ export component AddWindow inherits Window {
                 }
             }
 
-            // 条目网格：行分组 + Flickable（与面板网格同一结构）
+            // 条目列表：行分组 + Flickable（与面板网格同一结构）。每行几个由 Rust 侧决定
             flick := Flickable {
                 vertical-stretch: 1;
+                // x、y 必须写：只给尺寸的容器会被摆在视口正中，行数多时第一行被挤出可视区
                 Rectangle {
+                    x: 0;
+                    y: 0;
                     width: flick.width;
                     height: Math.max(flick.height,
-                        16px + root.rows.length * (34px + 6px));
+                        2px + root.rows.length * (44px + 4px));
 
                     for row[r] in root.rows: HorizontalLayout {
                         x: 0;
-                        y: 8px + r * (34px + 6px);
+                        y: r * (44px + 4px);
                         width: flick.width;
-                        height: 34px;
-                        spacing: 6px;
+                        height: 44px;
+                        spacing: 4px;
                         for item in row.cells: Rectangle {
-                            height: 34px;
-                            border-radius: 6px;
-                            background: item.selected ? Theme.selected
+                            height: 44px;
+                            border-radius: 9999px;
+                            border-width: 2px;
+                            border-color: item.selected ? Theme.accent : transparent;
+                            background: item.selected ? Theme.button
                                 : (cell-ta.has-hover ? Theme.hover : transparent);
+                            animate background, border-color { duration: 150ms; }
                             cell-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 // clicked 回调不带修饰键，用 pointer-event 取 Ctrl/Shift
@@ -192,24 +197,30 @@ export component AddWindow inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                x: 8px;
-                                spacing: 8px;
+                                x: 10px;
+                                spacing: 10px;
+                                // 图标格：没有图标时是占位底。
+                                // 布局里固定尺寸的元素默认贴着行顶，要在条目里居中得明说
                                 Rectangle {
-                                    width: 26px;
+                                    cross-axis-self-alignment: center;
+                                    width: 28px;
+                                    height: 28px;
+                                    border-radius: 8px;
+                                    background: item.has-icon ? transparent : Theme.tile;
                                     Image {
                                         visible: item.has-icon;
                                         source: item.icon;
                                         image-fit: ImageFit.contain;
-                                        width: 26px;
-                                        height: 26px;
-                                        opacity: item.invalid ? 0.4 : 1.0;
+                                        width: 28px;
+                                        height: 28px;
+                                        opacity: item.invalid ? 0.38 : 1.0;
                                     }
                                 }
                                 VerticalLayout {
-                                    spacing: 1px;
+                                    alignment: center;
                                     Text {
                                         text: item.name;
-                                        font-size: 12px;
+                                        font-size: 14px;
                                         color: Theme.text;
                                         vertical-alignment: center;
                                         overflow: TextOverflow.elide;
@@ -217,21 +228,21 @@ export component AddWindow inherits Window {
                                     }
                                     Text {
                                         text: item.in-tabs ? item.type-name + " · 已在分页" : item.type-name;
-                                        font-size: 10px;
+                                        font-size: 12px;
                                         color: Theme.text-dim;
                                         vertical-alignment: center;
                                         overflow: TextOverflow.elide;
                                         wrap: no-wrap;
                                     }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
+                                // 勾号：选中除了边框，再给一个不靠颜色的记号
                                 Text {
                                     visible: item.selected;
                                     text: "✓";
-                                    font-size: 12px;
+                                    font-size: 14px;
                                     color: Theme.accent;
                                     vertical-alignment: center;
-                                    width: 20px;
+                                    width: 16px;
                                 }
                             }
                         }
@@ -239,79 +250,52 @@ export component AddWindow inherits Window {
                 }
             }
 
-            // 底部：三个入口 + 扫描提示 + 所选
+            // 底部：三个入口
             HorizontalLayout {
-                height: 32px;
+                height: 36px;
                 spacing: 8px;
-                Rectangle {
-                    height: 30px;
-                    min-width: 84px;
-                    border-radius: 6px;
-                    background: pf-ta.has-hover ? Theme.hover : Theme.button;
-                    pf-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-file-clicked(); } }
-                    Text { text: "选择文件"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                ThemedButton {
+                    label: "选择文件";
+                    clicked => { root.pick-file-clicked(); }
                 }
-                Rectangle {
-                    height: 30px;
-                    min-width: 92px;
-                    border-radius: 6px;
-                    background: pd-ta.has-hover ? Theme.hover : Theme.button;
-                    pd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-folder-clicked(); } }
-                    Text { text: "选择文件夹"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                ThemedButton {
+                    label: "选择文件夹";
+                    clicked => { root.pick-folder-clicked(); }
                 }
-                // 添加网址：输入框 + 按钮
-                url-input := LineEdit {
+                // 添加网址：输入框加按钮
+                url-input := TextInputField {
                     horizontal-stretch: 1;
-                    height: 30px;
-                    placeholder-text: "https://…";
+                    placeholder: "https://…";
                     text <=> root.url-value;
                     accepted(text) => { root.url-confirmed(text); }
                 }
-                Rectangle {
-                    height: 30px;
-                    min-width: 76px;
-                    border-radius: 6px;
-                    background: pu-ta.has-hover ? Theme.hover : Theme.button;
-                    pu-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.url-confirmed(root.url-value); }
-                    }
-                    Text { text: "添加网址"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                ThemedButton {
+                    label: "添加网址";
+                    clicked => { root.url-confirmed(root.url-value); }
                 }
             }
+            // 底部：扫描提示、已选数目、添加所选
             HorizontalLayout {
-                height: 20px;
-                spacing: 8px;
+                height: 36px;
+                spacing: 12px;
                 Text {
                     text: root.scanning ? "正在扫描应用库…" : "";
-                    font-size: 11px;
+                    font-size: 12px;
                     color: Theme.text-dim;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     text: root.selected-count > 0 ? "已选 " + root.selected-count + " 项" : "";
-                    font-size: 11px;
+                    font-size: 12px;
                     color: Theme.text-dim;
                     vertical-alignment: center;
                 }
-                Rectangle {
-                    width: 92px;
-                    height: 24px;
-                    border-radius: 5px;
-                    background: root.selected-count > 0 ? Theme.primary-bg : Theme.button;
-                    add-sel-ta := TouchArea {
-                        enabled: root.selected-count > 0;
-                        mouse-cursor: pointer;
-                        clicked => { root.add-selected-clicked(); }
-                    }
-                    Text {
-                        text: "添加所选";
-                        font-size: 11px;
-                        color: root.selected-count > 0 ? Theme.on-primary : Theme.text-dim;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                ThemedButton {
+                    label: "添加所选";
+                    primary: true;
+                    disabled: root.selected-count == 0;
+                    clicked => { root.add-selected-clicked(); }
                 }
             }
         }
