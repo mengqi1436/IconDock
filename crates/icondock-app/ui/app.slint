@@ -1,6 +1,83 @@
-// M0 骨架用的最小界面，只验证 Slint 能编译、链接。面板界面在 M4 实现。
+// IconDock 面板窗口与托盘图标。M3 是骨架：占位界面，完整面板在 M4 实现。
+// 窗口属性（no-frame / always-on-top / transparent / 圆角 12 / 雅黑字体）的写法
+// 来自 G2 探针实测结论。
+import { EdgeHotzone } from "edge_zone.slint";
+
+// 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件
+export { EdgeHotzone }
+
+// 面板：无边框、置顶、透明背景、圆角 12。尺寸与位置由 Rust 侧按记忆或默认值设定，
+// 这里的 720x520 只是首次显示前的占位绑定。
 export component App inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    resize-border-width: 6px;
     width: 720px;
     height: 520px;
     title: "IconDock";
+    default-font-family: "Microsoft YaHei UI";
+
+    // 按 Esc 隐藏面板，Rust 侧接线
+    callback esc-pressed();
+
+    forward-focus: key-scope;
+
+    // 面板显示后由 Rust 侧调用，把键盘焦点交给 Esc 处理域
+    public function focus-input() {
+        key-scope.focus();
+    }
+
+    // 面板底：圆角 12、半透明深色，系统 Mica 背景从底下透出来；
+    // set_backdrop 失败（系统太旧）时它就是全部的背景
+    Rectangle {
+        border-radius: 12px;
+        background: #b0181818;
+        clip: true;
+
+        // 占位标题条：可拖动窗口。M4 会换成标签栏
+        Rectangle {
+            width: parent.width;
+            height: 32px;
+            background: #28ffffff;
+
+            WindowMoveArea {}
+
+            Text {
+                x: 14px;
+                text: "IconDock";
+                font-size: 13px;
+                color: #f0f0f0;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Esc 处理域：铺满窗口。有焦点时鼠标点击一律放行（EventIgnored），
+    // 不挡下层标题条的拖动；focus-on-click 让点击面板空白顺带把焦点收回来
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.esc-pressed();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+}
+
+// 托盘图标：顶级组件。左键单击唤出面板（Rust 侧接线）。
+// icon.png 是从 G1 探针复制的占位图标，正式图标由后续里程碑替换；
+// 右键菜单与气泡通知也由后续里程碑实现。
+export component DockTray inherits SystemTrayIcon {
+    icon: @image-url("icon.png");
+    tooltip: "IconDock";
+    title: "IconDock";
+
+    callback tray-clicked();
+    clicked => { root.tray-clicked(); }
 }

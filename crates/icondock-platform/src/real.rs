@@ -1,94 +1,92 @@
 //! [`Platform`](icondock_core::platform::Platform) 的真实实现。
 //!
-//! 每个方法转到对应的功能模块。M0 阶段全部返回"未实现"，由 M2 填充。
+//! 每个方法转到对应的功能模块：`scan` 扫描与解析、`icon` 取图标、`launch` 启动、
+//! `power` 电源动作、`fullscreen` 全屏与前台进程、`monitors` 显示器、
+//! `desktop_icons` 桌面图标、`autostart` 开机自启、`sysinfo` 系统信息与排序。
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use icondock_core::model::SystemTool;
 use icondock_core::platform::{
-    DataDirs, LaunchRequest, Monitor, Platform, PlatformError, PlatformResult, Point, RgbaIcon,
-    ScannedTarget, Target,
+    DataDirs, LaunchRequest, Monitor, Platform, PlatformResult, Point, RgbaIcon, ScannedTarget,
+    Target,
 };
 
+/// 平台实现本体，无状态，所有方法都转发到各功能模块的自由函数。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealPlatform;
 
-/// M0 骨架里还没接上的方法统一的返回值
-fn not_yet(what: &str) -> PlatformError {
-    PlatformError::Unsupported(format!("尚未实现：{what}"))
-}
-
 impl Platform for RealPlatform {
     fn scan_library(&self) -> PlatformResult<Vec<ScannedTarget>> {
-        Err(not_yet("扫描应用库"))
+        crate::scan::scan_library()
     }
 
     fn shortcut_target(&self, path: &Path) -> PlatformResult<Option<PathBuf>> {
-        Err(not_yet(&format!("解析快捷方式 {}", path.display())))
+        crate::scan::shortcut_target(path)
     }
 
-    fn icon(&self, _target: &Target, _size: u32) -> PlatformResult<Option<RgbaIcon>> {
-        Err(not_yet("取图标"))
+    fn icon(&self, target: &Target, size: u32) -> PlatformResult<Option<RgbaIcon>> {
+        crate::icon::icon(target, size)
     }
 
-    fn launch(&self, _request: &LaunchRequest) -> PlatformResult<()> {
-        Err(not_yet("启动"))
+    fn launch(&self, request: &LaunchRequest) -> PlatformResult<()> {
+        crate::launch::launch(request)
     }
 
-    fn run_system_tool(&self, _tool: SystemTool) -> PlatformResult<()> {
-        Err(not_yet("系统工具"))
+    fn run_system_tool(&self, tool: SystemTool) -> PlatformResult<()> {
+        crate::launch::run_system_tool(tool)
     }
 
     fn hibernate_available(&self) -> bool {
-        false
+        crate::power::hibernate_available()
     }
 
     fn foreground_is_fullscreen(&self) -> bool {
-        false
+        crate::fullscreen::foreground_is_fullscreen()
     }
 
     fn foreground_process_name(&self) -> Option<String> {
-        None
+        crate::fullscreen::foreground_process_name()
     }
 
     fn monitors(&self) -> PlatformResult<Vec<Monitor>> {
-        Err(not_yet("显示器列表"))
+        crate::monitors::monitors()
     }
 
     fn cursor_position(&self) -> Option<Point> {
-        None
+        crate::sysinfo::cursor_position()
     }
 
     fn desktop_icons_hidden(&self) -> PlatformResult<bool> {
-        Err(not_yet("读取桌面图标状态"))
+        crate::desktop_icons::desktop_icons_hidden()
     }
 
-    fn set_desktop_icons_hidden(&self, _hidden: bool) -> PlatformResult<()> {
-        Err(not_yet("隐藏桌面图标"))
+    fn set_desktop_icons_hidden(&self, hidden: bool) -> PlatformResult<()> {
+        crate::desktop_icons::set_desktop_icons_hidden(hidden)
     }
 
     fn autostart_enabled(&self) -> PlatformResult<bool> {
-        Err(not_yet("读取开机自启"))
+        crate::autostart::autostart_enabled()
     }
 
-    fn set_autostart_enabled(&self, _enabled: bool) -> PlatformResult<()> {
-        Err(not_yet("设置开机自启"))
+    fn set_autostart_enabled(&self, enabled: bool) -> PlatformResult<()> {
+        crate::autostart::set_autostart_enabled(enabled)
     }
 
     fn os_build_number(&self) -> u32 {
-        0
+        crate::sysinfo::os_build_number()
     }
 
     fn system_language(&self) -> String {
-        String::new()
+        crate::sysinfo::system_language()
     }
 
     fn data_dirs(&self) -> PlatformResult<DataDirs> {
-        Err(not_yet("数据目录"))
+        crate::sysinfo::data_dirs()
     }
 
-    fn compare_names(&self, _a: &str, _b: &str) -> Ordering {
-        Ordering::Equal
+    fn compare_names(&self, a: &str, b: &str) -> Ordering {
+        crate::sysinfo::compare_names(a, b)
     }
 }

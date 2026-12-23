@@ -6,25 +6,34 @@
 //!   系统功能的唯一通道，由各个功能模块分工实现。
 //! - [`set_foreground_window`] 等几个函数直接面向窗口，要拿窗口句柄，不适合放进契约，
 //!   由应用层在界面线程上调用。
-//!
-//! M0 骨架阶段所有实现都返回"未实现"，由 M2 填充。
 
 pub mod autostart;
+mod com;
 pub mod desktop_icons;
 pub mod fullscreen;
 pub mod icon;
 pub mod launch;
+pub mod monitors;
 pub mod power;
-pub mod real;
+mod real;
+mod registry;
 pub mod scan;
 mod single_instance;
+pub mod sysinfo;
+mod util;
 mod window;
 
 pub use real::RealPlatform;
 pub use single_instance::{acquire_single_instance, ShowRequestListener, SingleInstanceGuard};
 pub use window::{set_backdrop, set_dark_mode, set_foreground_window, Backdrop};
 
-/// 进程级的初始化，程序启动后要最先调用：声明按显示器感知 DPI，之后拿到的坐标才都是物理像素。
-///
-/// M0 骨架阶段是空操作，由 M2 实现。
-pub fn init() {}
+/// 进程级的初始化，程序启动后要最先调用：声明按显示器感知 DPI，之后拿到的坐标才
+/// 都是物理像素。重复调用或被程序清单固定时失败，直接忽略。
+pub fn init() {
+    // 安全性：SetProcessDpiAwarenessContext 只有标量参数
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+}

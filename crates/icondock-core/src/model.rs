@@ -1,6 +1,10 @@
-//! 数据模型。M0 只定义平台契约要用到的类型，分页、条目、设置等由 M1 补全。
+//! 数据模型：布局（`docs/DESIGN.md` 6.2）、设置（4.11）与目标相关的通用方法。
 //!
-//! 序列化形状以 `docs/DESIGN.md` 6.2 节为准。
+//! 序列化形状以设计文档 6.2 节的 JSON 示例为准。已发布的字段形状不能改动，
+//! 否则老版本程序读不了新配置。
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -76,4 +80,978 @@ impl SystemTool {
         SystemTool::ShowDesktop,
         SystemTool::EmptyRecycleBin,
     ];
+
+    /// 是否默认勾选。方案 4.6 表里没标"可选"的九项默认启用，其余六项默认关。
+    /// 用排除法：将来新增的工具默认启用。
+    pub fn is_default_enabled(self) -> bool {
+        !matches!(
+            self,
+            SystemTool::Logoff
+                | SystemTool::Hibernate
+                | SystemTool::Run
+                | SystemTool::NetworkConnections
+                | SystemTool::ShowDesktop
+                | SystemTool::EmptyRecycleBin
+        )
+    }
+
+    /// 执行前要不要程序自己弹确认框。关机、重启、注销要确认；
+    /// 清空回收站用的是系统自己的确认框，不算在内。
+    pub fn needs_confirmation(self) -> bool {
+        matches!(
+            self,
+            SystemTool::Shutdown | SystemTool::Reboot | SystemTool::Logoff
+        )
+    }
+
+    /// 界面上显示的中文名。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            SystemTool::ThisPc => "此电脑",
+            SystemTool::RecycleBin => "回收站",
+            SystemTool::Settings => "设置",
+            SystemTool::ControlPanel => "控制面板",
+            SystemTool::TaskManager => "任务管理器",
+            SystemTool::Lock => "锁定",
+            SystemTool::Sleep => "睡眠",
+            SystemTool::Shutdown => "关机",
+            SystemTool::Reboot => "重启",
+            SystemTool::Logoff => "注销",
+            SystemTool::Hibernate => "休眠",
+            SystemTool::Run => "运行",
+            SystemTool::NetworkConnections => "网络连接",
+            SystemTool::ShowDesktop => "显示桌面",
+            SystemTool::EmptyRecycleBin => "清空回收站",
+        }
+    }
+
+    /// 稳定的字符串键，与 serde 的 `snake_case` 名一致。导入匹配时用。
+    pub fn as_key(self) -> &'static str {
+        match self {
+            SystemTool::ThisPc => "this_pc",
+            SystemTool::RecycleBin => "recycle_bin",
+            SystemTool::Settings => "settings",
+            SystemTool::ControlPanel => "control_panel",
+            SystemTool::TaskManager => "task_manager",
+            SystemTool::Lock => "lock",
+            SystemTool::Sleep => "sleep",
+            SystemTool::Shutdown => "shutdown",
+            SystemTool::Reboot => "reboot",
+            SystemTool::Logoff => "logoff",
+            SystemTool::Hibernate => "hibernate",
+            SystemTool::Run => "run",
+            SystemTool::NetworkConnections => "network_connections",
+            SystemTool::ShowDesktop => "show_desktop",
+            SystemTool::EmptyRecycleBin => "empty_recycle_bin",
+        }
+    }
+}
+
+impl Target {
+    /// 该目标的显示设置。系统工具没有显示设置，返回 `None`。
+    pub fn display(&self) -> Option<&Display> {
+        match self {
+            Target::Lnk { display, .. }
+            | Target::Appx { display, .. }
+            | Target::File { display, .. }
+            | Target::Folder { display, .. }
+            | Target::Url { display, .. } => Some(display),
+            Target::System { .. } => None,
+        }
+    }
+
+    /// 可变的显示设置。系统工具没有显示设置，返回 `None`。
+    pub fn display_mut(&mut self) -> Option<&mut Display> {
+        match self {
+            Target::Lnk { display, .. }
+            | Target::Appx { display, .. }
+            | Target::File { display, .. }
+            | Target::Folder { display, .. }
+            | Target::Url { display, .. } => Some(display),
+            Target::System { .. } => None,
+        }
+    }
+
+    /// 不考虑用户显示覆盖时，目标自带的名称。
+    ///
+    /// 快捷方式与文件取路径末段（快捷方式再去掉 `.lnk`），商店应用取 `!` 后的应用段，
+    /// 网址取 URL 本身，系统工具取中文名。这些只是兜底，真实显示名以扫描名和
+    /// [`Target::display_name`] 为准。
+    pub fn default_display_name(&self) -> String {
+        match self {
+            Target::Lnk { path, .. } => Path::new(path)
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone()),
+            Target::Appx { aumid, .. } => aumid
+                .rsplit('!')
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or(aumid)
+                .to_owned(),
+            Target::File { path, .. } | Target::Folder { path, .. } => Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone()),
+            Target::Url { url, .. } => url.clone(),
+            Target::System { tool } => tool.display_name().to_owned(),
+        }
+    }
+
+    /// 最终显示名：用户的显示覆盖优先，其次扫描名，最后用目标自带的默认名。
+    pub fn display_name<'a>(&'a self, scanned: Option<&'a str>) -> String {
+        if let Some(overridden) = self.display().and_then(|d| d.name.as_deref()) {
+            return overridden.to_owned();
+        }
+        match scanned {
+            Some(name) => name.to_owned(),
+            None => self.default_display_name(),
+        }
+    }
+
+    /// 目标的标识键。导入布局时靠它匹配当前机器的应用库：键相同就视为同一目标。
+    ///
+    /// Windows 路径不区分大小写，两种斜杠等价，所以路径先统一小写和分隔符再进键。
+    pub fn identity_key(&self) -> String {
+        match self {
+            Target::Lnk { path, .. } => format!("lnk\0{}", normalize_path(path)),
+            Target::Appx { aumid, .. } => format!("appx\0{}", aumid.trim().to_lowercase()),
+            Target::File { path, .. } => format!("file\0{}", normalize_path(path)),
+            Target::Folder { path, .. } => format!("folder\0{}", normalize_path(path)),
+            Target::Url { url, .. } => format!("url\0{}", url.trim().to_lowercase()),
+            Target::System { tool } => format!("system\0{}", tool.as_key()),
+        }
+    }
+}
+
+/// Windows 路径的比较用键：小写，正斜杠统一成反斜杠。
+fn normalize_path(path: &str) -> String {
+    path.trim().to_lowercase().replace('/', "\\")
+}
+
+/// 当前数据格式的最新版本。两个 JSON 文件共用一个版本号。
+pub const LATEST_SCHEMA_VERSION: u32 = 1;
+
+/// 一个分页。`entries` 只存条目 ID，条目本体在 [`Layout::entries`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: String,
+    pub name: String,
+    pub entries: Vec<String>,
+}
+
+/// 一个条目：分页里指向某个目标的引用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub target: String,
+}
+
+/// 面板的展示状态，存在布局文件里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    pub tab_bar: TabBarPos,
+    pub icon_size: u32,
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            tab_bar: TabBarPos::Top,
+            icon_size: 64,
+        }
+    }
+}
+
+/// 标签栏的位置，见方案 4.2。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPos {
+    #[default]
+    Top,
+    Left,
+}
+
+/// 布局数据：分页、条目、目标与面板状态，对应 `layout.json`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub entries: HashMap<String, Entry>,
+    #[serde(default)]
+    pub targets: HashMap<String, Target>,
+    #[serde(default)]
+    pub hidden_targets: Vec<String>,
+    #[serde(default)]
+    pub panel: Panel,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            schema_version: LATEST_SCHEMA_VERSION,
+            tabs: Vec::new(),
+            entries: HashMap::new(),
+            targets: HashMap::new(),
+            hidden_targets: Vec::new(),
+            panel: Panel::default(),
+        }
+    }
+}
+
+impl Layout {
+    pub fn find_tab(&self, tab_id: &str) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == tab_id)
+    }
+
+    pub fn find_tab_mut(&mut self, tab_id: &str) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == tab_id)
+    }
+
+    /// 所有分页里引用到的条目 ID。不在里面的条目是无人引用的孤儿。
+    pub fn referenced_entry_ids(&self) -> HashSet<&str> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.entries.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// 被分页里的条目指向的目标 ID。悬空的条目（指向的目标不存在）不参与。
+    pub fn referenced_target_ids(&self) -> HashSet<&str> {
+        let referenced_entries = self.referenced_entry_ids();
+        self.entries
+            .iter()
+            .filter(|(id, _)| referenced_entries.contains(id.as_str()))
+            .map(|(_, entry)| entry.target.as_str())
+            .collect()
+    }
+
+    /// 该目标有没有被任何分页里的条目引用。
+    pub fn is_target_in_tabs(&self, target_id: &str) -> bool {
+        self.referenced_target_ids().contains(target_id)
+    }
+
+    /// 该目标是不是在应用库里被手动隐藏了。
+    pub fn is_target_hidden(&self, target_id: &str) -> bool {
+        self.hidden_targets.iter().any(|id| id == target_id)
+    }
+}
+
+/// 全局热键的组合。`key` 是主键名，例如 `Space`、`A`、`F2`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub key: String,
+}
+
+impl Default for Hotkey {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: "Space".to_owned(),
+        }
+    }
+}
+
+impl Hotkey {
+    /// 给用户看的写法，例如 `Ctrl+Alt+Space`。
+    pub fn to_display(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        parts.push(&self.key);
+        parts.join("+")
+    }
+}
+
+/// 界面语言。默认跟随系统。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    System,
+    ZhCn,
+    En,
+}
+
+/// 主题。默认跟随系统深浅色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// 面板背景材质。`FollowSystem` 表示按系统版本自动选择（Win11 22621 及以上用
+/// Mica，其余不用系统背景），见方案 5。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    #[default]
+    FollowSystem,
+    Mica,
+    Acrylic,
+    Solid,
+}
+
+/// 屏幕边缘热区的位置，见方案 4.1。默认顶边中央。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotzonePosition {
+    #[default]
+    TopCenter,
+    LeftCenter,
+    RightCenter,
+    BottomCenter,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    /// 关闭热区，只留热键与托盘
+    Off,
+}
+
+/// 设置数据，对应 `settings.json`。默认值全部来自方案 4.11、4.6 与任务拍板项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub schema_version: u32,
+    pub language: Language,
+    pub theme: Theme,
+    /// 图标档位，逻辑像素
+    pub icon_size: u32,
+    pub tab_bar: TabBarPos,
+    pub background: Background,
+    pub hotzone: HotzonePosition,
+    /// 鼠标在热区停留多少毫秒触发
+    pub hotzone_dwell_ms: u64,
+    pub hotkey: Hotkey,
+    /// 前台是全屏程序时热键是否照常响应
+    pub hotkey_in_fullscreen: bool,
+    /// 热区是否只放在主屏
+    pub hotzone_primary_only: bool,
+    /// 全屏例外名单：这些前台进程即使全屏也不暂停热区与热键
+    pub fullscreen_exclusions: Vec<String>,
+    pub autostart: bool,
+    pub auto_update: bool,
+    /// 退出时是否恢复桌面图标（开关本身是"隐藏桌面图标"）
+    pub hide_desktop_icons: bool,
+    /// 应用库的过滤规则（卸载、帮助、许可证等关键词）是否启用
+    pub library_filter_enabled: bool,
+    /// 系统工具分页里勾选的工具
+    pub enabled_tools: Vec<SystemTool>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: LATEST_SCHEMA_VERSION,
+            language: Language::System,
+            theme: Theme::System,
+            icon_size: 64,
+            tab_bar: TabBarPos::Top,
+            background: Background::FollowSystem,
+            hotzone: HotzonePosition::TopCenter,
+            hotzone_dwell_ms: 200,
+            hotkey: Hotkey::default(),
+            hotkey_in_fullscreen: false,
+            hotzone_primary_only: false,
+            fullscreen_exclusions: Vec::new(),
+            autostart: true,
+            auto_update: true,
+            hide_desktop_icons: false,
+            library_filter_enabled: true,
+            enabled_tools: SystemTool::ALL
+                .iter()
+                .copied()
+                .filter(|tool| tool.is_default_enabled())
+                .collect(),
+        }
+    }
+}
+
+impl Settings {
+    /// 把设置里的面板项同步进布局的 `panel`。这两个文件各存一份同样的信息，
+    /// 以设置为准，保存布局前由应用层调用此方法保持一致。
+    pub fn sync_panel(&self, panel: &mut Panel) {
+        panel.tab_bar = self.tab_bar;
+        panel.icon_size = self.icon_size;
+    }
+
+    /// 某项系统工具是否勾选。
+    pub fn is_tool_enabled(&self, tool: SystemTool) -> bool {
+        self.enabled_tools.contains(&tool)
+    }
+
+    /// 勾选或取消一项系统工具。列表始终保持与 [`SystemTool::ALL`] 相同的顺序，
+    /// 这样序列化结果稳定，diff 干净。
+    pub fn set_tool_enabled(&mut self, tool: SystemTool, enabled: bool) {
+        if enabled {
+            if self.enabled_tools.contains(&tool) {
+                return;
+            }
+            // 插到 ALL 顺序里下一个已启用工具之前，保持整体有序
+            let tool_index = SystemTool::ALL
+                .iter()
+                .position(|t| *t == tool)
+                .expect("工具必在 ALL 里");
+            let position = self.enabled_tools.iter().position(|t| {
+                SystemTool::ALL
+                    .iter()
+                    .position(|x| *x == *t)
+                    .expect("启用列表里的工具必在 ALL 里")
+                    > tool_index
+            });
+            match position {
+                Some(index) => self.enabled_tools.insert(index, tool),
+                None => self.enabled_tools.push(tool),
+            }
+        } else {
+            self.enabled_tools.retain(|t| *t != tool);
+        }
+    }
+}
+
+/// 短 ID 生成器，产生 `t-1a2b`、`e-0034`、`tab-9f00` 这样的 ID。
+///
+/// - 短：4 位十六进制，加上前缀一共 6 个字符，JSON 里不占地方。
+/// - 同一次操作内不冲突：计数器递增，生成后还能用 `is_taken` 查重，撞了就继续找。
+/// - 稳定：前缀固定、形状固定；种子取进程启动时刻，跨运行基本不与旧数据重复，
+///   万一撞上由 `is_taken` 兜底。不追求加密随机。
+#[derive(Debug, Clone)]
+pub struct IdGenerator {
+    seed: u16,
+    counter: u32,
+}
+
+impl IdGenerator {
+    /// 用当前时刻做种子的生成器。
+    pub fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        Self::with_seed(nanos as u16)
+    }
+
+    /// 指定种子的生成器，测试里用它得到确定结果。
+    pub fn with_seed(seed: u16) -> Self {
+        Self { seed, counter: 0 }
+    }
+
+    /// 生成下一个 ID。`is_taken` 返回 true 表示这个 ID 已经被占用，继续找下一个。
+    pub fn next_id(&mut self, prefix: &str, is_taken: impl Fn(&str) -> bool) -> String {
+        loop {
+            self.counter = self.counter.wrapping_add(1);
+            // 低 16 位构成 4 位十六进制；计数器是 32 位，走完整个 16 位空间才会绕圈
+            let value = u32::from(self.seed).wrapping_add(self.counter) as u16;
+            let id = format!("{prefix}-{value:04x}");
+            if !is_taken(&id) {
+                return id;
+            }
+        }
+    }
+}
+
+impl Default for IdGenerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 设计文档 6.2 的 JSON 示例，原样照抄，形状不能变。
+    const SAMPLE: &str = r#"{
+      "schema_version": 1,
+      "tabs": [
+        {
+          "id": "tab-7f3a",
+          "name": "办公",
+          "entries": ["e-001", "e-002"]
+        }
+      ],
+      "entries": {
+        "e-001": { "target": "t-9c1d" },
+        "e-002": { "target": "t-4b2e" }
+      },
+      "targets": {
+        "t-9c1d": {
+          "kind": "lnk",
+          "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\foo.lnk",
+          "display": { "name": null, "icon": null, "run_as_admin": false, "args": null, "working_dir": null }
+        },
+        "t-4b2e": { "kind": "appx", "aumid": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "display": {} },
+        "t-7a10": { "kind": "url", "url": "https://example.com", "display": {} },
+        "t-c020": { "kind": "system", "tool": "this_pc" }
+      },
+      "hidden_targets": ["t-55aa"],
+      "panel": { "tab_bar": "top", "icon_size": 64 }
+    }"#;
+
+    #[test]
+    fn layout_parses_the_design_sample_and_round_trips() {
+        let layout: Layout = serde_json::from_str(SAMPLE).expect("6.2 示例应当能解析");
+        assert_eq!(layout.schema_version, 1);
+        assert_eq!(layout.tabs.len(), 1);
+        assert_eq!(layout.tabs[0].id, "tab-7f3a");
+        assert_eq!(layout.tabs[0].entries, vec!["e-001", "e-002"]);
+        assert_eq!(layout.entries["e-001"].target, "t-9c1d");
+        assert_eq!(layout.targets.len(), 4);
+        // display 两种写法（显式 null 与 {}）都应得到全默认
+        assert_eq!(
+            layout.targets["t-4b2e"],
+            Target::Appx {
+                aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned(),
+                display: Display::default(),
+            }
+        );
+        assert_eq!(
+            layout.targets["t-c020"],
+            Target::System {
+                tool: SystemTool::ThisPc,
+            }
+        );
+        assert_eq!(layout.hidden_targets, vec!["t-55aa"]);
+        assert_eq!(
+            layout.panel,
+            Panel {
+                tab_bar: TabBarPos::Top,
+                icon_size: 64,
+            }
+        );
+
+        // 往返：序列化后再读回应当相等
+        let json = serde_json::to_string(&layout).expect("序列化不应失败");
+        let again: Layout = serde_json::from_str(&json).expect("往返应当能解析");
+        assert_eq!(again, layout);
+    }
+
+    #[test]
+    fn layout_defaults_are_current_version() {
+        let layout = Layout::default();
+        assert_eq!(layout.schema_version, LATEST_SCHEMA_VERSION);
+        assert!(layout.tabs.is_empty());
+        assert!(layout.entries.is_empty());
+        assert!(layout.targets.is_empty());
+        assert!(layout.hidden_targets.is_empty());
+        assert_eq!(layout.panel, Panel::default());
+        assert_eq!(layout.panel.icon_size, 64);
+        assert_eq!(layout.panel.tab_bar, TabBarPos::Top);
+    }
+
+    #[test]
+    fn reference_helpers_skip_dangling_entries() {
+        let mut layout = Layout::default();
+        layout.entries.insert(
+            "e-live".to_owned(),
+            Entry {
+                target: "t-1".to_owned(),
+            },
+        );
+        // 悬空条目：不在任何分页里
+        layout.entries.insert(
+            "e-orphan".to_owned(),
+            Entry {
+                target: "t-2".to_owned(),
+            },
+        );
+        // 分页里的悬空条目：指向不存在的目标
+        layout.tabs.push(Tab {
+            id: "tab-1".to_owned(),
+            name: "a".to_owned(),
+            entries: vec!["e-live".to_owned(), "e-dangling".to_owned()],
+        });
+        layout.targets.insert(
+            "t-1".to_owned(),
+            Target::System {
+                tool: SystemTool::Lock,
+            },
+        );
+
+        assert_eq!(
+            layout.referenced_entry_ids(),
+            HashSet::from(["e-live", "e-dangling"])
+        );
+        assert_eq!(layout.referenced_target_ids(), HashSet::from(["t-1"]));
+        assert!(layout.is_target_in_tabs("t-1"));
+        assert!(!layout.is_target_in_tabs("t-2"));
+        assert!(!layout.is_target_in_tabs("t-missing"));
+    }
+
+    #[test]
+    fn find_tab_helpers() {
+        let mut layout = Layout::default();
+        layout.tabs.push(Tab {
+            id: "tab-1".to_owned(),
+            name: "a".to_owned(),
+            entries: Vec::new(),
+        });
+        assert_eq!(layout.find_tab("tab-1").map(|t| t.name.as_str()), Some("a"));
+        assert!(layout.find_tab("tab-x").is_none());
+        if let Some(tab) = layout.find_tab_mut("tab-1") {
+            tab.name = "b".to_owned();
+        }
+        assert_eq!(layout.find_tab("tab-1").map(|t| t.name.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn settings_defaults_follow_the_spec() {
+        let settings = Settings::default();
+        assert_eq!(settings.schema_version, LATEST_SCHEMA_VERSION);
+        assert_eq!(settings.language, Language::System);
+        assert_eq!(settings.theme, Theme::System);
+        assert_eq!(settings.icon_size, 64);
+        assert_eq!(settings.tab_bar, TabBarPos::Top);
+        assert_eq!(settings.background, Background::FollowSystem);
+        assert_eq!(settings.hotzone, HotzonePosition::TopCenter);
+        assert_eq!(settings.hotzone_dwell_ms, 200);
+        assert_eq!(settings.hotkey, Hotkey::default());
+        assert_eq!(settings.hotkey.to_display(), "Ctrl+Alt+Space");
+        assert!(!settings.hotkey_in_fullscreen, "全屏时不放开热键");
+        assert!(!settings.hotzone_primary_only, "热区不限主屏");
+        assert!(settings.fullscreen_exclusions.is_empty());
+        assert!(settings.autostart, "开机自启默认开");
+        assert!(settings.auto_update, "自动更新默认开");
+        assert!(!settings.hide_desktop_icons, "隐藏桌面图标默认关");
+        assert!(settings.library_filter_enabled, "过滤规则默认开");
+        // 默认启用九项：4.6 里没标"可选"的
+        let enabled: Vec<SystemTool> = SystemTool::ALL
+            .iter()
+            .copied()
+            .filter(|t| settings.is_tool_enabled(*t))
+            .collect();
+        let expected: Vec<SystemTool> = SystemTool::ALL
+            .iter()
+            .copied()
+            .filter(|t| t.is_default_enabled())
+            .collect();
+        assert_eq!(enabled.len(), 9);
+        assert_eq!(enabled, expected);
+    }
+
+    #[test]
+    fn settings_tool_toggle_keeps_all_order() {
+        let mut settings = Settings::default();
+        assert!(!settings.is_tool_enabled(SystemTool::Logoff));
+        settings.set_tool_enabled(SystemTool::Logoff, true);
+        assert!(settings.is_tool_enabled(SystemTool::Logoff));
+        // 插入后仍然按 ALL 的顺序排列
+        let in_all_order = settings.enabled_tools.windows(2).all(|pair| {
+            SystemTool::ALL.iter().position(|t| *t == pair[0])
+                < SystemTool::ALL.iter().position(|t| *t == pair[1])
+        });
+        assert!(
+            in_all_order,
+            "启用列表要保持 ALL 的顺序：{:?}",
+            settings.enabled_tools
+        );
+
+        // 再启用一项排在更后面的工具：按 ALL 顺序插到末尾
+        settings.set_tool_enabled(SystemTool::Hibernate, true);
+        let as_keys: Vec<&'static str> =
+            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
+        assert_eq!(
+            as_keys,
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "task_manager",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+                "logoff",
+                "hibernate",
+            ]
+        );
+
+        // 重复启用不产生重复项
+        settings.set_tool_enabled(SystemTool::Logoff, true);
+        assert_eq!(
+            settings
+                .enabled_tools
+                .iter()
+                .filter(|t| **t == SystemTool::Logoff)
+                .count(),
+            1
+        );
+
+        // 取消
+        settings.set_tool_enabled(SystemTool::Logoff, false);
+        settings.set_tool_enabled(SystemTool::Hibernate, false);
+        assert!(!settings.is_tool_enabled(SystemTool::Logoff));
+        assert!(!settings.is_tool_enabled(SystemTool::Hibernate));
+        // 取消一个本来就没启用的也不出错
+        settings.set_tool_enabled(SystemTool::Run, false);
+        assert!(!settings.is_tool_enabled(SystemTool::Run));
+    }
+
+    #[test]
+    fn settings_sync_panel_updates_layout() {
+        let mut settings = Settings::default();
+        let mut panel = Panel {
+            tab_bar: TabBarPos::Left,
+            icon_size: 32,
+        };
+        settings.sync_panel(&mut panel);
+        assert_eq!(panel.tab_bar, TabBarPos::Top);
+        assert_eq!(panel.icon_size, 64);
+
+        settings.tab_bar = TabBarPos::Left;
+        settings.icon_size = 96;
+        settings.sync_panel(&mut panel);
+        assert_eq!(panel.tab_bar, TabBarPos::Left);
+        assert_eq!(panel.icon_size, 96);
+    }
+
+    #[test]
+    fn settings_round_trips() {
+        let settings = Settings::default();
+        let json = serde_json::to_string(&settings).expect("序列化不应失败");
+        let again: Settings = serde_json::from_str(&json).expect("往返应当能解析");
+        assert_eq!(again, settings);
+    }
+
+    #[test]
+    fn system_tool_default_enabled_covers_all_fifteen() {
+        for tool in SystemTool::ALL {
+            let default_on = matches!(
+                tool,
+                SystemTool::ThisPc
+                    | SystemTool::RecycleBin
+                    | SystemTool::Settings
+                    | SystemTool::ControlPanel
+                    | SystemTool::TaskManager
+                    | SystemTool::Lock
+                    | SystemTool::Sleep
+                    | SystemTool::Shutdown
+                    | SystemTool::Reboot
+            );
+            assert_eq!(
+                tool.is_default_enabled(),
+                default_on,
+                "{} 的默认启用判定不对",
+                tool.as_key()
+            );
+        }
+    }
+
+    #[test]
+    fn only_shutdown_reboot_logoff_need_confirmation() {
+        for tool in SystemTool::ALL {
+            let needs = matches!(
+                tool,
+                SystemTool::Shutdown | SystemTool::Reboot | SystemTool::Logoff
+            );
+            assert_eq!(
+                tool.needs_confirmation(),
+                needs,
+                "{} 的确认判定不对",
+                tool.as_key()
+            );
+        }
+    }
+
+    #[test]
+    fn display_names_are_distinct_and_non_empty() {
+        let mut seen = HashSet::new();
+        for tool in SystemTool::ALL {
+            let name = tool.display_name();
+            assert!(!name.is_empty(), "{} 的显示名不能为空", tool.as_key());
+            assert!(seen.insert(name), "显示名重复：{name}");
+        }
+    }
+
+    #[test]
+    fn as_key_matches_the_serde_name() {
+        for tool in SystemTool::ALL {
+            let serde_name = serde_json::to_value(tool)
+                .expect("序列化不应失败")
+                .as_str()
+                .expect("枚举序列化成字符串")
+                .to_owned();
+            assert_eq!(
+                tool.as_key(),
+                serde_name,
+                "{} 的键与 serde 名不一致",
+                serde_name
+            );
+        }
+    }
+
+    #[test]
+    fn target_display_accessors() {
+        let mut lnk = Target::Lnk {
+            path: "C:\\a.lnk".to_owned(),
+            display: Display::default(),
+        };
+        assert!(lnk.display().is_some());
+        if let Some(display) = lnk.display_mut() {
+            display.run_as_admin = true;
+        }
+        assert!(lnk.display().expect("应有 display").run_as_admin);
+
+        let system = Target::System {
+            tool: SystemTool::Lock,
+        };
+        assert!(system.display().is_none());
+    }
+
+    #[test]
+    fn default_display_names() {
+        let lnk = Target::Lnk {
+            path: "C:\\dir\\记事本.lnk".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(lnk.default_display_name(), "记事本");
+
+        let appx = Target::Appx {
+            aumid: "Vendor.App_8wekyb3d8bbwe!App".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(appx.default_display_name(), "App");
+
+        let file = Target::File {
+            path: "C:\\dir\\报告.docx".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(file.default_display_name(), "报告.docx");
+
+        let folder = Target::Folder {
+            path: "C:\\工作目录".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(folder.default_display_name(), "工作目录");
+
+        let url = Target::Url {
+            url: "https://example.com".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(url.default_display_name(), "https://example.com");
+
+        let system = Target::System {
+            tool: SystemTool::TaskManager,
+        };
+        assert_eq!(system.default_display_name(), "任务管理器");
+    }
+
+    #[test]
+    fn display_name_priority_is_override_then_scanned_then_default() {
+        let mut target = Target::Lnk {
+            path: "C:\\dir\\原名.lnk".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(target.display_name(Some("扫描名")), "扫描名");
+        assert_eq!(target.display_name(None), "原名");
+
+        target.display_mut().expect("应有 display").name = Some("自定义名".to_owned());
+        assert_eq!(target.display_name(Some("扫描名")), "自定义名");
+        assert_eq!(target.display_name(None), "自定义名");
+    }
+
+    #[test]
+    fn identity_keys_are_case_and_slash_insensitive() {
+        let a = Target::Lnk {
+            path: "C:\\Program Files\\App\\a.lnk".to_owned(),
+            display: Display::default(),
+        };
+        let b = Target::Lnk {
+            path: "c:/program files/APP/A.LNK".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(a.identity_key(), b.identity_key());
+
+        let appx_a = Target::Appx {
+            aumid: "Vendor.App_8wekyb3d8bbwe!App".to_owned(),
+            display: Display::default(),
+        };
+        let appx_b = Target::Appx {
+            aumid: "vendor.app_8WEKYB3D8BBWE!app".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(appx_a.identity_key(), appx_b.identity_key());
+
+        // 不同类别的键不能撞
+        let keys: HashSet<String> = [
+            a.identity_key(),
+            appx_a.identity_key(),
+            Target::File {
+                path: "C:\\x".to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::Folder {
+                path: "C:\\x".to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::Url {
+                url: "https://a.com".to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::System {
+                tool: SystemTool::Lock,
+            }
+            .identity_key(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys.len(), 6);
+    }
+
+    #[test]
+    fn id_generator_is_deterministic_and_unique() {
+        let mut gen = IdGenerator::with_seed(0x1234);
+        let first = gen.next_id("t", |_| false);
+        let second = gen.next_id("t", |_| false);
+        assert_eq!(first, "t-1235");
+        assert_eq!(second, "t-1236");
+
+        // 不同前缀互不影响
+        let entry = gen.next_id("e", |_| false);
+        assert_eq!(entry, "e-1237");
+
+        // 大量生成不重复
+        let mut seen = HashSet::new();
+        for _ in 0..1000 {
+            let id = gen.next_id("x", |id| seen.contains(id));
+            let is_new = seen.insert(id.clone());
+            assert!(is_new, "ID 重复：{id}");
+        }
+    }
+
+    #[test]
+    fn id_generator_skips_taken_ids() {
+        let mut gen = IdGenerator::with_seed(0);
+        let mut taken = HashSet::from(["t-0001".to_owned(), "t-0002".to_owned()]);
+        let id = gen.next_id("t", |id| taken.contains(id));
+        assert_eq!(id, "t-0003");
+        taken.insert(id);
+        let next = gen.next_id("t", |id| taken.contains(id));
+        assert_eq!(next, "t-0004");
+    }
 }

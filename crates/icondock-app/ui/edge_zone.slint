@@ -1,0 +1,20 @@
+// 顶边热区窗口：无边框、置顶、透明、高 2 物理像素，由 Rust 侧按显示器创建多份。
+// 属性写法来自 G1 探针实测：2 像素高的透明窗口能收到鼠标进入事件。
+export component EdgeHotzone inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    callback entered();
+    callback exited();
+
+    TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                root.entered();
+            } else {
+                root.exited();
+            }
+        }
+    }
+}
