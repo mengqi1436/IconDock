@@ -508,7 +508,9 @@ impl Settings {
             if self.enabled_tools.contains(&tool) {
                 return;
             }
-            // 插到 ALL 顺序里下一个已启用工具之前，保持整体有序
+            // 插到 ALL 顺序里下一个已启用工具之前，保持整体有序。
+            // 列表里没有重复项（上面已经排除了"已启用"），所以这里写 `>` 与写 `>=` 效果相同，
+            // 变异测试里这两个的互换杀不死
             let tool_index = SystemTool::ALL
                 .iter()
                 .position(|t| *t == tool)
@@ -807,6 +809,100 @@ mod tests {
         // 取消一个本来就没启用的也不出错
         settings.set_tool_enabled(SystemTool::Run, false);
         assert!(!settings.is_tool_enabled(SystemTool::Run));
+    }
+
+    #[test]
+    fn settings_tool_toggle_reinserts_in_all_order() {
+        let keys = |settings: &Settings| -> Vec<&'static str> {
+            settings.enabled_tools.iter().map(|t| t.as_key()).collect()
+        };
+        let mut settings = Settings::default();
+
+        // 取消一个排在中间的工具再勾回来：要插回原来的位置，不能追加到末尾
+        settings.set_tool_enabled(SystemTool::TaskManager, false);
+        settings.set_tool_enabled(SystemTool::TaskManager, true);
+        assert_eq!(
+            keys(&settings),
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "task_manager",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+            ]
+        );
+
+        // 勾选一个排在所有已启用工具之前的：插到最前面
+        settings.set_tool_enabled(SystemTool::ThisPc, false);
+        settings.set_tool_enabled(SystemTool::Logoff, true);
+        settings.set_tool_enabled(SystemTool::ThisPc, true);
+        assert_eq!(
+            keys(&settings),
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "task_manager",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+                "logoff",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_disabling_one_tool_leaves_the_others_in_place() {
+        let mut settings = Settings::default();
+        settings.set_tool_enabled(SystemTool::TaskManager, false);
+        let keys: Vec<&'static str> = settings.enabled_tools.iter().map(|t| t.as_key()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+            ]
+        );
+        assert!(!settings.is_tool_enabled(SystemTool::TaskManager));
+    }
+
+    #[test]
+    fn identity_key_ignores_case_whitespace_and_slash_direction() {
+        let lnk = |path: &str| Target::Lnk {
+            path: path.to_owned(),
+            display: Display::default(),
+        };
+        let canonical = lnk(r"C:\Users\Me\App.lnk").identity_key();
+        assert_eq!(lnk(r"c:/users/me/app.lnk").identity_key(), canonical);
+        assert_eq!(lnk(r"  C:\Users\Me\App.lnk ").identity_key(), canonical);
+        // 键里要有规范化之后的路径本身，所以路径不同的两个快捷方式不是同一个目标
+        assert_eq!(canonical, "lnk\0c:\\users\\me\\app.lnk");
+        assert_ne!(lnk(r"C:\Users\Me\Other.lnk").identity_key(), canonical);
+
+        // 路径相同但类型不同，不是同一个目标；文件与文件夹的键同样带着规范化的路径
+        let file = Target::File {
+            path: r"C:\Users\Me\App.lnk".to_owned(),
+            display: Display::default(),
+        };
+        assert_ne!(file.identity_key(), canonical);
+        assert_eq!(file.identity_key(), "file\0c:\\users\\me\\app.lnk");
+        let folder = Target::Folder {
+            path: " D:/Tools/IconDock ".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(folder.identity_key(), "folder\0d:\\tools\\icondock");
     }
 
     #[test]

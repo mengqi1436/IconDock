@@ -1,7 +1,7 @@
 //! [`Platform`](icondock_core::platform::Platform) 的真实实现。
 //!
 //! 每个方法转到对应的功能模块：`scan` 扫描与解析、`icon` 取图标、`launch` 启动、
-//! `power` 电源动作、`fullscreen` 全屏与前台进程、`monitors` 显示器、
+//! `power` 电源动作、`dialog` 文件对话框、`fullscreen` 全屏与前台进程、`monitors` 显示器、
 //! `desktop_icons` 桌面图标、`autostart` 开机自启、`sysinfo` 系统信息与排序。
 
 use std::cmp::Ordering;
@@ -40,6 +40,14 @@ impl Platform for RealPlatform {
 
     fn hibernate_available(&self) -> bool {
         crate::power::hibernate_available()
+    }
+
+    fn pick_file(&self, filter: &str) -> PlatformResult<Option<PathBuf>> {
+        crate::dialog::pick_file(filter)
+    }
+
+    fn pick_folder(&self) -> PlatformResult<Option<PathBuf>> {
+        crate::dialog::pick_folder()
     }
 
     fn foreground_is_fullscreen(&self) -> bool {

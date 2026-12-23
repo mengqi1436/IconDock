@@ -10,6 +10,7 @@
 pub mod autostart;
 mod com;
 pub mod desktop_icons;
+mod dialog;
 pub mod fullscreen;
 pub mod icon;
 pub mod launch;

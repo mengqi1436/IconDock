@@ -274,6 +274,17 @@ mod tests {
     }
 
     #[test]
+    fn normalized_name_keeps_only_lowercased_letters_and_digits() {
+        assert_eq!(
+            NameIndex::new("Visual Studio Code").normalized(),
+            "visualstudiocode"
+        );
+        assert_eq!(NameIndex::new("  7-Zip ").normalized(), "7zip");
+        assert_eq!(NameIndex::new("微信").normalized(), "微信");
+        assert_eq!(NameIndex::new(" , . ").normalized(), "");
+    }
+
+    #[test]
     fn normalize_strips_case_spaces_and_punctuation() {
         assert_eq!(normalize("Visual Studio Code"), "visualstudiocode");
         assert_eq!(normalize("7-Zip (官方版)!"), "7zip官方版");

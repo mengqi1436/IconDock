@@ -183,6 +183,9 @@ type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, ()>;
 /// 迁移步骤表。`MIGRATIONS[n]` 把版本 n 迁移到 n+1，`MIGRATIONS` 的长度必须等于
 /// [`LATEST_SCHEMA_VERSION`]。当前最新版本是 1，还没有任何迁移步骤；
 /// 引入版本 2 时在这里加一个 `migrate_1_to_2` 纯函数，并为它写单元测试。
+///
+/// 表为空时 [`migrate_value`] 的循环体不会执行，所以变异测试里改循环条件与计数的
+/// 那几个变异体现在杀不死，属于暂时不可达。表里有了步骤之后要补上逐级迁移的测试。
 static MIGRATIONS: &[MigrationStep] = &[];
 
 /// 把一个 `Value` 迁移到最新版本。

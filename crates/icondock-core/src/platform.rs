@@ -149,6 +149,19 @@ pub trait Platform: Send + Sync {
     /// 这台机器能不能休眠。不能时"休眠"这一项置灰。
     fn hibernate_available(&self) -> bool;
 
+    // ---- 对话框 ----
+
+    /// 弹出系统的"打开文件"对话框，返回用户选中的文件；用户取消时返回 `Ok(None)`。
+    ///
+    /// `filter` 是文件类型过滤器，写成 `说明|*.exe;*.lnk|说明|*.*`，说明与模式成对出现，
+    /// 末尾不带竖线。对话框是模态的，必须在界面线程上调用；调用期间调用方要保证面板
+    /// 不因失去前台而隐藏（方案 4.7 的"自有弹出物"）。
+    fn pick_file(&self, filter: &str) -> PlatformResult<Option<PathBuf>>;
+
+    /// 弹出系统的"选择文件夹"对话框，返回用户选中的文件夹；用户取消时返回 `Ok(None)`。
+    /// 调用要求同 [`Platform::pick_file`]。
+    fn pick_folder(&self) -> PlatformResult<Option<PathBuf>>;
+
     // ---- 屏幕与前台 ----
 
     /// 前台窗口是不是全屏程序。规则见方案 7.4 的前两步。查询失败按"不是全屏"处理。
@@ -208,20 +221,7 @@ pub fn contract_violations(platform: &dyn Platform) -> Vec<String> {
             Vec::new()
         }
     };
-    if monitors.is_empty() {
-        problems.push("monitors 是空的，至少要有一块显示器".to_owned());
-    }
-    if monitors.iter().filter(|monitor| monitor.is_primary).count() != 1 {
-        problems.push("monitors 里恰好要有一块主屏".to_owned());
-    }
-    for monitor in &monitors {
-        if monitor.bounds.width <= 0 || monitor.bounds.height <= 0 {
-            problems.push(format!("显示器 {monitor:?} 的宽高要为正"));
-        }
-        if monitor.scale_factor.is_nan() || monitor.scale_factor <= 0.0 {
-            problems.push(format!("显示器 {monitor:?} 的缩放系数要为正"));
-        }
-    }
+    problems.extend(monitor_violations(&monitors));
 
     if platform.os_build_number() == 0 {
         problems.push("os_build_number 不该是 0".to_owned());
@@ -231,37 +231,12 @@ pub fn contract_violations(platform: &dyn Platform) -> Vec<String> {
     }
 
     if let Ok(dirs) = platform.data_dirs() {
-        for (name, dir) in [
-            ("config", &dirs.config),
-            ("local", &dirs.local),
-            ("logs", &dirs.logs),
-        ] {
-            if dir.as_os_str().is_empty() {
-                problems.push(format!("data_dirs 的 {name} 目录不该是空的"));
-            }
-        }
-        if dirs.config == dirs.local || dirs.local == dirs.logs || dirs.config == dirs.logs {
-            problems.push("data_dirs 的三个目录不该相同".to_owned());
-        }
+        problems.extend(data_dir_violations(&dirs));
     }
 
-    // 名称样例覆盖大小写、中英文混排、空串与完全相同的输入
-    const NAMES: [&str; 6] = ["", "a", "A", "微信", "Visual Studio Code", "7-Zip"];
-    for a in NAMES {
-        for b in NAMES {
-            let forward = platform.compare_names(a, b);
-            let backward = platform.compare_names(b, a);
-            if forward != backward.reverse() {
-                problems.push(format!("compare_names({a:?}, {b:?}) 不是反对称的"));
-            }
-            if a == b && forward != Ordering::Equal {
-                problems.push(format!("compare_names({a:?}, {a:?}) 应当相等"));
-            }
-            if !a.is_empty() && a.to_lowercase() == b.to_lowercase() && forward != Ordering::Equal {
-                problems.push(format!("compare_names({a:?}, {b:?}) 应当不区分大小写"));
-            }
-        }
-    }
+    problems.extend(name_comparator_violations(|a, b| {
+        platform.compare_names(a, b)
+    }));
 
     // 只要求不 panic
     let _ = platform.foreground_is_fullscreen();
@@ -269,4 +244,211 @@ pub fn contract_violations(platform: &dyn Platform) -> Vec<String> {
     let _ = platform.cursor_position();
 
     problems
+}
+
+/// 显示器列表的规定：至少一块、恰好一块主屏、宽高与缩放系数都为正。
+fn monitor_violations(monitors: &[Monitor]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if monitors.is_empty() {
+        problems.push("monitors 是空的，至少要有一块显示器".to_owned());
+    }
+    if monitors.iter().filter(|monitor| monitor.is_primary).count() != 1 {
+        problems.push("monitors 里恰好要有一块主屏".to_owned());
+    }
+    for monitor in monitors {
+        if monitor.bounds.width <= 0 || monitor.bounds.height <= 0 {
+            problems.push(format!("显示器 {monitor:?} 的宽高要为正"));
+        }
+        if monitor.scale_factor.is_nan() || monitor.scale_factor <= 0.0 {
+            problems.push(format!("显示器 {monitor:?} 的缩放系数要为正"));
+        }
+    }
+    problems
+}
+
+/// 数据目录的规定：三个目录都非空且互不相同。
+fn data_dir_violations(dirs: &DataDirs) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, dir) in [
+        ("config", &dirs.config),
+        ("local", &dirs.local),
+        ("logs", &dirs.logs),
+    ] {
+        if dir.as_os_str().is_empty() {
+            problems.push(format!("data_dirs 的 {name} 目录不该是空的"));
+        }
+    }
+    if dirs.config == dirs.local || dirs.local == dirs.logs || dirs.config == dirs.logs {
+        problems.push("data_dirs 的三个目录不该相同".to_owned());
+    }
+    problems
+}
+
+/// 名称比较函数的规定：全序、反对称、自反、不区分大小写。样例覆盖中英文混排与空串。
+fn name_comparator_violations(compare: impl Fn(&str, &str) -> Ordering) -> Vec<String> {
+    let mut problems = Vec::new();
+    const NAMES: [&str; 6] = ["", "a", "A", "微信", "Visual Studio Code", "7-Zip"];
+    for a in NAMES {
+        for b in NAMES {
+            let forward = compare(a, b);
+            let backward = compare(b, a);
+            if forward != backward.reverse() {
+                problems.push(format!("compare_names({a:?}, {b:?}) 不是反对称的"));
+            }
+            if a == b && forward != Ordering::Equal {
+                problems.push(format!("compare_names({a:?}, {a:?}) 应当相等"));
+            }
+            // 只对非空的输入要求大小写不敏感：空串与空串由上一条"应当相等"管
+            if !a.is_empty() && a.to_lowercase() == b.to_lowercase() && forward != Ordering::Equal {
+                problems.push(format!("compare_names({a:?}, {b:?}) 应当不区分大小写"));
+            }
+        }
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(width: i32, height: i32, scale_factor: f64, is_primary: bool) -> Monitor {
+        Monitor {
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            scale_factor,
+            is_primary,
+        }
+    }
+
+    fn dirs(config: &str, local: &str, logs: &str) -> DataDirs {
+        DataDirs {
+            config: PathBuf::from(config),
+            local: PathBuf::from(local),
+            logs: PathBuf::from(logs),
+        }
+    }
+
+    #[test]
+    fn monitor_rules_are_silent_for_a_normal_display() {
+        assert!(monitor_violations(&[monitor(1920, 1080, 1.0, true)]).is_empty());
+        // 副屏坐标为负、缩放为小数都正常
+        let two = [
+            monitor(2560, 1440, 1.0, true),
+            monitor(1920, 1080, 1.5, false),
+        ];
+        assert!(monitor_violations(&two).is_empty());
+    }
+
+    #[test]
+    fn monitor_rules_catch_a_zero_width_and_a_zero_height_separately() {
+        let zero_width = monitor_violations(&[monitor(0, 1080, 1.0, true)]);
+        assert_eq!(zero_width.len(), 1, "{zero_width:?}");
+        assert!(zero_width[0].contains("宽高要为正"));
+
+        let zero_height = monitor_violations(&[monitor(1920, 0, 1.0, true)]);
+        assert_eq!(zero_height.len(), 1, "{zero_height:?}");
+        assert!(zero_height[0].contains("宽高要为正"));
+    }
+
+    #[test]
+    fn monitor_rules_catch_nan_and_non_positive_scale_separately() {
+        for scale in [f64::NAN, 0.0, -1.0] {
+            let problems = monitor_violations(&[monitor(1920, 1080, scale, true)]);
+            assert_eq!(problems.len(), 1, "缩放 {scale}：{problems:?}");
+            assert!(problems[0].contains("缩放系数要为正"), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn monitor_rules_catch_no_display_and_a_wrong_primary_count() {
+        assert_eq!(
+            monitor_violations(&[]),
+            [
+                "monitors 是空的，至少要有一块显示器",
+                "monitors 里恰好要有一块主屏"
+            ]
+        );
+        assert_eq!(
+            monitor_violations(&[monitor(1920, 1080, 1.0, false)]),
+            ["monitors 里恰好要有一块主屏"]
+        );
+        assert_eq!(
+            monitor_violations(&[
+                monitor(1920, 1080, 1.0, true),
+                monitor(1920, 1080, 1.0, true)
+            ]),
+            ["monitors 里恰好要有一块主屏"]
+        );
+    }
+
+    #[test]
+    fn data_dir_rules_are_silent_for_three_distinct_directories() {
+        assert!(data_dir_violations(&dirs("C:\\a", "C:\\b", "C:\\c")).is_empty());
+    }
+
+    #[test]
+    fn data_dir_rules_catch_each_equal_pair() {
+        let same = "data_dirs 的三个目录不该相同";
+        assert_eq!(
+            data_dir_violations(&dirs("C:\\a", "C:\\a", "C:\\c")),
+            [same]
+        );
+        assert_eq!(
+            data_dir_violations(&dirs("C:\\a", "C:\\b", "C:\\b")),
+            [same]
+        );
+        assert_eq!(
+            data_dir_violations(&dirs("C:\\a", "C:\\b", "C:\\a")),
+            [same]
+        );
+    }
+
+    #[test]
+    fn data_dir_rules_name_the_empty_directory() {
+        // 另两个目录保持不同，免得顺带触发"目录相同"的规则
+        assert_eq!(
+            data_dir_violations(&dirs("", "C:\\b", "C:\\c")),
+            ["data_dirs 的 config 目录不该是空的"]
+        );
+        assert_eq!(
+            data_dir_violations(&dirs("C:\\a", "C:\\b", "")),
+            ["data_dirs 的 logs 目录不该是空的"]
+        );
+    }
+
+    #[test]
+    fn name_rules_accept_a_case_insensitive_total_order() {
+        let compare = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
+        assert!(name_comparator_violations(compare).is_empty());
+    }
+
+    #[test]
+    fn name_rules_catch_a_case_sensitive_comparator() {
+        let problems = name_comparator_violations(|a, b| a.cmp(b));
+        assert_eq!(
+            problems,
+            [
+                "compare_names(\"a\", \"A\") 应当不区分大小写",
+                "compare_names(\"A\", \"a\") 应当不区分大小写",
+            ]
+        );
+    }
+
+    #[test]
+    fn name_rules_catch_a_comparator_that_is_not_a_total_order() {
+        // 永远说"小于"：既不反对称，自反也不成立
+        let problems = name_comparator_violations(|_, _| Ordering::Less);
+        assert!(
+            problems.iter().any(|p| p.contains("不是反对称")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("应当相等")),
+            "{problems:?}"
+        );
+    }
 }

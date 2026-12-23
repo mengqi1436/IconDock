@@ -46,6 +46,12 @@ pub struct FakeState {
     pub launches: Vec<LaunchRequest>,
     /// 按先后顺序记下的系统工具调用
     pub tools: Vec<SystemTool>,
+    /// "打开文件"对话框将返回的文件，`None` 相当于用户取消
+    pub picked_file: Option<PathBuf>,
+    /// "选择文件夹"对话框将返回的文件夹，`None` 相当于用户取消
+    pub picked_folder: Option<PathBuf>,
+    /// "打开文件"对话框每次收到过的过滤器，按先后顺序
+    pub file_filters: Vec<String>,
 }
 
 impl Default for FakeState {
@@ -77,6 +83,9 @@ impl Default for FakeState {
             dirs: None,
             launches: Vec::new(),
             tools: Vec::new(),
+            picked_file: None,
+            picked_folder: None,
+            file_filters: Vec::new(),
         }
     }
 }
@@ -167,6 +176,16 @@ impl Platform for FakePlatform {
 
     fn hibernate_available(&self) -> bool {
         lock(&self.state).hibernate
+    }
+
+    fn pick_file(&self, filter: &str) -> PlatformResult<Option<PathBuf>> {
+        let mut state = lock(&self.state);
+        state.file_filters.push(filter.to_owned());
+        Ok(state.picked_file.clone())
+    }
+
+    fn pick_folder(&self) -> PlatformResult<Option<PathBuf>> {
+        Ok(lock(&self.state).picked_folder.clone())
     }
 
     fn foreground_is_fullscreen(&self) -> bool {
@@ -390,6 +409,30 @@ mod tests {
             ))
         );
         assert!(!platform.ran_tool(SystemTool::Hibernate));
+    }
+
+    #[test]
+    fn pickers_return_the_arranged_choice_or_cancel() {
+        let platform = FakePlatform::new(FakeState::default());
+        // 没安排选择结果，相当于用户取消了
+        assert_eq!(platform.pick_file("程序|*.exe"), Ok(None));
+        assert_eq!(platform.pick_folder(), Ok(None));
+
+        let platform = FakePlatform::new(FakeState {
+            picked_file: Some(PathBuf::from("C:\\Tools\\App.exe")),
+            picked_folder: Some(PathBuf::from("D:\\Games")),
+            ..Default::default()
+        });
+        assert_eq!(
+            platform.pick_file("程序|*.exe;*.lnk"),
+            Ok(Some(PathBuf::from("C:\\Tools\\App.exe")))
+        );
+        assert_eq!(platform.pick_folder(), Ok(Some(PathBuf::from("D:\\Games"))));
+        // 过滤器原样传到了对话框
+        assert_eq!(
+            platform.with_state(|state| state.file_filters.clone()),
+            ["程序|*.exe;*.lnk"]
+        );
     }
 
     #[test]
