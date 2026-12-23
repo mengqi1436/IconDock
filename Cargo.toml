@@ -28,6 +28,8 @@ serde_json = "1"
 thiserror = "2"
 pinyin = { version = "0.10", features = ["plain", "heteronym"] }
 png = "0.17"
+# 只给测试用：自动清理的临时目录
+tempfile = "3"
 
 # 默认特性里带 GPU 渲染器 renderer-femtovg。方案只用软件渲染，所以关掉默认值、
 # 显式列出需要的特性（比默认少 renderer-femtovg，多取窗口句柄与 winit 事件所需的两项）
