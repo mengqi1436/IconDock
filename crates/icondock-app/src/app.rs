@@ -190,17 +190,23 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         }
     }
 
-    // 托盘：左键唤出面板。组件句柄必须持有到事件循环结束，放下它托盘图标就没了；
-    // 托盘图标活着，run_event_loop 也不会因为面板隐藏而退出
+    // 托盘：左键唤出面板，右键菜单的"退出"结束事件循环。组件句柄必须持有到事件循环结束，
+    // 放下它托盘图标就没了；托盘图标活着，run_event_loop 也不会因为面板隐藏而退出
     let _tray = {
         let app_weak = app.as_weak();
         let platform = Arc::clone(&platform);
         let store = store.clone();
-        tray::create(move || {
-            if let Some(app) = app_weak.upgrade() {
-                panel::show(&app, platform.as_ref(), &store, ShowSource::Tray);
-            }
-        })?
+        tray::create(
+            move || {
+                if let Some(app) = app_weak.upgrade() {
+                    panel::show(&app, platform.as_ref(), &store, ShowSource::Tray);
+                }
+            },
+            // 走 run 的正常出口：运行中标记与单实例锁都会收拾好
+            || {
+                let _ = slint::quit_event_loop();
+            },
+        )?
     };
     eprintln!("[托盘] 图标已就绪");
 

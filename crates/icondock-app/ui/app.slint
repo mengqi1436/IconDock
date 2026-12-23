@@ -872,13 +872,22 @@ export component App inherits Window {
     }
 }
 
-// 托盘图标：顶级组件。左键单击唤出面板（Rust 侧接线）。
-// icon.png 是占位图标，正式图标由后续里程碑替换；右键菜单与气泡通知由后续里程碑实现。
+// 托盘图标：顶级组件。左键单击唤出面板，右键弹菜单（Rust 侧接线）。
+// icon.png 是占位图标，正式图标由后续里程碑替换；菜单里其余条目与气泡通知也由后续里程碑加。
 export component DockTray inherits SystemTrayIcon {
     icon: @image-url("icon.png");
     tooltip: "IconDock";
     title: "IconDock";
 
     callback tray-clicked();
+    callback quit-requested();
     clicked => { root.tray-clicked(); }
+
+    // 常驻程序唯一的退出入口，所以试用版就要有
+    Menu {
+        MenuItem {
+            title: "退出 IconDock";
+            activated => { root.quit-requested(); }
+        }
+    }
 }
