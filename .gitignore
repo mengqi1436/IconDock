@@ -2,6 +2,8 @@
 target/
 # 安装包的编译输出（installer/IconDock.iss 的 OutputDir）
 /installer/Output/
+# 交给用户试用的版本：从 target/release 复制过来，免得被下一次构建覆盖
+/dist/
 
 # ZCode 的会话文件
 /.zcode/
