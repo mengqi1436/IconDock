@@ -151,8 +151,14 @@ pub trait Platform: Send + Sync {
 
     // ---- 屏幕与前台 ----
 
-    /// 前台窗口是不是全屏程序。规则见方案 7.4。查询失败按"不是全屏"处理。
+    /// 前台窗口是不是全屏程序。规则见方案 7.4 的前两步。查询失败按"不是全屏"处理。
+    ///
+    /// 这里不看用户的排除列表。界面层要再用 [`Platform::foreground_process_name`] 对照列表，
+    /// 在列表里的进程即使是全屏也不暂停热区与热键。
     fn foreground_is_fullscreen(&self) -> bool;
+
+    /// 前台窗口所属进程的可执行文件名，不含路径，例如 `explorer.exe`。取不到时返回 `None`。
+    fn foreground_process_name(&self) -> Option<String>;
 
     /// 当前的显示器列表。至少有一块，其中恰好有一块是主屏。
     fn monitors(&self) -> PlatformResult<Vec<Monitor>>;
@@ -259,6 +265,7 @@ pub fn contract_violations(platform: &dyn Platform) -> Vec<String> {
 
     // 只要求不 panic
     let _ = platform.foreground_is_fullscreen();
+    let _ = platform.foreground_process_name();
     let _ = platform.cursor_position();
 
     problems

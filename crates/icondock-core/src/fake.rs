@@ -32,6 +32,8 @@ pub struct FakeState {
     /// 按目标配好的图标。没配的目标取不到图标。
     pub icons: HashMap<Target, RgbaIcon>,
     pub fullscreen: bool,
+    /// 前台进程的可执行文件名，与 `fullscreen` 无关，可以分别安排
+    pub foreground_process: Option<String>,
     pub monitors: Vec<Monitor>,
     pub cursor: Option<Point>,
     pub desktop_icons_hidden: bool,
@@ -53,6 +55,7 @@ impl Default for FakeState {
             shortcut_targets: HashMap::new(),
             icons: HashMap::new(),
             fullscreen: false,
+            foreground_process: Some("explorer.exe".to_owned()),
             // 一块 1920x1080、缩放 100% 的主屏
             monitors: vec![Monitor {
                 bounds: Rect {
@@ -98,6 +101,10 @@ impl FakePlatform {
 
     pub fn set_fullscreen(&self, fullscreen: bool) {
         self.with_state(|state| state.fullscreen = fullscreen);
+    }
+
+    pub fn set_foreground_process(&self, process: Option<String>) {
+        self.with_state(|state| state.foreground_process = process);
     }
 
     pub fn set_cursor(&self, cursor: Option<Point>) {
@@ -164,6 +171,10 @@ impl Platform for FakePlatform {
 
     fn foreground_is_fullscreen(&self) -> bool {
         lock(&self.state).fullscreen
+    }
+
+    fn foreground_process_name(&self) -> Option<String> {
+        lock(&self.state).foreground_process.clone()
     }
 
     fn monitors(&self) -> PlatformResult<Vec<Monitor>> {
@@ -391,6 +402,30 @@ mod tests {
         platform.set_cursor(None);
         assert!(platform.foreground_is_fullscreen());
         assert_eq!(platform.cursor_position(), None);
+    }
+
+    #[test]
+    fn foreground_process_is_independent_of_fullscreen() {
+        let platform = FakePlatform::new(FakeState::default());
+        assert_eq!(
+            platform.foreground_process_name(),
+            Some("explorer.exe".to_owned())
+        );
+
+        // 全屏与否和前台是谁是两件事：排了全屏，进程名不变
+        platform.set_fullscreen(true);
+        assert_eq!(
+            platform.foreground_process_name(),
+            Some("explorer.exe".to_owned())
+        );
+
+        platform.set_foreground_process(Some("Game.exe".to_owned()));
+        assert_eq!(
+            platform.foreground_process_name(),
+            Some("Game.exe".to_owned())
+        );
+        platform.set_foreground_process(None);
+        assert_eq!(platform.foreground_process_name(), None);
     }
 
     #[test]

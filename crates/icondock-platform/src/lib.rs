@@ -23,3 +23,8 @@ mod window;
 pub use real::RealPlatform;
 pub use single_instance::{acquire_single_instance, ShowRequestListener, SingleInstanceGuard};
 pub use window::{set_backdrop, set_dark_mode, set_foreground_window, Backdrop};
+
+/// 进程级的初始化，程序启动后要最先调用：声明按显示器感知 DPI，之后拿到的坐标才都是物理像素。
+///
+/// M0 骨架阶段是空操作，由 M2 实现。
+pub fn init() {}

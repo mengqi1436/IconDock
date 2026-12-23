@@ -48,6 +48,10 @@ impl Platform for RealPlatform {
         false
     }
 
+    fn foreground_process_name(&self) -> Option<String> {
+        None
+    }
+
     fn monitors(&self) -> PlatformResult<Vec<Monitor>> {
         Err(not_yet("显示器列表"))
     }
