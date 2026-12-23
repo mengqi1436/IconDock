@@ -15,6 +15,7 @@ use std::time::Duration;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Timer, TimerMode};
 
+use icondock_core::model::Settings;
 use icondock_core::platform::Platform;
 
 use crate::edge_zone::EdgeZoneSet;
@@ -23,6 +24,9 @@ use crate::hotkey;
 use crate::panel::{self, PopupCounter};
 use crate::tray;
 use crate::App;
+
+/// 面板界面：应用状态、网格、搜索、右键菜单、拖动排序、添加与属性窗口。
+pub mod panel_ui;
 
 /// 唤出面板的来源，用于运行日志。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,28 +118,45 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
     let paused = Arc::new(AtomicBool::new(false));
     let popups = PopupCounter::shared();
 
-    // Esc 隐藏（面板里的 FocusScope 已用 forward-focus 拿到键盘，show 后还会再收一次）
+    // M4：面板界面状态与回调（读配置、网格、搜索、菜单、拖动），内部启动首次应用库扫描
+    panel_ui::attach(
+        &app,
+        Arc::clone(&platform),
+        Rc::clone(&popups),
+        store.clone(),
+    )?;
+
+    // Esc 分层：确认框 > 重命名框 > 搜索清空 > 隐藏面板（panel_ui::handle_esc 返回是否已消费）
     {
         let app_weak = app.as_weak();
         let platform = Arc::clone(&platform);
         let store = store.clone();
         app.on_esc_pressed(move || {
             if let Some(app) = app_weak.upgrade() {
-                panel::hide(&app, platform.as_ref(), &store, "Esc");
+                if !panel_ui::handle_esc() {
+                    panel::hide(&app, platform.as_ref(), &store, "Esc");
+                }
             }
         });
     }
 
     // 失焦隐藏。只挂面板窗口自己的事件过滤器，热区窗口的焦点变化不会走到这里；
-    // 自有弹出物（右键菜单、文件对话框）开着时忽略失焦（方案 7.2）
+    // 自己的弹出物开着、或者前台仍是本进程（右键菜单弹着）时不算点到了别处（方案 7.2）；
+    // 资源管理器拖入的文件经 DroppedFile 转发给面板界面（方案 4.4，Slint DropArea 收不到外部拖入）
     {
         let app_weak = app.as_weak();
         let platform = Arc::clone(&platform);
         let store = store.clone();
         let popups = Rc::clone(&popups);
         app.window().on_winit_window_event(move |_window, event| {
+            if let winit::event::WindowEvent::DroppedFile(path) = event {
+                panel_ui::dropped_file(path.clone());
+            }
             if matches!(event, winit::event::WindowEvent::Focused(false))
-                && !popups.has_popup_open()
+                && panel::should_hide_on_focus_loss(
+                    popups.has_popup_open(),
+                    platform.foreground_is_ours(),
+                )
             {
                 if let Some(app) = app_weak.upgrade() {
                     panel::hide(&app, platform.as_ref(), &store, "失焦");
@@ -182,6 +203,10 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         })?
     };
     eprintln!("[托盘] 图标已就绪");
+
+    // 自动更新（方案 9.3）：启动 1 分钟后第一次检查，之后每 15 分钟，设置里关了就不启动。
+    // 放在托盘之后：检查器就绪时会退出事件循环，那时托盘、热区都已经建好，不会半途而废
+    start_update_checker(&platform);
 
     // 消费跨线程唤出请求（热键、第二实例走原子槽；托盘与热区回调本来就在主线程，
     // 但统一走槽可以让"唤出"只有一个入口）
@@ -235,6 +260,68 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
     slint::run_event_loop()?;
     eprintln!("[退出] 事件循环结束");
     Ok(())
+}
+
+/// 启动自动更新检查器。任何一步出问题都只是没有自动更新，不影响程序运行。
+///
+/// 检查器在后台线程上发事件，这里经 `invoke_from_event_loop` 转回主线程。新版本就绪时
+/// 检查器已经启动了更新器进程，它在等旧进程退出，所以主线程要马上退出事件循环，
+/// 走 `run` 的正常出口把运行中标记和单实例锁收拾干净。
+fn start_update_checker(platform: &Arc<dyn Platform>) {
+    let dirs = match platform.data_dirs() {
+        Ok(dirs) => dirs,
+        Err(error) => {
+            eprintln!("[更新] 拿不到数据目录：{error}；自动更新不启动");
+            return;
+        }
+    };
+    let settings = match icondock_core::storage::load_settings(&dirs.config) {
+        Ok(outcome) => outcome.into_value(),
+        Err(error) => {
+            eprintln!("[更新] 读取设置失败：{error}；按默认值继续");
+            Settings::default()
+        }
+    };
+    let download_dir = dirs.local.join("update");
+    if let Err(error) = std::fs::create_dir_all(&download_dir) {
+        eprintln!(
+            "[更新] 建不了下载目录 {}：{error}；自动更新不启动",
+            download_dir.display()
+        );
+        return;
+    }
+    let target_exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("[更新] 拿不到程序自身路径：{error}；自动更新不启动");
+            return;
+        }
+    };
+    let config = crate::update::UpdateConfig {
+        download_dir,
+        target_exe,
+        auto_update: settings.auto_update,
+        ..crate::update::UpdateConfig::default()
+    };
+    crate::update::spawn(
+        config,
+        Box::new(|event| {
+            // 事件在后台线程上到；主线程的界面与退出都要回事件循环里做
+            let _ = slint::invoke_from_event_loop(move || match event {
+                crate::update::UpdateEvent::Downloading { version } => {
+                    eprintln!("[更新] 正在后台下载新版本 {version}");
+                }
+                crate::update::UpdateEvent::Failed { release_page } => {
+                    eprintln!("[更新] 自动更新失败，可以手动下载：{release_page}");
+                }
+                crate::update::UpdateEvent::Ready { version } => {
+                    eprintln!("[更新] 新版本 {version} 已就绪，退出让更新器完成替换");
+                    let _ = slint::quit_event_loop();
+                }
+            });
+        }),
+        Arc::new(|| !panel::panel_visible()),
+    );
 }
 
 #[cfg(test)]

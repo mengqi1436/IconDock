@@ -1,0 +1,79 @@
+// IconDock 面板的公共类型与主题（M4）。
+// 结构体只能由 .slint 导出给 Rust（W1 验证结论），全部集中在这里，
+// 供 app.slint / add_window.slint / props_window.slint 引用。
+// 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
+
+// 主题：深浅两套颜色都写出来。dark 由 Rust 侧按设置设置（跟随系统由后续里程碑接入）。
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // 面板半透明底：系统 Mica 设置成功时从底下透出，失败时它就是全部背景
+    in property <color> panel-bg: dark ? #b8202020 : #d0f2f2f2;
+    // 独立窗口（添加、属性）的不透明底
+    in property <color> window-bg: dark ? #242424 : #f4f4f4;
+    // 悬停
+    in property <color> hover: dark ? #1affffff : #14000000;
+    // 选中高亮底
+    in property <color> selected: dark ? #404c8dff : #304c8dff;
+    // 强调色
+    in property <color> accent: dark ? #4c8dff : #2f6fdb;
+    // 主要文字
+    in property <color> text: dark ? #f2f2f2 : #1a1a1a;
+    // 次要文字
+    in property <color> text-dim: dark ? #a3a3a3 : #6b6b6b;
+    // 分隔线与描边
+    in property <color> border: dark ? #22ffffff : #22000000;
+    // 危险动作（删除分页等）
+    in property <color> danger: #e5484d;
+    // 按钮底
+    in property <color> button: dark ? #2e2e2e : #e8e8e8;
+}
+
+// 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。
+export struct UiTab {
+    id: string,
+    name: string,
+    is-system: bool,
+}
+
+// 网格里的一个条目。icon 未就绪时 has-icon 为 false，界面显示占位底。
+// invalid 是失效目标（灰态加角标）；dimmed 是"可见但不可点"（休眠未开启）。
+export struct UiEntry {
+    entry-id: string,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    invalid: bool,
+    dimmed: bool,
+}
+
+// 网格按行分组：一行若干条目（W2/G2 探针结论，两层 for 展开）。
+export struct UiRow {
+    cells: [UiEntry],
+}
+
+// 搜索覆盖层里的一个结果。index 是 Rust 侧命中列表的下标。
+export struct SearchHit {
+    index: int,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    invalid: bool,
+}
+
+// 添加窗口列表里的一项。index 是 Rust 侧筛选后列表的下标。
+export struct AddItem {
+    index: int,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    // 类型名（应用 / 文件夹 / 文件 / 网址）
+    type-name: string,
+    selected: bool,
+    in-tabs: bool,
+    invalid: bool,
+}
+
+export struct AddRow {
+    cells: [AddItem],
+}

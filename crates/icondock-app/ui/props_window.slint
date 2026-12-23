@@ -1,0 +1,215 @@
+// 属性窗口（M4，方案 4.7）：显示并修改条目的显示名、目标路径/参数/工作目录、
+// 是否始终以管理员身份运行。独立顶层窗口：打开期间面板靠"自有弹出物计数"不失焦。
+// 路径/参数/工作目录只对快捷方式与文件可编辑（Rust 侧按目标类型设置开关）。
+
+import { Theme } from "common.slint";
+import { LineEdit } from "std-widgets.slint";
+
+component PropsButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    callback clicked();
+
+    height: 30px;
+    min-width: 84px;
+    border-radius: 6px;
+    background: ta.pressed ? (primary ? Theme.accent : Theme.hover)
+        : primary ? Theme.accent : Theme.button;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+    Text {
+        text: root.label;
+        font-size: 13px;
+        color: primary ? white : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component PropsWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 480px;
+    height: 430px;
+    title: "属性";
+    default-font-family: "Microsoft YaHei UI";
+
+    in-out property <bool> dark <=> Theme.dark;
+
+    // 标题与类型徽标（只读展示）
+    in property <string> entry-name;
+    in property <string> type-name;
+    // 表单字段
+    in-out property <string> name;
+    in-out property <string> path;
+    in-out property <string> args;
+    in-out property <string> working-dir;
+    in-out property <bool> run-as-admin;
+    // 按目标类型的可编辑开关（Rust 设置）
+    in property <bool> path-editable;
+    in property <bool> admin-editable;
+
+    callback confirmed(string, string, string, string, bool);
+    callback cancelled();
+
+    // Esc 取消（焦点默认在窗口根 FocusScope）
+    forward-focus: key-scope;
+
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.window-bg;
+        clip: true;
+
+        // 顶部标题条：可拖动
+        Rectangle {
+            width: 100%;
+            height: 34px;
+            background: Theme.hover;
+
+            WindowMoveArea {}
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    text: root.entry-name;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: TextOverflow.elide;
+                    wrap: no-wrap;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 46px;
+                    border-radius: 4px;
+                    background: Theme.selected;
+                    Text {
+                        text: root.type-name;
+                        font-size: 10px;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            y: 34px;
+            width: 100%;
+            height: parent.height - 34px;
+            padding: 14px;
+            spacing: 8px;
+
+            Text { text: "显示名称"; font-size: 12px; color: Theme.text-dim; height: 16px; }
+            name-edit := LineEdit {
+                text <=> root.name;
+                height: 30px;
+            }
+
+            Text { text: "目标路径"; font-size: 12px; color: Theme.text-dim; height: 16px; }
+            path-edit := LineEdit {
+                enabled: root.path-editable;
+                text <=> root.path;
+                height: 30px;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Text { text: "参数"; font-size: 12px; color: Theme.text-dim; height: 16px; }
+                    LineEdit {
+                        enabled: root.path-editable;
+                        text <=> root.args;
+                        height: 30px;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Text { text: "工作目录"; font-size: 12px; color: Theme.text-dim; height: 16px; }
+                    LineEdit {
+                        enabled: root.path-editable;
+                        text <=> root.working-dir;
+                        height: 30px;
+                    }
+                }
+            }
+
+            // 始终以管理员身份运行（勾选框自绘，与面板风格一致）
+            admin-ta := TouchArea {
+                height: 30px;
+                enabled: root.admin-editable;
+                clicked => {
+                    root.run-as-admin = !root.run-as-admin;
+                }
+                mouse-cursor: pointer;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        y: 7px;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: root.run-as-admin && root.admin-editable ? Theme.accent : Theme.button;
+                        Text {
+                            text: "✓";
+                            font-size: 12px;
+                            color: white;
+                            visible: root.run-as-admin;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: "始终以管理员身份运行";
+                        font-size: 13px;
+                        color: root.admin-editable ? Theme.text : Theme.text-dim;
+                        vertical-alignment: center;
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                PropsButton {
+                    label: "取消";
+                    clicked => { root.cancelled(); }
+                }
+                PropsButton {
+                    label: "确定";
+                    primary: true;
+                    clicked => {
+                        root.confirmed(root.name, root.path, root.args, root.working-dir, root.run-as-admin);
+                    }
+                }
+            }
+        }
+
+        key-scope := FocusScope {
+            width: 100%;
+            height: 100%;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.cancelled();
+                    accept
+                } else {
+                    reject
+                }
+            }
+        }
+    }
+}

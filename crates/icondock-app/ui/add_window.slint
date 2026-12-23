@@ -1,0 +1,332 @@
+// 添加窗口（M4，方案 4.4）：列出全部应用，可搜索、可按四类筛选、"仅看未加入任何分页"开关。
+// 单击条目加入当前分页（窗口保持打开）；Ctrl/Shift 多选后"添加所选"；
+// "选择文件 / 选择文件夹 / 添加网址"三个入口由 Rust 侧调用系统对话框。
+// 从本窗口拖条目到分页网格明确不做（留给后续里程碑）。
+
+import { Theme, AddRow } from "common.slint";
+import { LineEdit } from "std-widgets.slint";
+
+// 类型筛选按钮。filter 值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <int> filter;
+    in property <int> current;
+    callback picked(int);
+
+    height: 24px;
+    min-width: 52px;
+    border-radius: 12px;
+    background: root.current == root.filter ? Theme.selected
+        : (ta.has-hover ? Theme.hover : Theme.button);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.filter); }
+    }
+    Text {
+        text: root.label;
+        font-size: 11px;
+        color: root.current == root.filter ? white : Theme.text-dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component AddWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 580px;
+    height: 500px;
+    title: "添加";
+    default-font-family: "Microsoft YaHei UI";
+
+    in-out property <bool> dark <=> Theme.dark;
+
+    // 条目行模型与状态
+    in property <[AddRow]> rows;
+    in property <int> selected-count;
+    in property <int> type-filter;
+    in-out property <bool> only-new;
+    in property <bool> scanning;
+
+    callback query-changed(string);
+    callback type-filter-changed(int);
+    callback only-new-toggled(bool);
+    // 单击条目：index 是 Rust 侧筛选后列表的下标，ctrl/shift 是修饰键
+    callback item-clicked(int, bool, bool);
+    callback add-selected-clicked();
+    callback pick-file-clicked();
+    callback pick-folder-clicked();
+    callback url-confirmed(string);
+    callback close-requested();
+    // 网址输入框的内容（输入框在深层嵌套里，经根属性中转）
+    in-out property <string> url-value;
+
+    forward-focus: key-scope;
+
+    public function focus-search() {
+        search-edit.focus();
+    }
+
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.window-bg;
+        clip: true;
+
+        // 顶部：标题 + 搜索框 + 关闭
+        Rectangle {
+            width: 100%;
+            height: 34px;
+            background: Theme.hover;
+
+            WindowMoveArea {}
+            Text {
+                x: 14px;
+                text: "添加到分页";
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            close-ta := TouchArea {
+                x: parent.width - 30px;
+                width: 26px;
+                height: 26px;
+                y: 4px;
+                mouse-cursor: pointer;
+                clicked => { root.close-requested(); }
+                Text {
+                    text: "✕";
+                    font-size: 13px;
+                    color: Theme.text-dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            y: 34px;
+            width: 100%;
+            height: parent.height - 34px;
+            padding: 12px;
+            spacing: 8px;
+
+            // 搜索与筛选行
+            search-edit := LineEdit {
+                height: 30px;
+                placeholder-text: "搜索应用、文件夹、文件、网址";
+                edited(text) => { root.query-changed(text); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                FilterChip { label: "全部"; filter: 0; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                FilterChip { label: "应用"; filter: 1; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                FilterChip { label: "文件夹"; filter: 2; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                FilterChip { label: "文件"; filter: 3; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                FilterChip { label: "网址"; filter: 4; current: root.type-filter; picked(f) => { root.type-filter-changed(f); } }
+                Rectangle { horizontal-stretch: 1; }
+                // "仅看未加入任何分页"
+                only-ta := TouchArea {
+                    width: 150px;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.only-new = !root.only-new;
+                        root.only-new-toggled(root.only-new);
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            y: 4px;
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: root.only-new ? Theme.accent : Theme.button;
+                            Text {
+                                text: "✓";
+                                font-size: 12px;
+                                color: white;
+                                visible: root.only-new;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: "仅看未加入任何分页";
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 条目网格：行分组 + Flickable（与面板网格同一结构）
+            flick := Flickable {
+                vertical-stretch: 1;
+                Rectangle {
+                    width: flick.width;
+                    height: Math.max(flick.height,
+                        16px + root.rows.length * (34px + 6px));
+
+                    for row[r] in root.rows: HorizontalLayout {
+                        x: 0;
+                        y: 8px + r * (34px + 6px);
+                        width: flick.width;
+                        height: 34px;
+                        spacing: 6px;
+                        for item in row.cells: Rectangle {
+                            height: 34px;
+                            border-radius: 6px;
+                            background: item.selected ? Theme.selected
+                                : (cell-ta.has-hover ? Theme.hover : transparent);
+                            cell-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                // clicked 回调不带修饰键，用 pointer-event 取 Ctrl/Shift
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                                        root.item-clicked(item.index, e.modifiers.control, e.modifiers.shift);
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                x: 8px;
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 26px;
+                                    Image {
+                                        visible: item.has-icon;
+                                        source: item.icon;
+                                        image-fit: ImageFit.contain;
+                                        width: 26px;
+                                        height: 26px;
+                                        opacity: item.invalid ? 0.4 : 1.0;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    Text {
+                                        text: item.name;
+                                        font-size: 12px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: TextOverflow.elide;
+                                        wrap: no-wrap;
+                                    }
+                                    Text {
+                                        text: item.in-tabs ? item.type-name + " · 已在分页" : item.type-name;
+                                        font-size: 10px;
+                                        color: Theme.text-dim;
+                                        vertical-alignment: center;
+                                        overflow: TextOverflow.elide;
+                                        wrap: no-wrap;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text {
+                                    visible: item.selected;
+                                    text: "✓";
+                                    font-size: 12px;
+                                    color: Theme.accent;
+                                    vertical-alignment: center;
+                                    width: 20px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 底部：三个入口 + 扫描提示 + 所选
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                Rectangle {
+                    height: 30px;
+                    min-width: 84px;
+                    border-radius: 6px;
+                    background: pf-ta.has-hover ? Theme.hover : Theme.button;
+                    pf-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-file-clicked(); } }
+                    Text { text: "选择文件"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle {
+                    height: 30px;
+                    min-width: 92px;
+                    border-radius: 6px;
+                    background: pd-ta.has-hover ? Theme.hover : Theme.button;
+                    pd-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-folder-clicked(); } }
+                    Text { text: "选择文件夹"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                // 添加网址：输入框 + 按钮
+                url-input := LineEdit {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    placeholder-text: "https://…";
+                    text <=> root.url-value;
+                    accepted(text) => { root.url-confirmed(text); }
+                }
+                Rectangle {
+                    height: 30px;
+                    min-width: 76px;
+                    border-radius: 6px;
+                    background: pu-ta.has-hover ? Theme.hover : Theme.button;
+                    pu-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.url-confirmed(root.url-value); }
+                    }
+                    Text { text: "添加网址"; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                Text {
+                    text: root.scanning ? "正在扫描应用库…" : "";
+                    font-size: 11px;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.selected-count > 0 ? "已选 " + root.selected-count + " 项" : "";
+                    font-size: 11px;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 92px;
+                    height: 24px;
+                    border-radius: 5px;
+                    background: root.selected-count > 0 ? Theme.accent : Theme.button;
+                    add-sel-ta := TouchArea {
+                        enabled: root.selected-count > 0;
+                        mouse-cursor: pointer;
+                        clicked => { root.add-selected-clicked(); }
+                    }
+                    Text {
+                        text: "添加所选";
+                        font-size: 11px;
+                        color: root.selected-count > 0 ? white : Theme.text-dim;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        key-scope := FocusScope {
+            width: 100%;
+            height: 100%;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.close-requested();
+                    accept
+                } else {
+                    reject
+                }
+            }
+        }
+    }
+}

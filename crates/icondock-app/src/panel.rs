@@ -5,6 +5,7 @@
 //! 2. 失焦隐藏只针对面板窗口自己，热区窗口的焦点变化不参与。
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
 
@@ -17,8 +18,20 @@ use crate::geometry::{
 };
 use crate::App;
 
-/// "自有弹出物计数"：面板因自己的弹出菜单、文件对话框而失焦时计数大于零，
-/// 就忽略这次失焦不隐藏（方案 7.2）。M3 只放空接口，右键菜单里程碑会增减它。
+/// 面板现在是否显示着。更新检查器在后台线程读它：只有面板隐藏时才允许重启替换
+/// （方案 9.3），所以用原子量而不是 Slint 的窗口状态（后者只能在主线程碰）。
+static PANEL_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// 面板是否显示着。任何线程都可以调用。
+pub fn panel_visible() -> bool {
+    PANEL_VISIBLE.load(Ordering::SeqCst)
+}
+
+/// "自有弹出物计数"：面板因自己的文件对话框、添加窗口、属性窗口而失焦时计数大于零，
+/// 就忽略这次失焦不隐藏（方案 7.2）。打开时 push、关闭时 pop，必须成对。
+///
+/// 右键菜单不走这个计数：它没有可靠的"已关闭"回调，压进去就一定漏掉 pop。菜单弹出时
+/// 前台是本进程的菜单窗口，由 [`should_hide_on_focus_loss`] 的另一个条件放行。
 #[derive(Debug, Default)]
 pub struct PopupCounter {
     open_count: std::cell::Cell<u32>,
@@ -30,19 +43,31 @@ impl PopupCounter {
         Rc::new(Self::default())
     }
 
-    #[allow(dead_code)] // 空接口：右键菜单里程碑接入
     pub fn push(&self) {
         self.open_count.set(self.open_count.get().saturating_add(1));
     }
 
-    #[allow(dead_code)] // 空接口：右键菜单里程碑接入
     pub fn pop(&self) {
         self.open_count.set(self.open_count.get().saturating_sub(1));
+    }
+
+    /// 全部清零。漏掉的 pop 在面板下次显示时兜底。
+    pub fn reset(&self) {
+        self.open_count.set(0);
     }
 
     pub fn has_popup_open(&self) -> bool {
         self.open_count.get() > 0
     }
+}
+
+/// 面板收到失焦事件时要不要隐藏（方案 7.2）。两种情况不隐藏：
+///
+/// - 有自己的弹出物开着（文件对话框、添加窗口、属性窗口）；
+/// - 前台窗口仍是本进程的，也就是右键菜单正弹着。用户点去别的程序时前台一定属于
+///   别的进程，所以这一条不会把"点到了别处"误判成"还在自己人手里"。
+pub fn should_hide_on_focus_loss(popups_open: bool, foreground_is_ours: bool) -> bool {
+    !popups_open && !foreground_is_ours
 }
 
 /// 全屏暂停判定（方案 7.4 第 3 步）：前台是全屏程序、且它的进程不在用户排除列表里
@@ -98,6 +123,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
         eprintln!("[面板] 显示失败：{error}");
         return;
     }
+    PANEL_VISIBLE.store(true, Ordering::SeqCst);
     // 显示后立刻把键盘焦点收进 Esc 处理域，再向系统要前台
     app.invoke_focus_input();
 
@@ -107,6 +133,8 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
         // 系统背景材质。失败（太旧或调用不可用）就忽略：面板自带半透明底色兜底
         let _ = icondock_platform::set_backdrop(hwnd, icondock_platform::Backdrop::Mica);
     }
+    // 面板界面钩子：清弹出物计数、清搜索、按当前几何刷新（M4 接入）
+    crate::app::panel_ui::panel_shown();
     eprintln!(
         "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}",
         source.name(),
@@ -153,6 +181,7 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
     }
 
     let _ = window.hide();
+    PANEL_VISIBLE.store(false, Ordering::SeqCst);
     eprintln!("[面板] 隐藏（{reason}）");
 }
 
@@ -225,6 +254,21 @@ mod tests {
         counter.pop();
         counter.pop(); // 多减不会下溢
         assert!(!counter.has_popup_open());
+        // 清零后重新计数不受之前的影响
+        counter.push();
+        counter.reset();
+        assert!(!counter.has_popup_open());
+    }
+
+    #[test]
+    fn focus_loss_hides_only_when_the_user_went_elsewhere() {
+        // 什么都没开着、前台是别的程序：点到了别处，隐藏
+        assert!(should_hide_on_focus_loss(false, false));
+        // 自己的文件对话框、添加窗口开着：不隐藏
+        assert!(!should_hide_on_focus_loss(true, false));
+        // 右键菜单弹着（前台是本进程的菜单窗口）：不隐藏
+        assert!(!should_hide_on_focus_loss(false, true));
+        assert!(!should_hide_on_focus_loss(true, true));
     }
 
     #[test]

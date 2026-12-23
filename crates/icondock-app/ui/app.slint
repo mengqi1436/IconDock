@@ -1,13 +1,347 @@
-// IconDock 面板窗口与托盘图标。M3 是骨架：占位界面，完整面板在 M4 实现。
-// 窗口属性（no-frame / always-on-top / transparent / 圆角 12 / 雅黑字体）的写法
-// 来自 G2 探针实测结论。
+// IconDock 面板（M4）。
+// 窗口属性（no-frame / always-on-top / transparent / 圆角 12 / 雅黑字体）来自 G2 探针实测。
+// 结构：标签栏（顶部或左侧，第一项固定"系统工具"）+ 行分组网格 + 搜索覆盖层 +
+// 右键菜单（ContextMenuArea 编程式弹出，enabled 关掉自动弹，坐标全部手动换算）+
+// 通用确认框与重命名框（PopupWindow，no-auto-close）+ 条目拖动排序（TouchArea 手写）。
+// 键盘：面板获得焦点后直接打字即搜索（4.5），Esc 先清搜索再隐藏面板。
+
 import { EdgeHotzone } from "edge_zone.slint";
+import { Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow } from "common.slint";
+import { AddWindow } from "add_window.slint";
+import { PropsWindow } from "props_window.slint";
+import { LineEdit } from "std-widgets.slint";
 
-// 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件
+// 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件；
+// 添加与属性窗口从 Rust 侧独立创建，也要从这里转发导出
 export { EdgeHotzone }
+export { Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow }
+export { AddWindow, PropsWindow }
 
-// 面板：无边框、置顶、透明背景、圆角 12。尺寸与位置由 Rust 侧按记忆或默认值设定，
-// 这里的 720x520 只是首次显示前的占位绑定。
+// 菜单动作编号，与 Rust 侧 panel_ui::menus 的常量一一对应
+// 1 打开 2 以管理员身份运行 3 始终以管理员身份运行 4 重命名 5 更改图标
+// 6 打开所在位置 7 属性 8 按名称排序 9 移出本分页 10 重新定位
+// 11 添加（打开添加窗口）12 新建分页 13 重命名分页 14 删除分页
+
+// 网格几何常量（与 Rust 侧 panel_ui::grid 的常量保持一致）
+// PAD=12 SP=8 名称区 22（18 文字 + 4 间距）
+
+component ThemedButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> primary;
+    callback clicked();
+
+    height: 30px;
+    min-width: 76px;
+    border-radius: 6px;
+    background: self.pressed ? (danger ? Theme.danger : primary ? Theme.accent : Theme.hover)
+        : danger ? Theme.danger : primary ? Theme.accent : Theme.button;
+    property <bool> pressed: ta.pressed;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+    Text {
+        text: root.label;
+        font-size: 13px;
+        color: danger || primary ? white : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 标签栏里的一页。顶部模式宽 110px 高 28px；左侧模式宽撑满、高 32px。
+component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> is-system;
+    in property <bool> current;
+    in property <int> index;
+    in property <bool> drag-from;
+    in property <bool> drag-target;
+    // 当前拖动的落点下标（App 传入 root.tab-drag-indicator）
+    in property <int> drop-indicator;
+    callback selected(int);
+    callback context(int, length, length);
+    callback rename-tap(int);
+    callback drag-update(int, length, length);
+    callback drag-commit(int, int);
+
+    border-radius: 6px;
+    background: root.current ? Theme.selected
+        : root.drag-target ? Theme.hover
+        : ta.has-hover ? Theme.hover : transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        // 拖动阈值 6px：超过即进入标签拖动排序
+        property <length> press-x: 0px;
+        property <length> press-y: 0px;
+        property <bool> dragging: false;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                press-x = ta.mouse-x;
+                press-y = ta.mouse-y;
+            }
+            if (e.kind == PointerEventKind.up) {
+                if (e.button == PointerEventButton.right) {
+                    dragging = false;
+                    root.context(root.index, root.x + ta.mouse-x, root.y + ta.mouse-y);
+                } else if (e.button == PointerEventButton.left && dragging) {
+                    dragging = false;
+                    root.drag-commit(root.index, root.drop-indicator);
+                } else if (e.button == PointerEventButton.left) {
+                    root.selected(root.index);
+                }
+            }
+        }
+        moved => {
+            if (!dragging && Math.abs(ta.mouse-x - press-x) > 6px) {
+                dragging = true;
+                root.drag-update(root.index, root.x + ta.mouse-x, root.y + ta.mouse-y);
+            } else if (dragging) {
+                root.drag-update(root.index, root.x + ta.mouse-x, root.y + ta.mouse-y);
+            }
+        }
+        double-clicked => {
+            if (!root.is-system) { root.rename-tap(root.index); }
+        }
+    }
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.label;
+        font-size: 12px;
+        color: root.current ? white : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+        wrap: no-wrap;
+    }
+}
+
+// 网格里的一个条目。宽 icon-size，高 icon-size + 22。
+component EntryCell inherits Rectangle {
+    in property <UiEntry> entry;
+    in property <int> icon-size;
+    callback activated(string);
+    callback menu-requested(string, length, length);
+    callback drag-move(string, length, length);
+    callback drag-start(string, length, length);
+
+    width: root.icon-size * 1px;
+    height: root.icon-size * 1px + 22px;
+    background: transparent;
+
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    property <bool> is-dragging: false;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                press-x = ta.mouse-x;
+                press-y = ta.mouse-y;
+            }
+            if (e.kind == PointerEventKind.up) {
+                if (e.button == PointerEventButton.left) {
+                    // App 侧按 root.drag-active 区分"拖动放手"与"普通点击"
+                    root.activated(root.entry.entry-id);
+                    root.is-dragging = false;
+                } else if (e.button == PointerEventButton.right) {
+                    root.menu-requested(root.entry.entry-id, ta.mouse-x, ta.mouse-y);
+                }
+            }
+        }
+        moved => {
+            if (!root.is-dragging
+                && (Math.abs(ta.mouse-x - press-x) > 6px || Math.abs(ta.mouse-y - press-y) > 6px)) {
+                root.is-dragging = true;
+                root.drag-start(root.entry.entry-id, ta.mouse-x, ta.mouse-y);
+            } else if (root.is-dragging) {
+                root.drag-move(root.entry.entry-id, ta.mouse-x, ta.mouse-y);
+            }
+        }
+    }
+
+    // 图标：未就绪显示占位圆角块；失效/置灰整体降透明度
+    icon-box := Rectangle {
+        y: 0;
+        width: root.icon-size * 1px;
+        height: root.icon-size * 1px;
+        border-radius: 8px;
+        background: root.entry.has-icon ? transparent : (ta.has-hover ? Theme.hover : transparent);
+        opacity: root.entry.invalid || root.entry.dimmed ? 0.38 : 1.0;
+
+        Image {
+            visible: root.entry.has-icon;
+            source: root.entry.icon;
+            image-fit: ImageFit.contain;
+            width: 100%;
+            height: 100%;
+        }
+        // 失效角标：右上角小圆点加叹号
+        if root.entry.invalid: Rectangle {
+            x: parent.width - 12px;
+            y: 0;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: #e5a848;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "!";
+                font-size: 9px;
+                font-weight: 700;
+                color: #402a00;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        y: root.icon-size * 1px + 4px;
+        width: parent.width;
+        height: 18px;
+        text: root.entry.name;
+        font-size: 11px;
+        color: root.entry.invalid ? Theme.text-dim : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+        wrap: no-wrap;
+    }
+}
+
+// 通用确认框（关机、重启、睡眠、休眠、注销等有后果的动作）。
+// 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438），
+// 焦点交给内部 FocusScope 也要借这里的 public function。
+component ConfirmDialog inherits PopupWindow {
+    callback accepted();
+    callback cancelled();
+
+    width: 340px;
+    height: 168px;
+    close-policy: PopupClosePolicy.no-auto-close;
+
+    in property <string> title;
+    in property <string> message <=> message-label.text;
+
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.window-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            Text {
+                text: root.title;
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            message-label := Text {
+                font-size: 13px;
+                color: Theme.text-dim;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                ThemedButton {
+                    label: "取消";
+                    clicked => { root.cancelled(); }
+                }
+                ThemedButton {
+                    label: "确定";
+                    primary: true;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+        confirm-scope := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.cancelled();
+                    accept
+                } else if (e.text == Key.Return) {
+                    root.accepted();
+                    accept
+                } else {
+                    reject
+                }
+            }
+        }
+    }
+}
+
+// 重命名框（分页与条目共用）。
+component RenameDialog inherits PopupWindow {
+    callback confirmed(string);
+    callback cancelled();
+
+    width: 320px;
+    height: 150px;
+    close-policy: PopupClosePolicy.no-auto-close;
+
+    in property <string> title;
+    in-out property <string> value <=> rename-edit.text;
+
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.window-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            Text {
+                text: root.title;
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            rename-edit := LineEdit {
+                placeholder-text: "输入新名称";
+                accepted(text) => { root.confirmed(text); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                ThemedButton {
+                    label: "取消";
+                    clicked => { root.cancelled(); }
+                }
+                ThemedButton {
+                    label: "确定";
+                    primary: true;
+                    clicked => { root.confirmed(root.value); }
+                }
+            }
+        }
+        rename-scope := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    root.cancelled();
+                    accept
+                } else {
+                    reject
+                }
+            }
+        }
+    }
+}
+
 export component App inherits Window {
     no-frame: true;
     always-on-top: true;
@@ -18,8 +352,69 @@ export component App inherits Window {
     title: "IconDock";
     default-font-family: "Microsoft YaHei UI";
 
-    // 按 Esc 隐藏面板，Rust 侧接线
+    // 外观。dark 由 Rust 按设置写入，与 Theme 双向同步
+    in-out property <bool> dark <=> Theme.dark;
+
+    // ---- 数据（Rust 侧写入） ----
+    in property <[UiTab]> tabs;
+    in property <int> current-tab;
+    in property <[UiRow]> rows;
+    in property <int> icon-size: 64;
+    in property <bool> tab-bar-left;
+    // 搜索
+    in-out property <string> search-query;
+    in property <[SearchHit]> search-hits;
+    in-out property <int> search-selected;
+    // 菜单上下文（右键触发时 Rust 先设置，再同步弹出）
+    in property <bool> menu-can-admin;
+    in property <bool> menu-checked-admin;
+    in property <bool> menu-invalid;
+    in property <bool> menu-has-path;
+    in property <bool> menu-can-props;
+    // 标签右键的目标是否系统工具分页（决定重命名/删除是否可用）
+    in property <bool> tab-is-system;
+    // 弹出物文案
+    in property <string> confirm-title;
+    in property <string> confirm-message;
+    in property <string> rename-title;
+    in-out property <string> rename-value;
+    // 条目拖动（浮层与指示线在 viewport 坐标系）
+    in-out property <bool> drag-active;
+    in-out property <image> drag-icon;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    in-out property <bool> drag-indicator-visible;
+    in-out property <length> drag-indicator-x;
+    in-out property <length> drag-indicator-y;
+    in-out property <int> drag-indicator-index;
+    // 标签拖动
+    in-out property <bool> tab-drag-active;
+    in-out property <int> tab-drag-from;
+    in-out property <int> tab-drag-indicator;
+
+    // ---- 回调（Rust 侧接线） ----
     callback esc-pressed();
+    callback search-backspace();
+    callback search-move(int);
+    callback search-confirm();
+    callback search-query-changed(string);
+    callback tab-selected(int);
+    callback tab-context-requested(int);
+    callback tab-create-requested();
+    callback tab-rename-requested(int);
+    callback tab-delete-requested(int);
+    callback tab-move-requested(int, int);
+    callback entry-activated(string);
+    callback entry-menu-requested(string);
+    callback menu-action(int);
+    callback entry-drag-start(string, length, length);
+    callback entry-drag-move(string, length, length);
+    callback entry-dropped(string);
+    callback grid-width-changed(length);
+    callback rename-confirmed(string);
+    callback rename-cancelled();
+    callback confirm-accepted();
+    callback confirm-cancelled();
 
     forward-focus: key-scope;
 
@@ -27,41 +422,448 @@ export component App inherits Window {
     public function focus-input() {
         key-scope.focus();
     }
+    public function show-confirm() {
+        confirm-pop.show();
+    }
+    public function close-confirm() {
+        confirm-pop.close();
+    }
+    public function show-rename() {
+        rename-pop.show();
+    }
+    public function close-rename() {
+        rename-pop.close();
+    }
 
-    // 面板底：圆角 12、半透明深色，系统 Mica 背景从底下透出来；
-    // set_backdrop 失败（系统太旧）时它就是全部的背景
+    // 面板底：圆角 12、半透明，系统 Mica 从底下透出来
     Rectangle {
         border-radius: 12px;
-        background: #b0181818;
+        background: Theme.panel-bg;
         clip: true;
 
-        // 占位标题条：可拖动窗口。M4 会换成标签栏
-        Rectangle {
-            width: parent.width;
-            height: 32px;
-            background: #28ffffff;
+        // ---- 左侧标签栏模式 ----
+        if root.tab-bar-left: Rectangle {
+            width: 132px;
+            height: 100%;
 
             WindowMoveArea {}
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+                for tab[t] in root.tabs: TabButton {
+                    label: tab.name;
+                    is-system: tab.is-system;
+                    current: t == root.current-tab;
+                    index: t;
+                    height: 32px;
+                    drag-from: root.tab-drag-active && root.tab-drag-from == t;
+                    drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
+                    drop-indicator: root.tab-drag-indicator;
+                    selected(t) => { root.tab-selected(t); }
+                    context(i, x, y) => { root.tab-context-requested(i); tab-menu.show({ x: x, y: y }); }
+                    rename-tap(i) => { root.tab-rename-requested(i); }
+                    drag-update(i, x, y) => {
+                        if (!root.tab-drag-active) {
+                            root.tab-drag-active = true;
+                            root.tab-drag-from = i;
+                        }
+                        // 落点：按 32px 高 + 4px 间距换算成行号，与 Rust tab_drop_index 同式
+                        root.tab-drag-indicator = Math.clamp(Math.floor((y - 8px) / 36px), 0, root.tabs.length - 1);
+                    }
+                    drag-commit(i, to) => {
+                        root.tab-drag-active = false;
+                        root.tab-move-requested(i, to);
+                    }
+                }
+                Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: plus-ta-side.has-hover ? Theme.hover : transparent;
+                    plus-ta-side := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tab-create-requested(); }
+                    }
+                    Text {
+                        text: "＋";
+                        font-size: 16px;
+                        color: Theme.text-dim;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {}
+            }
+        }
 
-            Text {
-                x: 14px;
-                text: "IconDock";
-                font-size: 13px;
-                color: #f0f0f0;
-                vertical-alignment: center;
+        // ---- 顶部标签栏模式 ----
+        if !root.tab-bar-left: Rectangle {
+            width: parent.width;
+            height: 36px;
+
+            WindowMoveArea {}
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                for tab[t] in root.tabs: TabButton {
+                    label: tab.name;
+                    is-system: tab.is-system;
+                    current: t == root.current-tab;
+                    index: t;
+                    width: 110px;
+                    drag-from: root.tab-drag-active && root.tab-drag-from == t;
+                    drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
+                    drop-indicator: root.tab-drag-indicator;
+                    selected(t) => { root.tab-selected(t); }
+                    context(i, x, y) => { root.tab-context-requested(i); tab-menu.show({ x: x, y: y }); }
+                    rename-tap(i) => { root.tab-rename-requested(i); }
+                    drag-update(i, x, y) => {
+                        if (!root.tab-drag-active) {
+                            root.tab-drag-active = true;
+                            root.tab-drag-from = i;
+                        }
+                        // 落点：按 110px 宽 + 4px 间距换算成列号，与 Rust tab_drop_index 同式
+                        root.tab-drag-indicator = Math.clamp(Math.floor((x - 8px) / 114px), 0, root.tabs.length - 1);
+                    }
+                    drag-commit(i, to) => {
+                        root.tab-drag-active = false;
+                        root.tab-move-requested(i, to);
+                    }
+                }
+                Rectangle {
+                    width: 28px;
+                    border-radius: 6px;
+                    background: plus-ta-top.has-hover ? Theme.hover : transparent;
+                    plus-ta-top := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tab-create-requested(); }
+                    }
+                    Text {
+                        text: "＋";
+                        font-size: 15px;
+                        color: Theme.text-dim;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ---- 内容区 ----
+        content := Rectangle {
+            y: root.tab-bar-left ? 0 : 36px;
+            x: root.tab-bar-left ? 132px : 0;
+            width: parent.width - (root.tab-bar-left ? 132px : 0px);
+            height: parent.height - (root.tab-bar-left ? 0px : 36px);
+
+            // 宽度变化（缩放窗口）→ Rust 重算列数并重建行模型
+            changed width => { root.grid-width-changed(self.width); }
+
+            // 空白处右键菜单（分页空白：添加 / 按名称排序 / 新建分页）。
+            // 动作编号 21–23 是这个菜单专用的：它不经 Rust 就弹出，分派时不能依赖
+            // "上次右键的是谁"（编号定义在 panel_ui/menus.rs）
+            blank-menu := ContextMenuArea {
+                enabled: false;
+                Menu {
+                    MenuItem { title: "添加"; activated => { root.menu-action(21); } }
+                    MenuItem { title: "按名称排序"; activated => { root.menu-action(22); } }
+                    MenuItem { title: "新建分页"; activated => { root.menu-action(23); } }
+                }
+            }
+            // 条目右键菜单（4.7）。上下文属性由 Rust 在 menu-requested 回调里同步设置
+            entry-menu := ContextMenuArea {
+                enabled: false;
+                Menu {
+                    MenuItem { title: "打开"; enabled: true; activated => { root.menu-action(1); } }
+                    MenuItem {
+                        title: "以管理员身份运行";
+                        enabled: root.menu-can-admin && !root.menu-invalid;
+                        activated => { root.menu-action(2); }
+                    }
+                    MenuItem {
+                        title: "始终以管理员身份运行";
+                        checkable: true;
+                        checked: root.menu-checked-admin;
+                        enabled: root.menu-can-admin;
+                        activated => { root.menu-action(3); }
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        title: "重命名";
+                        enabled: root.menu-can-props;
+                        activated => { root.menu-action(4); }
+                    }
+                    MenuItem {
+                        title: "更改图标";
+                        enabled: root.menu-can-props;
+                        activated => { root.menu-action(5); }
+                    }
+                    MenuItem {
+                        title: "打开所在位置";
+                        enabled: root.menu-has-path && !root.menu-invalid;
+                        activated => { root.menu-action(6); }
+                    }
+                    MenuItem {
+                        title: "属性";
+                        enabled: root.menu-can-props;
+                        activated => { root.menu-action(7); }
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        title: "移出本分页";
+                        enabled: true;
+                        activated => { root.menu-action(9); }
+                    }
+                    MenuItem {
+                        title: "重新定位";
+                        enabled: root.menu-invalid;
+                        activated => { root.menu-action(10); }
+                    }
+                }
+            }
+            // 标签右键菜单
+            tab-menu := ContextMenuArea {
+                enabled: false;
+                Menu {
+                    MenuItem {
+                        title: "重命名";
+                        enabled: !root.tab-is-system;
+                        activated => { root.menu-action(13); }
+                    }
+                    MenuItem {
+                        title: "删除";
+                        enabled: !root.tab-is-system;
+                        activated => { root.menu-action(14); }
+                    }
+                    MenuSeparator {}
+                    MenuItem { title: "添加"; activated => { root.menu-action(11); } }
+                    MenuItem { title: "新建分页"; activated => { root.menu-action(12); } }
+                }
+            }
+
+            // 网格：行分组，Flickable 纵向滚动（G2 探针结构）
+            flick := Flickable {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+
+                // viewport 容器：拖动浮层、指示线与网格同一坐标系，换算只在此一处。
+                // 高度取"行总高"与视口高的较大者；行坐标手写（显式 y/height），避免布局循环。
+                viewport := Rectangle {
+                    width: flick.width;
+                    height: Math.max(flick.height,
+                        24px + root.rows.length * (root.icon-size * 1px + 30px));
+
+                    // 空白区域（行之外）：右键弹空白菜单
+                    blank-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                blank-menu.show({
+                                    x: blank-touch.mouse-x,
+                                    y: blank-touch.mouse-y - flick.content-y,
+                                });
+                            }
+                        }
+                    }
+
+                    // 插入位置指示线（拖动排序）
+                    if root.drag-indicator-visible: Rectangle {
+                        x: root.drag-indicator-x;
+                        y: root.drag-indicator-y;
+                        width: 3px;
+                        height: root.icon-size * 1px + 22px - 8px;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+
+                    for row[r] in root.rows: HorizontalLayout {
+                        x: 12px;
+                        y: 12px + r * (root.icon-size * 1px + 30px);
+                        width: viewport.width - 24px;
+                        height: root.icon-size * 1px + 22px;
+                        spacing: 8px;
+                        for cell in row.cells: cell-item := EntryCell {
+                            entry: cell;
+                            icon-size: root.icon-size;
+                            activated(id) => {
+                                if (root.drag-active) {
+                                    // 拖动放手：提交落点（Rust 侧按记录的指示下标执行移动）
+                                    root.entry-dropped(id);
+                                    root.drag-active = false;
+                                    root.drag-indicator-visible = false;
+                                } else {
+                                    root.entry-activated(id);
+                                }
+                            }
+                            menu-requested(id, mx, my) => {
+                                root.entry-menu-requested(id);
+                                // 条目在 viewport 系的坐标，换算成内容区坐标再减滚动量
+                                entry-menu.show({
+                                    x: cell-item.x + mx,
+                                    y: cell-item.y + my - flick.content-y,
+                                });
+                            }
+                            drag-start(id, mx, my) => {
+                                root.drag-active = true;
+                                root.drag-icon = cell.icon;
+                                root.drag-x = cell-item.x + mx;
+                                root.drag-y = cell-item.y + my;
+                                root.entry-drag-start(id, cell-item.x + mx, cell-item.y + my);
+                            }
+                            drag-move(id, mx, my) => {
+                                root.drag-x = cell-item.x + mx;
+                                root.drag-y = cell-item.y + my;
+                                root.entry-drag-move(id, cell-item.x + mx, cell-item.y + my);
+                            }
+                        }
+                    }
+
+                    // 拖动浮层：跟随鼠标的图标
+                    if root.drag-active: Rectangle {
+                        x: root.drag-x - root.icon-size * 1px / 2;
+                        y: root.drag-y - root.icon-size * 1px / 2;
+                        width: root.icon-size * 1px;
+                        height: root.icon-size * 1px;
+                        border-radius: 8px;
+                        background: Theme.panel-bg;
+                        opacity: 0.85;
+                        Image {
+                            source: root.drag-icon;
+                            image-fit: ImageFit.contain;
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                }
+            }
+
+            // ---- 搜索覆盖层（4.5）：盖在当前分页内容上 ----
+            if root.search-query != "": Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.panel-bg;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    // 查询提示行
+                    Rectangle {
+                        height: 26px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "搜索 " + root.search-query;
+                                font-size: 13px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.search-hits.length + " 个结果";
+                                font-size: 12px;
+                                color: Theme.text-dim;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                    // 结果列表：最多 50 条，上下键选择，Enter 启动
+                    flick-results := Flickable {
+                        VerticalLayout {
+                            spacing: 2px;
+                            for hit in root.search-hits: Rectangle {
+                                height: 34px;
+                                border-radius: 6px;
+                                background: root.search-selected == hit.index ? Theme.selected
+                                    : (hit-ta.has-hover ? Theme.hover : transparent);
+                                hit-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.search-confirm(); }
+                                    // 悬停即选中，键盘与鼠标的所见一致
+                                    changed has-hover => {
+                                        if (self.has-hover) { root.search-selected = hit.index; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    x: 8px;
+                                    spacing: 10px;
+                                    Rectangle {
+                                        width: 26px;
+                                        Image {
+                                            visible: hit.has-icon;
+                                            source: hit.icon;
+                                            image-fit: ImageFit.contain;
+                                            width: 26px;
+                                            height: 26px;
+                                            opacity: hit.invalid ? 0.4 : 1.0;
+                                        }
+                                    }
+                                    Text {
+                                        text: hit.name;
+                                        font-size: 13px;
+                                        color: hit.invalid ? Theme.text-dim : Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: TextOverflow.elide;
+                                        wrap: no-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Esc 处理域：铺满窗口。有焦点时鼠标点击一律放行（EventIgnored），
-    // 不挡下层标题条的拖动；focus-on-click 让点击面板空白顺带把焦点收回来
+    // 通用确认框（关机、重启、睡眠、休眠、注销与删除分页等）
+    confirm-pop := ConfirmDialog {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        title <=> root.confirm-title;
+        message <=> root.confirm-message;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+
+    // 重命名框（分页与条目共用）
+    rename-pop := RenameDialog {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        title <=> root.rename-title;
+        value <=> root.rename-value;
+        confirmed(text) => { root.rename-confirmed(text); }
+        cancelled => { root.rename-cancelled(); }
+    }
+
+    // Esc 处理域：铺满窗口。鼠标事件放行（EventIgnored），不挡标签栏拖动
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
 
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
                 root.esc-pressed();
+                accept
+            } else if (e.text == Key.Backspace) {
+                root.search-backspace();
+                accept
+            } else if (e.text == Key.UpArrow) {
+                root.search-move(-1);
+                accept
+            } else if (e.text == Key.DownArrow) {
+                root.search-move(1);
+                accept
+            } else if (e.text == Key.Return) {
+                root.search-confirm();
+                accept
+            } else if (e.text != "") {
+                root.search-query = root.search-query + e.text;
+                root.search-query-changed(root.search-query);
                 accept
             } else {
                 reject
@@ -71,8 +873,7 @@ export component App inherits Window {
 }
 
 // 托盘图标：顶级组件。左键单击唤出面板（Rust 侧接线）。
-// icon.png 是从 G1 探针复制的占位图标，正式图标由后续里程碑替换；
-// 右键菜单与气泡通知也由后续里程碑实现。
+// icon.png 是占位图标，正式图标由后续里程碑替换；右键菜单与气泡通知由后续里程碑实现。
 export component DockTray inherits SystemTrayIcon {
     icon: @image-url("icon.png");
     tooltip: "IconDock";

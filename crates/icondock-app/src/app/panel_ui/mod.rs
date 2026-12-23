@@ -1,0 +1,1861 @@
+//! 面板界面的应用状态与 Slint 接线（M4）。
+//!
+//! 线程模型（方案 7.2）：主线程独占 Slint 组件；扫描与取图标放 `std::thread::spawn`
+//! 后台线程，结果经 `slint::invoke_from_event_loop` 回主线程改模型——`slint::Weak`
+//! 与 `Rc` 不能跨线程，所以线程闭包只携带 `Arc<dyn Platform>` 与数据本体。
+//!
+//! 数据到界面：Slint 侧 `VecModel`，行分组网格是"行的模型，每行内嵌条目模型"
+//! （G2 探针结构）。条目结构体在 `ui/common.slint` 里 `export struct`（W1 结论：
+//! 方向只能 .slint → Rust）。
+//!
+//! 持久化：启动时读设置与布局（`Recovered` 时按默认值继续并打一行日志）；
+//! 每次布局改动后 `save_layout`（先 `Settings::sync_panel`）。
+//!
+//! 本模块挂在 `app` 模块之下（`src/app/panel_ui/`），因为 `main.rs` 不允许改动，
+//! 无法在 crate 根注册新模块；`app.rs` 里 `pub mod panel_ui;` 一行即可挂上。
+
+mod actions;
+mod grid;
+mod icons;
+mod menus;
+mod search_ui;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::error::Error;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+
+use icondock_core::layout_ops;
+use icondock_core::library::{self, LibraryInput, LibraryItem};
+use icondock_core::model::{Display, IdGenerator, Layout, Settings, SystemTool, Target};
+use icondock_core::platform::{LaunchRequest, Platform, PlatformResult, RgbaIcon, ScannedTarget};
+use icondock_core::storage;
+
+use icondock_core::library::{EntryType, LibraryQuery, TypeFilter};
+use icondock_core::search::NameIndex;
+
+use crate::geometry::JsonGeometryStore;
+use crate::panel::PopupCounter;
+use crate::App;
+use crate::Theme;
+use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
+
+use actions::SYSTEM_ENTRY_PREFIX;
+use icons::{IconCache, IconKey};
+use menus::{action, BlankMenuAction};
+
+/// 当前选中的分页：系统工具分页不在 `layout.tabs` 里，用 `System` 表示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TabRef {
+    System,
+    Tab(String),
+}
+
+/// 右键菜单当前的上下文目标。
+#[derive(Debug, Clone)]
+enum MenuCtx {
+    /// 条目（含系统工具条目，以 `system:` 前缀区分）
+    Entry(String),
+    /// 标签（模型下标）
+    Tab(usize),
+    /// 分页空白处
+    Blank,
+}
+
+/// 重命名框当前的上下文目标。
+#[derive(Debug, Clone)]
+enum RenameCtx {
+    Tab(String),
+    Entry(String),
+}
+
+/// 添加窗口的筛选与多选状态。
+#[derive(Debug, Default)]
+struct AddView {
+    query: String,
+    type_filter: TypeFilter,
+    only_new: bool,
+    /// 多选的条目（`library` 下标）
+    selected: std::collections::BTreeSet<usize>,
+    /// Shift 范围选择的锚点（筛选后列表的下标）
+    anchor: usize,
+}
+
+/// 面板的全部应用状态。只在主线程存活（thread_local）。
+struct UiState {
+    app: slint::Weak<App>,
+    platform: Arc<dyn Platform>,
+    popups: Rc<PopupCounter>,
+    store: JsonGeometryStore,
+    config_dir: PathBuf,
+
+    layout: Layout,
+    settings: Settings,
+    ids: IdGenerator,
+    current: TabRef,
+
+    /// 最近一次扫描结果与合并后的应用库视图
+    scan: Vec<ScannedTarget>,
+    library: Vec<LibraryItem>,
+    /// 目标标识 → 扫描名（显示名兜底用）
+    scanned_names: HashMap<String, String>,
+    /// 布局目标 ID → 是否失效（来自应用库视图）
+    invalid_by_target: HashMap<String, bool>,
+    /// AppsFolder 里现存的 AUMID（失效判定用）
+    known_aumids: std::collections::HashSet<String>,
+    /// 与 `library` 平行的名称索引缓存（搜索用）
+    search_cache: search_ui::IndexCache,
+
+    tabs_model: Rc<VecModel<UiTab>>,
+    rows_model: Rc<VecModel<UiRow>>,
+    hits_model: Rc<VecModel<SearchHit>>,
+    /// 覆盖层命中项对应的 `library` 下标
+    hits_library_index: Vec<usize>,
+    search_selected: usize,
+
+    icon_cache: IconCache,
+    /// 取不到图标的键（负缓存，避免每次刷新重复发起注定失败的提取）
+    icon_failed: std::collections::HashSet<IconKey>,
+    icon_inflight: usize,
+    /// 目标标识 → 条目在行模型里的 (行, 列)，图标异步到达时定位更新
+    identity_cells: HashMap<String, Vec<(usize, usize)>>,
+
+    /// 内容区逻辑宽度（grid-width-changed 回调维护）
+    content_width: f32,
+    /// 当前窗口缩放（图标物理尺寸 = 档位 x 缩放）
+    window_scale: f32,
+    hibernate_ok: bool,
+    scanning: bool,
+
+    menu_ctx: MenuCtx,
+    confirm_ctx: Option<SystemTool>,
+    rename_ctx: Option<RenameCtx>,
+    /// 拖动最近一次落点（放手提交时用）
+    last_drop: usize,
+    /// 当前分页是否需要重算列数（窗口宽度可能早于首次 show 变化）
+    cols: usize,
+
+    // ---- 添加窗口（强句柄保活在状态里，hide 只是藏起来） ----
+    add: AddWindow,
+    add_rows_model: Rc<VecModel<AddRow>>,
+    /// 筛选后列表（元素是 `library` 下标），条目单击/多选都按它换算
+    add_shown: Vec<usize>,
+    add_identity_cells: HashMap<String, Vec<(usize, usize)>>,
+    add_view: AddView,
+    /// 属性窗口当前编辑的条目
+    props: PropsWindow,
+    props_ctx: Option<String>,
+}
+
+impl UiState {
+    /// 主线程上取 Slint 组件。
+    fn with_app<R>(&self, f: impl FnOnce(&App) -> R) -> Option<R> {
+        self.app.upgrade().map(|app| f(&app))
+    }
+
+    /// 图标的物理像素边长（档位 x 当前缩放）。
+    fn phys_icon_size(&self) -> u32 {
+        let logical = self.layout.panel.icon_size.max(16);
+        ((logical as f32) * self.window_scale).round().max(16.0) as u32
+    }
+
+    /// 当前用户分页 ID（系统工具分页返回 None）。
+    fn current_tab_id(&self) -> Option<&str> {
+        match &self.current {
+            TabRef::System => None,
+            TabRef::Tab(id) => Some(id),
+        }
+    }
+
+    /// 应用深浅色外观（跟随系统由后续里程碑接入，System 按深色处理）。
+    fn apply_look(&self) {
+        let dark = !matches!(self.settings.theme, icondock_core::model::Theme::Light);
+        let icon = self.layout.panel.icon_size;
+        let left = matches!(
+            self.layout.panel.tab_bar,
+            icondock_core::model::TabBarPos::Left
+        );
+        self.with_app(|app| {
+            app.global::<Theme>().set_dark(dark);
+            app.set_icon_size(icon as i32);
+            app.set_tab_bar_left(left);
+        });
+    }
+
+    /// 重建标签栏模型：第一项固定"系统工具"（4.2），后面是用户分页。
+    fn refresh_tabs(&mut self) {
+        let mut tabs = vec![UiTab {
+            id: SharedString::new(),
+            name: "系统工具".into(),
+            is_system: true,
+        }];
+        tabs.extend(self.layout.tabs.iter().map(|tab| UiTab {
+            id: tab.id.clone().into(),
+            name: tab.name.clone().into(),
+            is_system: false,
+        }));
+        // 当前选中项若被删除，回退到第一项
+        if let TabRef::Tab(id) = &self.current {
+            if self.layout.find_tab(id).is_none() {
+                self.current = TabRef::System;
+            }
+        }
+        let selected = match &self.current {
+            TabRef::System => 0,
+            TabRef::Tab(id) => self
+                .layout
+                .tabs
+                .iter()
+                .position(|tab| tab.id == *id)
+                .map(|p| p + 1)
+                .unwrap_or(0),
+        };
+        self.tabs_model.set_vec(tabs);
+        self.with_app(|app| app.set_current_tab(selected as i32));
+    }
+
+    /// 收集当前分页的条目并按需发起图标提取。
+    fn collect_entries(&mut self) -> Vec<UiEntry> {
+        struct Raw {
+            entry_id: String,
+            name: String,
+            invalid: bool,
+            dimmed: bool,
+            key: IconKey,
+            target: Option<Target>,
+        }
+        let mut raws: Vec<Raw> = Vec::new();
+
+        match &self.current {
+            TabRef::System => {
+                let hibernate_ok = self.hibernate_ok;
+                let size = self.phys_icon_size();
+                for tool in actions::enabled_tools(&self.settings) {
+                    let dimmed = tool == SystemTool::Hibernate && !hibernate_ok;
+                    let key =
+                        IconKey::new(format!("{SYSTEM_ENTRY_PREFIX}{}", tool.as_key()), size, "");
+                    raws.push(Raw {
+                        entry_id: actions::system_entry_id(tool),
+                        name: tool.display_name().to_owned(),
+                        invalid: false,
+                        dimmed,
+                        target: Some(Target::System { tool }),
+                        key,
+                    });
+                }
+            }
+            TabRef::Tab(tab_id) => {
+                let Some(tab) = self.layout.find_tab(tab_id) else {
+                    return Vec::new();
+                };
+                let entry_ids = tab.entries.clone();
+                for entry_id in entry_ids {
+                    let Some(entry) = self.layout.entries.get(&entry_id) else {
+                        continue;
+                    };
+                    let Some(target) = self.layout.targets.get(&entry.target) else {
+                        continue;
+                    };
+                    let identity = target.identity_key();
+                    let scanned = self.scanned_names.get(&identity).map(String::as_str);
+                    let invalid = match self.invalid_by_target.get(&entry.target) {
+                        Some(flag) => *flag,
+                        // 布局里独有的目标（不在应用库视图里）现判一次
+                        None => library::is_target_invalid(
+                            target,
+                            &self.known_aumids,
+                            self.platform.as_ref(),
+                        ),
+                    };
+                    let name = target.display_name(scanned);
+                    let variant = target
+                        .display()
+                        .and_then(|d| d.icon.clone())
+                        .unwrap_or_default();
+                    let key = IconKey::new(identity, self.phys_icon_size(), variant);
+                    raws.push(Raw {
+                        entry_id,
+                        name,
+                        invalid,
+                        dimmed: false,
+                        target: Some(target.clone()),
+                        key,
+                    });
+                }
+            }
+        }
+
+        let mut entries = Vec::with_capacity(raws.len());
+        for raw in raws {
+            let (icon, has_icon) = self.icon_or_request(&raw.key, raw.target.clone());
+            entries.push(UiEntry {
+                entry_id: raw.entry_id.into(),
+                name: raw.name.into(),
+                icon,
+                has_icon,
+                invalid: raw.invalid,
+                dimmed: raw.dimmed,
+            });
+        }
+        entries
+    }
+
+    /// 缓存取图标；未命中且有余量时发起后台提取。返回 (图, 是否有图)。
+    fn icon_or_request(&mut self, key: &IconKey, target: Option<Target>) -> (Image, bool) {
+        if let Some(img) = self.icon_cache.get(key) {
+            return (img.clone(), true);
+        }
+        if self.icon_failed.contains(key)
+            || self.icon_cache.is_pending(key)
+            || self.icon_inflight >= icons::MAX_INFLIGHT
+        {
+            return (Image::default(), false);
+        }
+        let Some(target) = target else {
+            return (Image::default(), false);
+        };
+        self.icon_cache.mark_pending(key);
+        self.icon_inflight += 1;
+        self.spawn_icon(key.clone(), target);
+        (Image::default(), false)
+    }
+
+    /// 后台线程提取图标，结果回主线程更新缓存与模型。
+    fn spawn_icon(&self, key: IconKey, target: Target) {
+        let platform = Arc::clone(&self.platform);
+        let size = key.size;
+        std::thread::spawn(move || {
+            let result = platform.icon(&target, size);
+            let _ = slint::invoke_from_event_loop(move || {
+                dispatch(|st| st.icon_arrived(key, result));
+            });
+        });
+    }
+
+    /// 图标提取完成（主线程）。
+    fn icon_arrived(&mut self, key: IconKey, result: PlatformResult<Option<RgbaIcon>>) {
+        self.icon_inflight = self.icon_inflight.saturating_sub(1);
+        match result {
+            Ok(Some(rgba)) => {
+                let img = to_image(&rgba);
+                self.icon_cache.insert(key.clone(), img.clone());
+                self.spread_icon(&key.identity, img);
+            }
+            Ok(None) => {
+                // 取不到：负缓存，本次会话不再重试（显示默认占位）
+                self.icon_cache.finish_pending(&key);
+                self.icon_failed.insert(key);
+            }
+            Err(error) => {
+                self.icon_cache.finish_pending(&key);
+                self.icon_failed.insert(key.clone());
+                eprintln!("[图标] 提取失败（{}）：{error}", key.identity);
+            }
+        }
+    }
+
+    /// 把一张图标分发到行模型与搜索覆盖层里所有引用该目标的位置。
+    fn spread_icon(&mut self, identity: &str, img: Image) {
+        let positions = self
+            .identity_cells
+            .get(identity)
+            .cloned()
+            .unwrap_or_default();
+        for (r, c) in positions {
+            let Some(mut row) = self.rows_model.row_data(r) else {
+                continue;
+            };
+            let mut cells: Vec<UiEntry> = row.cells.iter().collect();
+            if let Some(cell) = cells.get_mut(c) {
+                if cell.entry_id.is_empty() {
+                    continue;
+                }
+                cell.icon = img.clone();
+                cell.has_icon = true;
+                row.cells = ModelRc::from(Rc::new(VecModel::from(cells)));
+                self.rows_model.set_row_data(r, row);
+            }
+        }
+        // 搜索覆盖层
+        for i in 0..self.hits_model.row_count() {
+            let Some(mut hit) = self.hits_model.row_data(i) else {
+                continue;
+            };
+            let Some(&lib) = self.hits_library_index.get(hit.index as usize) else {
+                continue;
+            };
+            let Some(item) = self.library.get(lib) else {
+                continue;
+            };
+            if item.target.identity_key() == identity {
+                hit.icon = img.clone();
+                hit.has_icon = true;
+                self.hits_model.set_row_data(i, hit);
+            }
+        }
+        // 添加窗口
+        if self.add_open() {
+            let positions = self
+                .add_identity_cells
+                .get(identity)
+                .cloned()
+                .unwrap_or_default();
+            for (r, c) in positions {
+                let Some(mut row) = self.add_rows_model.row_data(r) else {
+                    continue;
+                };
+                let mut cells: Vec<crate::AddItem> = row.cells.iter().collect();
+                if let Some(cell) = cells.get_mut(c) {
+                    cell.icon = img.clone();
+                    cell.has_icon = true;
+                    row.cells = ModelRc::from(Rc::new(VecModel::from(cells)));
+                    self.add_rows_model.set_row_data(r, row);
+                }
+            }
+        }
+    }
+
+    /// 重建当前分页的行模型（列数随内容区宽度自适应）。
+    fn refresh_rows(&mut self) {
+        self.cols = grid::grid_columns(self.content_width, self.layout.panel.icon_size);
+        let entries = self.collect_entries();
+        // 记录目标标识 → (行, 列)，图标异步到达时按位置更新
+        self.identity_cells.clear();
+        let mut identity_of_cell: Vec<Vec<String>> = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            let r = i / self.cols;
+            let c = i % self.cols;
+            let identity = if entry.entry_id.starts_with(SYSTEM_ENTRY_PREFIX) {
+                entry.entry_id.to_string()
+            } else {
+                self.layout
+                    .entries
+                    .get(entry.entry_id.as_str())
+                    .and_then(|e| self.layout.targets.get(&e.target))
+                    .map(|t| t.identity_key())
+                    .unwrap_or_default()
+            };
+            if identity_of_cell.len() <= r {
+                identity_of_cell.resize(r + 1, Vec::new());
+            }
+            identity_of_cell[r].push(identity.clone());
+            if !identity.is_empty() {
+                self.identity_cells
+                    .entry(identity)
+                    .or_default()
+                    .push((r, c));
+            }
+        }
+        let rows: Vec<UiRow> = grid::chunk_rows(&entries, self.cols)
+            .into_iter()
+            .map(|cells| UiRow {
+                cells: ModelRc::from(Rc::new(VecModel::from(cells))),
+            })
+            .collect();
+        self.rows_model.set_vec(rows);
+        // identity_cells 的 (行, 列) 与 identity_of_cell 需要一致；直接由上面循环保证
+        let _ = identity_of_cell;
+    }
+
+    /// 扫描结果合并进应用库视图（后台线程回调后调用）。
+    fn apply_scan(&mut self, scan: Vec<ScannedTarget>) {
+        self.scan = scan;
+        self.rebuild_library();
+        self.refresh_rows();
+        self.refresh_add_rows();
+    }
+
+    /// 重建应用库视图与各映射（方案 6.3）。
+    fn rebuild_library(&mut self) {
+        self.scanned_names.clear();
+        for scanned in &self.scan {
+            self.scanned_names
+                .insert(scanned.target.identity_key(), scanned.name.clone());
+        }
+        self.known_aumids = library::known_aumids(&self.scan);
+        let view = library::build_library_view(&LibraryInput {
+            platform: self.platform.as_ref(),
+            layout: &self.layout,
+            scan: &self.scan,
+            filter_enabled: self.settings.library_filter_enabled,
+        });
+        self.invalid_by_target.clear();
+        for item in &view {
+            if let Some(id) = &item.id {
+                self.invalid_by_target.insert(id.clone(), item.invalid);
+            }
+        }
+        self.library = view;
+        self.search_cache = search_ui::new_index_cache(self.library.len());
+    }
+
+    /// 搜索（4.5）：结果盖在当前分页上，最多 50 条。
+    fn handle_query(&mut self, query: &str) {
+        let hits = search_ui::search_with_limit(
+            &self.library,
+            &mut self.search_cache,
+            query,
+            self.platform.as_ref(),
+        );
+        self.hits_library_index = hits;
+        self.search_selected = 0;
+        // 先把命中项的静态信息取出来（含图标键），再统一走可变的图标请求
+        struct Pending {
+            lib: usize,
+            name: String,
+            invalid: bool,
+            key: IconKey,
+            target: Target,
+        }
+        let mut pendings = Vec::with_capacity(self.hits_library_index.len());
+        for &lib in &self.hits_library_index {
+            let Some(item) = self.library.get(lib) else {
+                continue;
+            };
+            let variant = item
+                .target
+                .display()
+                .and_then(|d| d.icon.clone())
+                .unwrap_or_default();
+            pendings.push(Pending {
+                lib,
+                name: item.name.clone(),
+                invalid: item.invalid,
+                key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
+                target: item.target.clone(),
+            });
+        }
+        let mut models = Vec::with_capacity(pendings.len());
+        for p in pendings {
+            let (icon, has_icon) = self.icon_or_request(&p.key, Some(p.target));
+            models.push(SearchHit {
+                index: p.lib as i32,
+                name: p.name.into(),
+                icon,
+                has_icon,
+                invalid: p.invalid,
+            });
+        }
+        self.hits_model.set_vec(models);
+        self.with_app(|app| app.set_search_selected(0));
+    }
+
+    /// 启动一个应用库条目（搜索覆盖层用），启动后面板隐藏。
+    fn run_library_item(&mut self, lib: usize) {
+        let Some(item) = self.library.get(lib) else {
+            return;
+        };
+        let target = item.target.clone();
+        let platform = Arc::clone(&self.platform);
+        let request = launch_request(&target, None);
+        let app_weak = self.app.clone();
+        let platform_hide = Arc::clone(&self.platform);
+        let store = self.store.clone();
+        std::thread::spawn(move || match platform.launch(&request) {
+            Ok(()) => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = app_weak.upgrade() {
+                        crate::panel::hide(&app, platform_hide.as_ref(), &store, "启动条目");
+                    }
+                });
+            }
+            Err(error) => eprintln!("[启动] 失败：{error}"),
+        });
+    }
+
+    /// 启动布局条目（网格点击）。`admin` 覆盖显示设置里的提权标志。
+    fn run_entry(&mut self, entry_id: &str, admin: Option<bool>) {
+        if let Some(tool) = actions::system_tool_of(entry_id) {
+            self.run_tool(tool);
+            return;
+        }
+        let Some(target) = find_target(&self.layout, entry_id) else {
+            return;
+        };
+        let platform = Arc::clone(&self.platform);
+        let request = launch_request(&target, admin);
+        let app_weak = self.app.clone();
+        let platform_hide = Arc::clone(&self.platform);
+        let store = self.store.clone();
+        std::thread::spawn(move || match platform.launch(&request) {
+            Ok(()) => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = app_weak.upgrade() {
+                        crate::panel::hide(&app, platform_hide.as_ref(), &store, "启动条目");
+                    }
+                });
+            }
+            Err(error) => eprintln!("[启动] 失败：{error}"),
+        });
+    }
+
+    /// 执行系统工具（后台线程；确认框已在此前处理）。
+    fn run_tool(&mut self, tool: SystemTool) {
+        if menus::tool_needs_confirmation(tool) {
+            self.confirm_ctx = Some(tool);
+            self.with_app(|app| {
+                app.set_confirm_title(tool.display_name().into());
+                app.set_confirm_message(
+                    format!("确定要执行「{}」吗？", tool.display_name()).into(),
+                );
+                app.invoke_show_confirm();
+            });
+            return;
+        }
+        let platform = Arc::clone(&self.platform);
+        std::thread::spawn(move || {
+            if let Err(error) = platform.run_system_tool(tool) {
+                eprintln!("[系统工具] {tool:?} 执行失败：{error}");
+            }
+        });
+    }
+
+    /// 保存布局（同步面板项后原子写回）。失败只记日志，不中断界面。
+    fn persist(&mut self) {
+        if let Err(error) =
+            actions::persist_layout(&mut self.layout, &self.settings, &self.config_dir)
+        {
+            eprintln!("[保存] 布局写入失败：{error}");
+        }
+    }
+
+    /// 后台扫描应用库；打开面板或添加窗口时也会触发刷新。
+    fn spawn_scan(&mut self) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let platform = Arc::clone(&self.platform);
+        std::thread::spawn(move || {
+            let scan = platform.scan_library();
+            let _ = slint::invoke_from_event_loop(move || {
+                dispatch(|st| {
+                    st.scanning = false;
+                    match scan {
+                        Ok(scan) => st.apply_scan(scan),
+                        Err(error) => eprintln!("[扫描] 应用库扫描失败：{error}"),
+                    }
+                });
+            });
+        });
+    }
+
+    /// 打开添加窗口时先显示缓存再后台刷新（方案 6.3）。
+    fn refresh_library_async(&mut self) {
+        self.refresh_rows();
+        self.spawn_scan();
+    }
+
+    /// 右键条目：设置菜单上下文（app.slint 同步弹出原生菜单）。
+    fn prepare_entry_menu(&mut self, entry_id: String) {
+        let options = if let Some(tool) = actions::system_tool_of(&entry_id) {
+            let _ = tool;
+            menus::EntryMenuOptions {
+                can_admin: false,
+                has_path: false,
+                can_props: false,
+            }
+        } else {
+            find_target(&self.layout, &entry_id)
+                .map(|t| menus::entry_menu_options(&t))
+                .unwrap_or(menus::EntryMenuOptions {
+                    can_admin: false,
+                    has_path: false,
+                    can_props: false,
+                })
+        };
+        let checked_admin = find_target(&self.layout, &entry_id)
+            .and_then(|t| t.display().map(|d| d.run_as_admin))
+            .unwrap_or(false);
+        let invalid = self
+            .layout
+            .entries
+            .get(&entry_id)
+            .and_then(|e| self.invalid_by_target.get(&e.target))
+            .copied()
+            .unwrap_or(false);
+        self.menu_ctx = MenuCtx::Entry(entry_id);
+        self.with_app(|app| {
+            app.set_menu_can_admin(options.can_admin);
+            app.set_menu_checked_admin(checked_admin);
+            app.set_menu_invalid(invalid);
+            app.set_menu_has_path(options.has_path);
+            app.set_menu_can_props(options.can_props);
+        });
+    }
+
+    /// 右键标签。
+    fn prepare_tab_menu(&mut self, index: usize) {
+        let is_system = index == 0;
+        self.menu_ctx = MenuCtx::Tab(index);
+        self.with_app(|app| app.set_tab_is_system(is_system));
+    }
+
+    /// 菜单动作分派（4.7 + 分页空白处/标签扩展项）。
+    ///
+    /// 分页空白处的菜单最先匹配、不看上下文：它由界面侧直接弹出，`menu_ctx` 可能还停在
+    /// 上一次右键的条目或标签上。
+    fn menu_action(&mut self, act: i32) {
+        match menus::blank_menu_action(act) {
+            Some(BlankMenuAction::OpenAddWindow) => return self.open_add_window(),
+            Some(BlankMenuAction::SortByName) => return self.sort_current_tab(),
+            Some(BlankMenuAction::NewTab) => return self.create_tab(),
+            None => {}
+        }
+        match self.menu_ctx.clone() {
+            MenuCtx::Entry(entry_id) => self.entry_menu_action(&entry_id, act),
+            MenuCtx::Tab(index) => self.tab_menu_action(index, act),
+            MenuCtx::Blank => match act {
+                action::OPEN_ADD_WINDOW => self.open_add_window(),
+                action::SORT_BY_NAME => self.sort_current_tab(),
+                action::NEW_TAB => self.create_tab(),
+                _ => {}
+            },
+        }
+    }
+
+    /// 新建一个分页并切过去。
+    fn create_tab(&mut self) {
+        let id = layout_ops::create_tab(&mut self.layout, &mut self.ids);
+        self.current = TabRef::Tab(id);
+        self.persist();
+        self.refresh_tabs();
+        self.refresh_rows();
+    }
+
+    fn entry_menu_action(&mut self, entry_id: &str, act: i32) {
+        match act {
+            action::OPEN => {
+                if let Some(tool) = actions::system_tool_of(entry_id) {
+                    self.run_tool(tool);
+                } else {
+                    self.run_entry(entry_id, None);
+                }
+            }
+            action::RUN_AS_ADMIN_ONCE => self.run_entry(entry_id, Some(true)),
+            action::TOGGLE_ALWAYS_ADMIN => {
+                let Some(target) = find_target(&self.layout, entry_id) else {
+                    return;
+                };
+                let mut display = target.display().cloned().unwrap_or_default();
+                display.run_as_admin = !display.run_as_admin;
+                let target_id = self.layout.entries.get(entry_id).map(|e| e.target.clone());
+                if let Some(target_id) = target_id {
+                    if actions::update_display(&mut self.layout, &target_id, display).is_ok() {
+                        self.persist();
+                    }
+                }
+            }
+            action::RENAME => {
+                if actions::system_tool_of(entry_id).is_some() {
+                    return;
+                }
+                let name = find_target(&self.layout, entry_id)
+                    .map(|t| t.display_name(None))
+                    .unwrap_or_default();
+                self.rename_ctx = Some(RenameCtx::Entry(entry_id.to_owned()));
+                self.with_app(|app| {
+                    app.set_rename_title("重命名条目".into());
+                    app.set_rename_value(name.into());
+                    app.invoke_show_rename();
+                });
+            }
+            action::CHANGE_ICON => {
+                let Some(target) = find_target(&self.layout, entry_id) else {
+                    return;
+                };
+                if target.display().is_none() {
+                    return;
+                }
+                self.popups.push();
+                let picked = self
+                    .platform
+                    .pick_file("图标|*.png;*.ico;*.bmp;*.jpg;*.jpeg|所有文件|*.*");
+                self.popups.pop();
+                if let Ok(Some(path)) = picked {
+                    let Some(target_id) =
+                        self.layout.entries.get(entry_id).map(|e| e.target.clone())
+                    else {
+                        return;
+                    };
+                    let mut display = target.display().cloned().unwrap_or_default();
+                    display.icon = Some(path.to_string_lossy().into_owned());
+                    if actions::update_display(&mut self.layout, &target_id, display).is_ok() {
+                        self.persist();
+                        self.refresh_rows();
+                    }
+                }
+            }
+            action::OPEN_LOCATION => {
+                let Some(target) = find_target(&self.layout, entry_id) else {
+                    return;
+                };
+                let path = match &target {
+                    Target::Lnk { path, .. }
+                    | Target::File { path, .. }
+                    | Target::Folder { path, .. } => path.clone(),
+                    _ => return,
+                };
+                // Platform 没有专门的"打开所在位置"，用 explorer /select 经 launch 走系统。
+                // Windows 目录不一定在 C 盘，路径从系统环境变量取
+                let Some(explorer) = actions::explorer_path() else {
+                    eprintln!("[打开位置] 取不到 Windows 目录（SystemRoot），无法打开所在位置");
+                    return;
+                };
+                let opener = Target::File {
+                    path: explorer.to_string_lossy().into_owned(),
+                    display: Display::default(),
+                };
+                let request = LaunchRequest {
+                    target: opener,
+                    run_as_admin: false,
+                    args: Some(format!("/select,\"{path}\"")),
+                    working_dir: None,
+                };
+                let platform = Arc::clone(&self.platform);
+                std::thread::spawn(move || {
+                    if let Err(error) = platform.launch(&request) {
+                        eprintln!("[打开位置] 失败：{error}");
+                    }
+                });
+            }
+            action::PROPERTIES => self.open_properties(entry_id),
+            action::SORT_BY_NAME => self.sort_current_tab(),
+            action::REMOVE_FROM_TAB => {
+                if layout_ops::remove_entry(&mut self.layout, entry_id).is_ok() {
+                    self.persist();
+                    self.refresh_rows();
+                }
+            }
+            action::RELOCATE => {
+                let Some(target) = find_target(&self.layout, entry_id) else {
+                    return;
+                };
+                if target.display().is_none() {
+                    return;
+                }
+                self.popups.push();
+                let picked = self.platform.pick_file("程序|*.exe;*.lnk|所有文件|*.*");
+                self.popups.pop();
+                if let Ok(Some(path)) = picked {
+                    // 选中的文件按类型归类：.lnk 是快捷方式，其余是文件，不能一律当成快捷方式
+                    let Some(new_target) = actions::target_from_dropped(&path, path.is_dir())
+                    else {
+                        return;
+                    };
+                    if layout_ops::relocate_entry(
+                        &mut self.layout,
+                        entry_id,
+                        &new_target,
+                        &mut self.ids,
+                    )
+                    .is_ok()
+                    {
+                        self.persist();
+                        self.rebuild_library();
+                        self.refresh_rows();
+                    }
+                }
+            }
+            action::OPEN_ADD_WINDOW => self.open_add_window(),
+            _ => {}
+        }
+    }
+
+    fn tab_menu_action(&mut self, index: usize, act: i32) {
+        let Some(tab_id) = self.tab_id_at(index) else {
+            return;
+        };
+        match act {
+            action::TAB_RENAME => {
+                let Some(name) = self.layout.find_tab(&tab_id).map(|t| t.name.clone()) else {
+                    return;
+                };
+                self.rename_ctx = Some(RenameCtx::Tab(tab_id));
+                self.with_app(|app| {
+                    app.set_rename_title("重命名分页".into());
+                    app.set_rename_value(name.into());
+                    app.invoke_show_rename();
+                });
+            }
+            action::TAB_DELETE => {
+                if layout_ops::delete_tab(&mut self.layout, &tab_id).is_ok() {
+                    self.current = TabRef::System;
+                    self.persist();
+                    self.refresh_tabs();
+                    self.refresh_rows();
+                }
+            }
+            action::OPEN_ADD_WINDOW => self.open_add_window(),
+            action::NEW_TAB => {
+                let id = layout_ops::create_tab(&mut self.layout, &mut self.ids);
+                self.current = TabRef::Tab(id);
+                self.persist();
+                self.refresh_tabs();
+                self.refresh_rows();
+            }
+            _ => {}
+        }
+    }
+
+    fn tab_id_at(&self, index: usize) -> Option<String> {
+        if index == 0 {
+            return None; // 系统工具分页固定，不可操作
+        }
+        self.layout.tabs.get(index - 1).map(|t| t.id.clone())
+    }
+
+    fn sort_current_tab(&mut self) {
+        let Some(tab_id) = self.current_tab_id().map(str::to_owned) else {
+            return; // 系统工具分页固定顺序
+        };
+        if layout_ops::sort_tab_by_name(&mut self.layout, &tab_id, self.platform.as_ref()).is_ok() {
+            self.persist();
+            self.refresh_rows();
+        }
+    }
+
+    /// 应用重命名框的结果。
+    fn apply_rename(&mut self, value: String) {
+        let Some(ctx) = self.rename_ctx.take() else {
+            return;
+        };
+        self.with_app(|app| app.invoke_close_rename());
+        let name = value.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        match ctx {
+            RenameCtx::Tab(tab_id) => {
+                if layout_ops::rename_tab(&mut self.layout, &tab_id, name).is_ok() {
+                    self.persist();
+                    self.refresh_tabs();
+                }
+            }
+            RenameCtx::Entry(entry_id) => {
+                let Some(target_id) = self.layout.entries.get(&entry_id).map(|e| e.target.clone())
+                else {
+                    return;
+                };
+                let mut display = find_target(&self.layout, &entry_id)
+                    .and_then(|t| t.display().cloned())
+                    .unwrap_or_default();
+                display.name = Some(name);
+                if actions::update_display(&mut self.layout, &target_id, display).is_ok() {
+                    self.persist();
+                    self.refresh_rows();
+                }
+            }
+        }
+    }
+
+    /// 确认框的"确定"：执行挂起的系统工具。
+    fn confirm_accepted(&mut self) {
+        let Some(tool) = self.confirm_ctx.take() else {
+            return;
+        };
+        self.with_app(|app| app.invoke_close_confirm());
+        let platform = Arc::clone(&self.platform);
+        std::thread::spawn(move || {
+            if let Err(error) = platform.run_system_tool(tool) {
+                eprintln!("[系统工具] {tool:?} 执行失败：{error}");
+            }
+        });
+    }
+
+    fn confirm_cancelled(&mut self) {
+        self.confirm_ctx = None;
+        self.with_app(|app| app.invoke_close_confirm());
+    }
+
+    /// 拖动中更新落点与指示线。
+    fn entry_drag_move(&mut self, _entry_id: &str, x: f32, y: f32) {
+        self.last_drop = grid::drop_index(
+            x,
+            y,
+            self.cols,
+            self.current_item_count(),
+            self.layout.panel.icon_size,
+        );
+        let (ix, iy) =
+            grid::indicator_position(self.last_drop, self.cols, self.layout.panel.icon_size);
+        self.with_app(|app| {
+            app.set_drag_indicator_visible(true);
+            app.set_drag_indicator_x(ix);
+            app.set_drag_indicator_y(iy);
+            app.set_drag_indicator_index(self.last_drop as i32);
+        });
+    }
+
+    /// 提交拖动落点。
+    fn entry_drop(&mut self, entry_id: &str) {
+        let Some(tab_id) = self.current_tab_id().map(str::to_owned) else {
+            return; // 系统工具分页固定顺序，不接收拖动
+        };
+        let index = self.last_drop;
+        if layout_ops::move_entry(&mut self.layout, entry_id, &tab_id, index).is_ok() {
+            self.persist();
+        }
+        self.refresh_rows();
+    }
+
+    fn current_item_count(&self) -> usize {
+        match &self.current {
+            TabRef::System => actions::enabled_tools(&self.settings).len(),
+            TabRef::Tab(id) => self
+                .layout
+                .find_tab(id)
+                .map(|t| t.entries.len())
+                .unwrap_or(0),
+        }
+    }
+
+    /// 切换分页。
+    fn select_tab(&mut self, index: usize) {
+        self.current = if index == 0 {
+            TabRef::System
+        } else {
+            match self.tab_id_at(index) {
+                Some(id) => TabRef::Tab(id),
+                None => TabRef::System,
+            }
+        };
+        self.with_app(|app| app.set_current_tab(index as i32));
+        self.refresh_rows();
+    }
+
+    /// 外部拖入（资源管理器 → 面板，方案 4.4 / 7.4）。
+    fn accept_drop(&mut self, path: PathBuf) {
+        let is_dir = path.is_dir();
+        let Some(target) = actions::target_from_dropped(&path, is_dir) else {
+            return;
+        };
+        let tab_id = match self.current_tab_id().map(str::to_owned) {
+            Some(id) => id,
+            None => actions::ensure_user_tab(&mut self.layout, &mut self.ids),
+        };
+        if layout_ops::add_target_to_tab(&mut self.layout, &tab_id, &target, &mut self.ids).is_ok()
+        {
+            self.persist();
+            self.rebuild_library();
+            self.refresh_rows();
+        }
+    }
+
+    /// 面板刚显示（panel::show 末尾钩子）：清弹出物计数、清搜索、按当前几何刷新行。
+    fn panel_shown(&mut self) {
+        // 计数清零后要给仍然开着的添加/属性窗口补回名额，
+        // 否则它们关闭时 pop 会把计数打到 0 以下，面板会在失焦时误隐藏。
+        self.popups.reset();
+        for _ in 0..(self.add_open() as u32 + u32::from(self.props_ctx.is_some())) {
+            self.popups.push();
+        }
+        self.confirm_ctx = None;
+        self.rename_ctx = None;
+        // 读一次窗口几何：缩放与宽度可能变了
+        let geometry = self.with_app(|app| {
+            let window = app.window();
+            let scale = f64::from(effective_scale(window.scale_factor()));
+            let logical_w = f64::from(window.size().width) / scale.max(0.1);
+            (scale as f32, logical_w as f32)
+        });
+        if let Some((scale, logical_w)) = geometry {
+            self.window_scale = scale;
+            let sidebar = if self.layout.panel.tab_bar == icondock_core::model::TabBarPos::Left {
+                132.0
+            } else {
+                0.0
+            };
+            self.content_width = (logical_w - sidebar).max(120.0);
+        }
+        self.refresh_rows();
+    }
+
+    /// Esc 分层（确认框 > 重命名框 > 搜索 > 隐藏面板）。返回 true 表示已消费。
+    fn handle_esc(&mut self) -> bool {
+        if self.confirm_ctx.is_some() {
+            self.confirm_cancelled();
+            return true;
+        }
+        if self.rename_ctx.is_some() {
+            self.rename_ctx = None;
+            self.with_app(|app| app.invoke_close_rename());
+            return true;
+        }
+        let query = self
+            .with_app(|app| app.get_search_query())
+            .unwrap_or_default();
+        if !query.is_empty() {
+            self.clear_search();
+            return true;
+        }
+        false
+    }
+
+    fn clear_search(&mut self) {
+        self.hits_library_index.clear();
+        self.hits_model.set_vec(Vec::new());
+        self.search_selected = 0;
+        self.with_app(|app| {
+            app.set_search_query("".into());
+            app.set_search_selected(0);
+        });
+    }
+
+    // ---- 添加窗口（方案 4.4） ----
+
+    /// 打开添加窗口：先显示缓存再后台刷新（方案 6.3），面板靠计数不失焦。
+    fn open_add_window(&mut self) {
+        if self.add_open() {
+            return;
+        }
+        self.popups.push();
+        self.add_view.selected.clear();
+        self.add_view.anchor = 0;
+        self.add_rows_model.set_vec(Vec::new());
+        let _ = self.add.show();
+        self.add.invoke_focus_search();
+        self.refresh_add_rows();
+        self.refresh_library_async();
+    }
+
+    fn close_add_window(&mut self) {
+        if !self.add_open() {
+            return;
+        }
+        let _ = self.add.hide();
+        self.popups.pop();
+        self.add_view.query.clear();
+        self.add_view.selected.clear();
+        self.add_shown.clear();
+    }
+
+    fn add_open(&self) -> bool {
+        self.add.window().is_visible()
+    }
+
+    /// 添加窗口的筛选：core 的 `filter_items` 负责类型与开关，名称匹配复用搜索索引。
+    fn add_filtered_indices(&self) -> Vec<usize> {
+        let query = LibraryQuery {
+            type_filter: self.add_view.type_filter,
+            only_not_in_tabs: self.add_view.only_new,
+            ..Default::default()
+        };
+        // filter_items 保持原顺序：与 library 双指针对齐还原下标，不需要额外 trait
+        let kept = library::filter_items(&self.library, &query);
+        let mut kept_iter = kept.iter();
+        let mut next = kept_iter.next();
+        let empty_query = self.add_view.query.trim().is_empty();
+        let mut out = Vec::new();
+        for (i, item) in self.library.iter().enumerate() {
+            match next {
+                Some(&k) if std::ptr::eq(k, item) => {
+                    next = kept_iter.next();
+                }
+                _ => continue,
+            }
+            if !empty_query {
+                let slot = &self.search_cache[i];
+                let hit = match slot {
+                    Some(index) => index.matches(&self.add_view.query),
+                    None => NameIndex::new(&item.name).matches(&self.add_view.query),
+                };
+                if !hit {
+                    continue;
+                }
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    fn refresh_add_rows(&mut self) {
+        if !self.add_open() {
+            return;
+        }
+        self.add.set_scanning(self.scanning);
+        let indices = self.add_filtered_indices();
+        self.add_shown = indices.clone();
+        // 先把命中项的静态信息取出来，再统一走可变的图标请求（与搜索覆盖层同法）
+        struct Pending {
+            lib: usize,
+            name: String,
+            type_label: &'static str,
+            selected: bool,
+            in_tabs: bool,
+            invalid: bool,
+            key: IconKey,
+            target: Target,
+        }
+        let mut pendings = Vec::with_capacity(indices.len());
+        for &lib in &indices {
+            let Some(item) = self.library.get(lib) else {
+                continue;
+            };
+            let variant = item
+                .target
+                .display()
+                .and_then(|d| d.icon.clone())
+                .unwrap_or_default();
+            pendings.push(Pending {
+                lib,
+                name: item.name.clone(),
+                type_label: type_name(&item.target),
+                selected: self.add_view.selected.contains(&lib),
+                in_tabs: item.in_tabs,
+                invalid: item.invalid,
+                key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
+                target: item.target.clone(),
+            });
+        }
+        let mut rows_src: Vec<AddRow> = Vec::new();
+        self.add_identity_cells.clear();
+        let cols = self.cols.max(1);
+        for (i, pending) in pendings.into_iter().enumerate() {
+            let r = i / cols;
+            let identity = pending.key.identity.clone();
+            let (icon, has_icon) = self.icon_or_request(&pending.key, Some(pending.target));
+            let entry = crate::AddItem {
+                index: pending.lib as i32,
+                name: pending.name.into(),
+                icon,
+                has_icon,
+                type_name: pending.type_label.into(),
+                selected: pending.selected,
+                in_tabs: pending.in_tabs,
+                invalid: pending.invalid,
+            };
+            if rows_src.len() <= r {
+                rows_src.resize(
+                    r + 1,
+                    AddRow {
+                        cells: ModelRc::from(Rc::new(VecModel::from(Vec::new()))),
+                    },
+                );
+            }
+            rows_src[r] = append_cell(rows_src[r].clone(), entry);
+            if !identity.is_empty() {
+                self.add_identity_cells
+                    .entry(identity)
+                    .or_default()
+                    .push((r, rows_src[r].cells.row_count() - 1));
+            }
+        }
+        self.add_rows_model.set_vec(rows_src);
+        self.add
+            .set_selected_count(self.add_view.selected.len() as i32);
+        self.add.set_type_filter(self.add_view.type_filter as i32);
+    }
+
+    fn add_query_changed(&mut self, query: String) {
+        self.add_view.query = query;
+        self.refresh_add_rows();
+    }
+
+    fn add_type_filter(&mut self, filter: i32) {
+        self.add_view.type_filter = match filter {
+            1 => TypeFilter::App,
+            2 => TypeFilter::Folder,
+            3 => TypeFilter::File,
+            4 => TypeFilter::Url,
+            _ => TypeFilter::All,
+        };
+        self.refresh_add_rows();
+    }
+
+    fn add_only_new(&mut self, on: bool) {
+        self.add_view.only_new = on;
+        self.refresh_add_rows();
+    }
+
+    /// 单击条目：无修饰加入当前分页（窗口保持打开）；Ctrl 切换多选；Shift 范围选。
+    fn add_item_clicked(&mut self, shown_index: usize, ctrl: bool, shift: bool) {
+        if shown_index >= self.add_shown.len() {
+            return;
+        }
+        let lib = self.add_shown[shown_index];
+        if ctrl {
+            if self.add_view.selected.contains(&lib) {
+                self.add_view.selected.remove(&lib);
+            } else {
+                self.add_view.selected.insert(lib);
+            }
+            self.add_view.anchor = shown_index;
+            self.refresh_add_rows();
+            return;
+        }
+        if shift {
+            let lo = shown_index.min(self.add_view.anchor);
+            let hi = shown_index.max(self.add_view.anchor);
+            let range_lo = self.add_shown[lo];
+            let range_hi = self.add_shown[hi];
+            let range = range_lo.min(range_hi)..=range_lo.max(range_hi);
+            self.add_view.selected.extend(range);
+            self.refresh_add_rows();
+            return;
+        }
+        // 普通单击：加入当前分页
+        let Some(item) = self.library.get(lib) else {
+            return;
+        };
+        let target = item.target.clone();
+        self.add_target_to_tab_and_refresh(target);
+    }
+
+    fn add_selected_clicked(&mut self) {
+        let selected: Vec<usize> = self.add_view.selected.iter().copied().collect();
+        if selected.is_empty() {
+            return;
+        }
+        for lib in selected {
+            let Some(item) = self.library.get(lib) else {
+                continue;
+            };
+            let target = item.target.clone();
+            self.add_target_to_tab_and_refresh(target);
+        }
+        self.add_view.selected.clear();
+        self.persist();
+        self.rebuild_library();
+        self.refresh_rows();
+        self.refresh_add_rows();
+    }
+
+    /// 把一个目标加入当前用户分页（系统工具分页时落到第一个用户分页），保存并刷新。
+    fn add_target_to_tab_and_refresh(&mut self, target: Target) {
+        let tab_id = match self.current_tab_id().map(str::to_owned) {
+            Some(id) => id,
+            None => actions::ensure_user_tab(&mut self.layout, &mut self.ids),
+        };
+        if layout_ops::add_target_to_tab(&mut self.layout, &tab_id, &target, &mut self.ids).is_ok()
+        {
+            self.persist();
+            self.rebuild_library();
+            self.refresh_rows();
+            self.refresh_add_rows();
+        }
+    }
+
+    /// 对话框入口（选择文件/文件夹）。
+    fn add_pick(&mut self, folder: bool) {
+        self.popups.push();
+        let picked = if folder {
+            self.platform.pick_folder()
+        } else {
+            self.platform
+                .pick_file("程序与快捷方式|*.exe;*.lnk|所有文件|*.*")
+        };
+        self.popups.pop();
+        let Ok(Some(path)) = picked else {
+            return;
+        };
+        let is_dir = path.is_dir();
+        if let Some(target) = actions::target_from_dropped(&path, is_dir) {
+            self.add_target_to_tab_and_refresh(target);
+        }
+    }
+
+    fn add_url(&mut self, url: String) {
+        let url = url.trim().to_owned();
+        if url.is_empty() || !url.contains("://") {
+            return;
+        }
+        let target = Target::Url {
+            url,
+            display: Display::default(),
+        };
+        self.add_target_to_tab_and_refresh(target);
+    }
+
+    // ---- 属性窗口（方案 4.7） ----
+
+    fn open_properties(&mut self, entry_id: &str) {
+        if self.props_ctx.is_some() {
+            return;
+        }
+        let Some(target) = find_target(&self.layout, entry_id) else {
+            return;
+        };
+        let Some(display) = target.display().cloned() else {
+            return; // 系统工具没有显示设置
+        };
+        let editable = matches!(target, Target::Lnk { .. } | Target::File { .. });
+        let type_label = type_name(&target).to_owned();
+        let path = match &target {
+            Target::Lnk { path, .. } | Target::File { path, .. } | Target::Folder { path, .. } => {
+                path.clone()
+            }
+            Target::Appx { aumid, .. } => aumid.clone(),
+            Target::Url { url, .. } => url.clone(),
+            Target::System { .. } => String::new(),
+        };
+        let title = target.display_name(None);
+        let shown_name = display
+            .name
+            .clone()
+            .unwrap_or_else(|| target.default_display_name());
+        self.props_ctx = Some(entry_id.to_owned());
+        self.popups.push();
+        self.props.set_entry_name(title.into());
+        self.props.set_type_name(type_label.into());
+        self.props.set_name(shown_name.into());
+        self.props.set_path(path.into());
+        self.props.set_args(display.args.unwrap_or_default().into());
+        self.props
+            .set_working_dir(display.working_dir.unwrap_or_default().into());
+        self.props.set_run_as_admin(display.run_as_admin);
+        self.props.set_path_editable(editable);
+        self.props.set_admin_editable(editable);
+        let _ = self.props.show();
+    }
+
+    fn close_properties(&mut self) {
+        if self.props_ctx.take().is_some() {
+            let _ = self.props.hide();
+            self.popups.pop();
+        }
+    }
+
+    /// 属性窗口"确定"：写回显示设置（名称、路径/参数/工作目录、提权），一处改全部分页生效。
+    fn apply_properties(
+        &mut self,
+        name: String,
+        path: String,
+        args: String,
+        working_dir: String,
+        run_as_admin: bool,
+    ) {
+        let Some(entry_id) = self.props_ctx.clone() else {
+            return;
+        };
+        self.close_properties();
+        let Some(target_id) = self.layout.entries.get(&entry_id).map(|e| e.target.clone()) else {
+            return;
+        };
+        let Some(target) = self.layout.targets.get(&target_id).cloned() else {
+            return;
+        };
+        let editable = matches!(target, Target::Lnk { .. } | Target::File { .. });
+        let name = name.trim().to_owned();
+        let mut display = target.display().cloned().unwrap_or_default();
+        display.name = if name.is_empty() { None } else { Some(name) };
+        if editable {
+            display.args = non_empty(args.trim());
+            display.working_dir = non_empty(working_dir.trim());
+            display.run_as_admin = run_as_admin;
+        }
+        if actions::update_display(&mut self.layout, &target_id, display).is_ok() {
+            if editable {
+                actions::update_target_path(&mut self.layout, &target_id, &path);
+            }
+            self.persist();
+            self.rebuild_library();
+            self.refresh_rows();
+        }
+    }
+}
+
+/// 空串归一为 None（显示设置里 None 表示"用默认值"）。
+fn non_empty(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// 添加行尾部追加一格（行内嵌套模型重建）。
+fn append_cell(mut row: AddRow, entry: crate::AddItem) -> AddRow {
+    let mut cells: Vec<crate::AddItem> = row.cells.iter().collect();
+    cells.push(entry);
+    row.cells = ModelRc::from(Rc::new(VecModel::from(cells)));
+    row
+}
+
+/// 目标类型的中文显示名（添加窗口与属性窗口共用）。
+fn type_name(target: &Target) -> &'static str {
+    match library::entry_type(target) {
+        Some(EntryType::App) => "应用",
+        Some(EntryType::Folder) => "文件夹",
+        Some(EntryType::File) => "文件",
+        Some(EntryType::Url) => "网址",
+        None => "",
+    }
+}
+
+/// 缩放系数兜底：非法值按 100% 处理（与 geometry::effective_scale 同规则）。
+fn effective_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// 在主线程状态上运行一段操作；面板未初始化（早于 attach）时为空操作。
+fn dispatch<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
+    STATE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        slot.as_mut().map(f)
+    })
+}
+
+fn find_target(layout: &Layout, entry_id: &str) -> Option<Target> {
+    layout
+        .entries
+        .get(entry_id)
+        .and_then(|entry| layout.targets.get(&entry.target))
+        .cloned()
+}
+
+/// 组装启动请求：显示设置里的提权/参数/工作目录优先，`admin` 参数可临时覆盖提权。
+/// 参数与工作目录只对快捷方式与文件两类有意义（方案 4.7），其余类型不携带。
+fn launch_request(target: &Target, admin: Option<bool>) -> LaunchRequest {
+    let display = target.display();
+    let editable = matches!(target, Target::Lnk { .. } | Target::File { .. });
+    let (args, working_dir) = if editable {
+        (
+            display.and_then(|d| d.args.clone()),
+            display
+                .and_then(|d| d.working_dir.clone())
+                .map(std::path::PathBuf::from),
+        )
+    } else {
+        (None, None)
+    };
+    LaunchRequest {
+        target: target.clone(),
+        run_as_admin: admin.unwrap_or_else(|| display.map(|d| d.run_as_admin).unwrap_or(false)),
+        args,
+        working_dir,
+    }
+}
+
+/// RGBA8 图标转 Slint 图像（不预乘 → from_rgba8 直色）。
+fn to_image(icon: &RgbaIcon) -> Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(icon.width, icon.height);
+    buffer.make_mut_bytes().copy_from_slice(&icon.pixels);
+    Image::from_rgba8(buffer)
+}
+
+thread_local! {
+    static STATE: RefCell<Option<UiState>> = const { RefCell::new(None) };
+}
+
+/// 把面板接进 Slint 组件：读配置、初始化状态、设置全部回调、启动首次扫描。
+///
+/// 在 `app::run` 里 `App::new()` 之后调用一次。`store` 用于启动条目后的位置记忆。
+pub fn attach(
+    app: &App,
+    platform: Arc<dyn Platform>,
+    popups: Rc<PopupCounter>,
+    store: JsonGeometryStore,
+) -> Result<(), Box<dyn Error>> {
+    let config_dir = platform.data_dirs()?.config;
+
+    // 1. 读设置与布局（core/src/lib.rs 的文档顺序）。损坏时已备份并恢复默认。
+    let (settings, layout) = load_or_recover(&config_dir);
+    let mut layout = layout;
+    settings.sync_panel(&mut layout.panel);
+
+    let hibernate_ok = platform.hibernate_available();
+
+    let tabs_model = Rc::new(VecModel::from(Vec::new()));
+    let rows_model = Rc::new(VecModel::from(Vec::new()));
+    let hits_model = Rc::new(VecModel::from(Vec::new()));
+    app.set_tabs(ModelRc::from(tabs_model.clone()));
+    app.set_rows(ModelRc::from(rows_model.clone()));
+    app.set_search_hits(ModelRc::from(hits_model.clone()));
+
+    // 添加窗口与属性窗口：常驻（hide 只是藏起来），句柄保存在 UiState 里
+    let add_win = AddWindow::new()?;
+    let props_win = PropsWindow::new()?;
+    let _ = add_win.window().hide();
+    let _ = props_win.window().hide();
+    let add_rows_model = Rc::new(VecModel::from(Vec::new()));
+    add_win.set_rows(ModelRc::from(add_rows_model.clone()));
+    install_add_window_callbacks(&add_win);
+    install_props_window_callbacks(&props_win);
+
+    let mut st = UiState {
+        app: app.as_weak(),
+        platform,
+        popups,
+        store,
+        config_dir,
+        layout,
+        settings,
+        ids: IdGenerator::new(),
+        current: TabRef::System,
+        scan: Vec::new(),
+        library: Vec::new(),
+        scanned_names: HashMap::new(),
+        invalid_by_target: HashMap::new(),
+        known_aumids: std::collections::HashSet::new(),
+        search_cache: Vec::new(),
+        tabs_model,
+        rows_model,
+        hits_model,
+        hits_library_index: Vec::new(),
+        search_selected: 0,
+        icon_cache: IconCache::new(),
+        icon_failed: std::collections::HashSet::new(),
+        icon_inflight: 0,
+        identity_cells: HashMap::new(),
+        content_width: 720.0,
+        window_scale: 1.0,
+        hibernate_ok,
+        scanning: false,
+        menu_ctx: MenuCtx::Blank,
+        confirm_ctx: None,
+        rename_ctx: None,
+        last_drop: 0,
+        cols: 1,
+        add: add_win,
+        add_rows_model: add_rows_model.clone(),
+        add_shown: Vec::new(),
+        add_identity_cells: HashMap::new(),
+        add_view: AddView::default(),
+        props: props_win,
+        props_ctx: None,
+    };
+    st.apply_look();
+    st.refresh_tabs();
+    st.refresh_rows();
+    st.spawn_scan();
+    install_callbacks(app);
+    STATE.with(|cell| *cell.borrow_mut() = Some(st));
+    eprintln!("[面板] 界面状态就绪");
+    Ok(())
+}
+
+/// 读设置与布局，损坏时按默认值继续并打一行日志（方案 4.12）。
+fn load_or_recover(config_dir: &std::path::Path) -> (Settings, Layout) {
+    let settings = match storage::load_settings(config_dir) {
+        Ok(outcome) => {
+            let (value, backup) = outcome.as_parts();
+            if let Some(backup) = backup {
+                eprintln!(
+                    "[配置] settings.json 损坏，已备份到 {} 并恢复默认",
+                    backup.display()
+                );
+            }
+            value.clone()
+        }
+        Err(error) => {
+            eprintln!("[配置] 读取设置失败：{error}；按默认值继续");
+            Settings::default()
+        }
+    };
+    let layout = match storage::load_layout(config_dir) {
+        Ok(outcome) => {
+            let (value, backup) = outcome.as_parts();
+            if let Some(backup) = backup {
+                eprintln!(
+                    "[配置] layout.json 损坏，已备份到 {} 并恢复默认",
+                    backup.display()
+                );
+            }
+            value.clone()
+        }
+        Err(error) => {
+            eprintln!("[配置] 读取布局失败：{error}；按默认值继续");
+            Layout::default()
+        }
+    };
+    (settings, layout)
+}
+
+/// 设置全部界面回调。每个回调只做转发，逻辑在 `UiState` 的方法里（可测）。
+fn install_callbacks(app: &App) {
+    app.on_tab_selected(|index| {
+        dispatch(|st| st.select_tab(index.max(0) as usize));
+    });
+    app.on_tab_context_requested(|index| {
+        dispatch(|st| st.prepare_tab_menu(index.max(0) as usize));
+    });
+    app.on_tab_create_requested(|| {
+        dispatch(|st| st.menu_action(action::NEW_TAB));
+    });
+    app.on_tab_rename_requested(|index| {
+        dispatch(|st| st.tab_menu_action(index.max(0) as usize, action::TAB_RENAME));
+    });
+    app.on_tab_delete_requested(|index| {
+        dispatch(|st| st.tab_menu_action(index.max(0) as usize, action::TAB_DELETE));
+    });
+    app.on_tab_move_requested(|from, to| {
+        dispatch(|st| {
+            let Some(tab_id) = st.tab_id_at(from.max(0) as usize) else {
+                return; // 系统工具分页固定第一，不参与排序
+            };
+            let to = (to.max(0) as usize).saturating_sub(1); // 目标下标换算回 tabs 下标
+            if layout_ops::move_tab(&mut st.layout, &tab_id, to).is_ok() {
+                st.persist();
+                st.refresh_tabs();
+            }
+        });
+    });
+    app.on_entry_activated(|entry_id| {
+        dispatch(|st| st.run_entry(&entry_id, None));
+    });
+    app.on_entry_menu_requested(|entry_id| {
+        dispatch(|st| st.prepare_entry_menu(entry_id.to_string()));
+    });
+    app.on_menu_action(|act| {
+        dispatch(|st| st.menu_action(act));
+    });
+    app.on_grid_width_changed(|width| {
+        dispatch(|st| {
+            st.content_width = width;
+            st.refresh_rows();
+        });
+    });
+    // 搜索
+    app.on_search_query_changed(|query| {
+        dispatch(|st| st.handle_query(&query));
+    });
+    app.on_search_backspace(|| {
+        dispatch(|st| {
+            let query = st
+                .with_app(|app| app.get_search_query())
+                .unwrap_or_default();
+            let trimmed: String = query
+                .chars()
+                .take(query.chars().count().saturating_sub(1))
+                .collect();
+            st.with_app(|app| app.set_search_query(trimmed.clone().into()));
+            st.handle_query(&trimmed);
+        });
+    });
+    app.on_search_move(|delta| {
+        dispatch(|st| {
+            let len = st.hits_model.row_count() as i32;
+            if len == 0 {
+                return;
+            }
+            let current = st.with_app(|app| app.get_search_selected()).unwrap_or(0);
+            let next = (current + delta).clamp(0, len - 1);
+            st.search_selected = next.max(0) as usize;
+            st.with_app(|app| app.set_search_selected(next));
+        });
+    });
+    app.on_search_confirm(|| {
+        dispatch(|st| {
+            // 确认框/重命名框开着时 Enter 走各自的处理域（焦点在主面板时兜底）
+            if st.confirm_ctx.is_some() {
+                st.confirm_accepted();
+                return;
+            }
+            if st.rename_ctx.is_some() {
+                let value = st
+                    .with_app(|app| app.get_rename_value())
+                    .unwrap_or_default();
+                st.apply_rename(value.to_string());
+                return;
+            }
+            let selected = st
+                .with_app(|app| app.get_search_selected())
+                .unwrap_or(0)
+                .max(0) as usize;
+            let Some(&lib) = st.hits_library_index.get(selected) else {
+                return;
+            };
+            st.run_library_item(lib);
+            st.clear_search();
+        });
+    });
+    // 拖动
+    app.on_entry_drag_start(|entry_id, x, y| {
+        dispatch(|st| st.entry_drag_move(&entry_id, x, y));
+    });
+    app.on_entry_drag_move(|entry_id, x, y| {
+        dispatch(|st| st.entry_drag_move(&entry_id, x, y));
+    });
+    app.on_entry_dropped(|entry_id| {
+        dispatch(|st| st.entry_drop(&entry_id));
+    });
+    // 弹出物
+    app.on_rename_confirmed(|value| {
+        dispatch(|st| st.apply_rename(value.to_string()));
+    });
+    app.on_rename_cancelled(|| {
+        dispatch(|st| {
+            st.rename_ctx = None;
+            st.with_app(|app| app.invoke_close_rename());
+        });
+    });
+    app.on_confirm_accepted(|| {
+        dispatch(|st| st.confirm_accepted());
+    });
+    app.on_confirm_cancelled(|| {
+        dispatch(|st| st.confirm_cancelled());
+    });
+}
+
+/// 添加窗口的全部回调（逻辑在 `UiState` 方法里，可测）。
+fn install_add_window_callbacks(add: &AddWindow) {
+    add.on_query_changed(|text| {
+        dispatch(|st| st.add_query_changed(text.to_string()));
+    });
+    add.on_type_filter_changed(|filter| {
+        dispatch(|st| st.add_type_filter(filter));
+    });
+    add.on_only_new_toggled(|on| {
+        dispatch(|st| st.add_only_new(on));
+    });
+    add.on_item_clicked(|index, ctrl, shift| {
+        dispatch(|st| st.add_item_clicked(index.max(0) as usize, ctrl, shift));
+    });
+    add.on_add_selected_clicked(|| {
+        dispatch(|st| st.add_selected_clicked());
+    });
+    add.on_pick_file_clicked(|| {
+        dispatch(|st| st.add_pick(false));
+    });
+    add.on_pick_folder_clicked(|| {
+        dispatch(|st| st.add_pick(true));
+    });
+    add.on_url_confirmed(|url| {
+        dispatch(|st| st.add_url(url.to_string()));
+    });
+    add.on_close_requested(|| {
+        dispatch(|st| st.close_add_window());
+    });
+}
+
+/// 属性窗口的全部回调。
+fn install_props_window_callbacks(props: &PropsWindow) {
+    props.on_confirmed(|name, path, args, working_dir, run_as_admin| {
+        dispatch(|st| {
+            st.apply_properties(
+                name.to_string(),
+                path.to_string(),
+                args.to_string(),
+                working_dir.to_string(),
+                run_as_admin,
+            );
+        });
+    });
+    props.on_cancelled(|| {
+        dispatch(|st| st.close_properties());
+    });
+}
+
+/// `panel::show` 末尾的钩子：重置弹出物计数、清搜索、按当前几何刷新行。
+pub fn panel_shown() {
+    dispatch(|st| st.panel_shown());
+}
+
+/// Esc 分层处理。返回 true 表示 Esc 已被弹出物/搜索消费（不隐藏面板）。
+pub fn handle_esc() -> bool {
+    dispatch(|st| st.handle_esc()).unwrap_or(false)
+}
+
+/// 资源管理器拖入（winit DroppedFile 转发）。
+pub fn dropped_file(path: PathBuf) {
+    dispatch(|st| st.accept_drop(path));
+}
