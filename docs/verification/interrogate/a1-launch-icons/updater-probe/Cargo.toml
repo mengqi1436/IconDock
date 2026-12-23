@@ -1,0 +1,11 @@
+[package]
+name = "updater-probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# 更新链最小依赖组合：HTTP(S) 客户端（rustls，不用 schannel）、清单 JSON、SHA-256、ed25519 验签
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+serde_json = "1"
+sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }

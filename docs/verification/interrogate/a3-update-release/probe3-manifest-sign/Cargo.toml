@@ -1,0 +1,13 @@
+[package]
+name = "probe3-manifest-sign"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ed25519-dalek = "2"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 1

@@ -1,0 +1,20 @@
+// A2 热区停留阈值探针 UI：G1 路 A 热区窗口同款（no-frame + 置顶 + 透明 + TouchArea has-hover）。
+
+export component EdgeHotzone inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    callback entered();
+    callback exited();
+
+    TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                root.entered();
+            } else {
+                root.exited();
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+# 文本文件一律用 LF，与 rustfmt 的 newline_style = "Unix" 一致，本机与 CI 行为相同
+* text=auto eol=lf
+
+# 二进制
+*.png binary
+*.ico binary
+*.exe binary
+*.dll binary

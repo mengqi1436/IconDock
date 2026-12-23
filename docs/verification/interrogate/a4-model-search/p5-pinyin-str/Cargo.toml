@@ -1,0 +1,10 @@
+[package]
+name = "p5-pinyin-str"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pinyin = { version = "0.10", features = ["plain", "heteronym"] }
+
+[profile.release]
+debug = false

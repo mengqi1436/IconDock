@@ -1,0 +1,143 @@
+// W1 能力验证用最小 .slint：覆盖 SystemTrayIcon / ContextMenuArea / no-frame / 透明 /
+// always-on-top / resize-border-width / WindowMoveArea / VecModel 网格 / DragArea+DropArea /
+// PopupWindow / @tr / default-font-family / export struct。
+
+// .slint 声明 struct，Rust 侧由宏生成同名 struct（须先声明后使用）
+export struct IconEntry {
+    name: string,
+    icon: image,
+}
+
+// 面板窗口：无边框、透明背景、圆角矩形、置顶
+export component PanelWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    // 圆角外区域透明的关键：根窗口背景为 transparent
+    background: transparent;
+    default-font-family: "Microsoft YaHei UI";
+    // 无边框窗口的边缘拖拽调整大小入口（winit 专属属性）
+    resize-border-width: 6px;
+
+    in property <[IconEntry]> icons;
+    in property <data-transfer> drag-payload;
+    out property <bool> window-focused;
+    callback quit-app();
+    callback hide-panel();
+
+    // 无边框窗口顶部拖动条
+    Rectangle {
+        height: 32px;
+        background: #202020;
+        border-radius: 12px;
+
+        WindowMoveArea {}
+
+        Text {
+            text: @tr("IconDock panel");
+            color: white;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+
+        TouchArea {
+            width: 32px;
+            x: parent.width - self.width;
+            clicked => { root.hide-panel(); }
+        }
+    }
+
+    // 圆角矩形面板本体
+    Rectangle {
+        y: 32px;
+        border-radius: 12px;
+        background: #ffffff;
+
+        // 固定列数的图标网格：for 平铺，Rust 侧 VecModel 驱动
+        // （列数随宽度自适应需 Rust 侧按行分组模型，见报告）
+        VerticalLayout {
+            padding: 8px;
+            for entry in root.icons: Rectangle {
+                width: 48px;
+                height: 48px;
+                Image {
+                    source: entry.icon;
+                    width: 32px;
+                    height: 32px;
+                    x: (parent.width - self.width) / 2;
+                }
+            }
+        }
+    }
+
+    // 原生右键菜单（Windows 上走 muda）
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: @tr("Settings");
+                activated => { }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: @tr("Quit");
+                activated => { root.quit-app(); }
+            }
+        }
+    }
+
+    // 内部拖放：源
+    DragArea {
+        x: 0; y: 0; width: 16px; height: 16px;
+        data: root.drag-payload;
+        allow-move: true;
+        drag-finished(action) => { }
+    }
+    // 内部拖放：目标
+    DropArea {
+        x: 16px; y: 0; width: 16px; height: 16px;
+        can-drop(event) => { return event.proposed-action; }
+        dropped(event) => { return event.proposed-action; }
+    }
+
+    // 跟随鼠标位置的弹出层：
+    // PopupWindow 内部属性不能从外部赋值（slint#4438），定位须用根属性从内向外绑定
+    property <length> popup-x;
+    property <length> popup-y;
+    popup := PopupWindow {
+        x: root.popup-x;
+        y: root.popup-y;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            width: 80px; height: 24px;
+            background: #333;
+            Text { text: @tr("popup"); color: white; }
+        }
+    }
+
+    TouchArea {
+        moved => {
+            root.popup-x = self.mouse-x + 12px;
+            root.popup-y = self.mouse-y + 12px;
+        }
+        clicked => { popup.show(); }
+    }
+}
+
+// 托盘图标：顶级组件，独立于 Window
+export component DockTray inherits SystemTrayIcon {
+    icon: @image-url("icon.png");
+    tooltip: "IconDock";
+    title: "IconDock";
+    callback quit();
+    clicked => { }
+    Menu {
+        MenuItem {
+            title: @tr("Show panel");
+            activated => { }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: @tr("Quit");
+            activated => { root.quit(); }
+        }
+    }
+}

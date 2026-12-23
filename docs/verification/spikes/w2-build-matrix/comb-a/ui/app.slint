@@ -1,0 +1,16 @@
+export component MainWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 200px;
+    height: 200px;
+
+    Rectangle {
+        border-radius: 12px;
+        background: #202020;
+    }
+}
+
+export component AppTray inherits SystemTrayIcon {
+    clicked => { }
+}

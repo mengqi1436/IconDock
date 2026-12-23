@@ -1,0 +1,25 @@
+[package]
+name = "w3probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+] }
+png = "0.17"
+
+[profile.release]
+debug = false

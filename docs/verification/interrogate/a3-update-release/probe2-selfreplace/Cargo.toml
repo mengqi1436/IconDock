@@ -1,0 +1,16 @@
+[package]
+name = "probe2-selfreplace"
+version = "0.1.0"
+edition = "2021"
+
+# 两个可执行文件：old.exe（旧版本程序）与 new.exe（新版本程序，兼更新器）
+[[bin]]
+name = "old"
+path = "src/old.rs"
+
+[[bin]]
+name = "new"
+path = "src/new.rs"
+
+[profile.release]
+opt-level = 1

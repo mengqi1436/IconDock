@@ -1,0 +1,77 @@
+=== IconDock W3 Win32 数据探针 ===
+SetProcessDpiAwarenessContext(PER_MONITOR_V2) = 成功
+CoInitializeEx(STA) = 0x0
+
+[4] HideIcons（运行前读取，只读）: 类型 REG_DWORD, 值 0 (显示桌面图标)
+
+[1] 开始菜单快捷方式枚举:
+  FOLDERID_Programs        = "C:\\Users\\<user>\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs"  耗时 0.95ms
+  FOLDERID_CommonPrograms  = "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"  耗时 0.10ms
+  递归遍历 .lnk             = 132 个文件, 耗时 3.94ms
+  解析全部 lnk              = 成功 132 / 失败 0, 总耗时 72.69ms, 平均 0.551ms/条
+  总计 132 条；加载成功 132 条；加载失败 0 条
+  目标为空（MSI 广告/商店代理类，需其他启动方式）: 3 条
+  目标已不存在: 43 条
+  目标扩展名分布: {".chm": 1, ".cmd": 1, ".exe": 97, ".html": 2, ".msc": 9, ".pdf": 6, ".url": 6, "<无扩展名>": 7, "<空目标>": 3}
+  名字含 卸载/uninstall/帮助/help/readme/许可证/license: 12 条
+  目标位于 C:\Windows（Windows 组件条目）: 5 条
+  系统组件目标文件名样例（仅目标文件名，不含 lnk 名称与完整路径）:
+    powershell.exe, appverif.exe, explorer.exe
+  第 1 项总耗时 77.74ms
+
+[2] 商店应用（shell:AppsFolder）枚举:
+  SHGetKnownFolderPath(FOLDERID_AppsFolder) 失败(失败(0x80004005), 耗时 0.02ms), 回退 "shell:AppsFolder"
+  总耗时 90.78ms
+  总条目 146；解析名含 "!"（打包应用）14 条；不含 "!"（其他注册项）132 条
+  系统自带样例（Microsoft.* 包族名，仅此类展示）: Windows 安全中心 [Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI]; 计算器 [Microsoft.WindowsCalculator_8wekyb3d8bbwe!App]; 相机 [Microsoft.WindowsCamera_8wekyb3d8bbwe!App]; 记事本 [Microsoft.WindowsNotepad_8wekyb3d8bbwe!App]; Microsoft Store [Microsoft.WindowsStore_8wekyb3d8bbwe!App]
+
+[3] 图标提取（优先 256px，SIIGBF_ICONONLY|SIIGBF_BIGGERSIZEOK，失败降级重试）:
+  lnk#0   icons\lnk_00.png -> 256x256 59390 字节, 请求 256px, 20.60ms
+  lnk#1   icons\lnk_01.png -> 256x256 10522 字节, 请求 256px, 10.25ms
+  lnk#2   icons\lnk_02.png -> 256x256 37673 字节, 请求 256px, 10.37ms
+  lnk#3   icons\lnk_03.png -> 256x256 57003 字节, 请求 256px, 12.58ms
+  lnk#4   icons\lnk_04.png -> 256x256 29960 字节, 请求 256px, 10.79ms
+  store#0 -> icons\store_00.png 256x256 22313 字节, 请求 256px, 42.31ms（条目以解析名引用，不展示名称）
+  store#1 -> icons\store_01.png 256x256 28040 字节, 请求 256px, 28.60ms（条目以解析名引用，不展示名称）
+  store#2 -> icons\store_02.png 256x256 38207 字节, 请求 256px, 29.50ms（条目以解析名引用，不展示名称）
+  store#3 -> icons\store_03.png 256x256 25812 字节, 请求 256px, 28.00ms（条目以解析名引用，不展示名称）
+  store#4 -> icons\store_04.png 256x256 37387 字节, 请求 256px, 30.30ms（条目以解析名引用，不展示名称）
+
+[4] HideIcons（运行后读取）: 类型 REG_DWORD, 值 0 (显示桌面图标)
+
+[5] 显示器与缩放:
+  EnumDisplayMonitors 返回 1, 耗时 0.01ms
+  显示器 #1: \\.\DISPLAY1 info=1 矩形=(0,0,2560,1440) 2560x1440, 有效DPI=96x96 (100%), GetDpiForMonitor=成功
+
+[6] 全屏检测（单次采样，不改动前台窗口）:
+  判定 = true；前台窗口类名=waApplication Window；窗口矩形=(0,0,2560,1440)；所在显示器矩形=(0,0,2560,1440)；耗时 0.01ms
+  （已知局限：无边框最大化窗口与真全屏的矩形可能相同，朴素矩形比较无法区分）
+
+[7] 中文排序（CompareStringEx, locale = zh-CN）:
+  默认标志(0)        结果: 7-Zip | QQ | Visual Studio Code | WeChat | 阿里云盘 | 百度网盘 | 钉钉 | 网易云音乐 | 微信  (9 串排序 0.02ms)
+  SORT_STRINGSORT    结果: 7-Zip | QQ | Visual Studio Code | WeChat | 阿里云盘 | 百度网盘 | 钉钉 | 网易云音乐 | 微信  (9 串排序 0.00ms)
+
+[8][9] API 签名与启动方式确认（静态说明，未调用）:
+  [8] 以管理员启动 / 关机 / 锁定 / 睡眠 —— 仅确认签名与 feature，不调用：
+      ShellExecuteExW   UI/Shell/mod.rs:4459  (pexecinfo: *mut SHELLEXECUTEINFOW) -> Result<()>
+        runas 填法: SHELLEXECUTEINFOW.lpVerb = "runas", lpFile = 程序路径, fMask = SEE_MASK_DEFAULT(0), nShow = SW_SHOWNORMAL(1)
+      ExitWindowsEx     System/Shutdown/mod.rs:23  (uflags: EXIT_WINDOWS_FLAGS, dwreason: SHUTDOWN_REASON) -> Result<()>
+        EWX_LOGOFF(0) / EWX_SHUTDOWN(1) / EWX_REBOOT(2)
+      InitiateShutdownW System/Shutdown/mod.rs:37  (lpmachinename, lpmessage, dwgraceperiod: u32, dwshutdownflags: SHUTDOWN_FLAGS, dwreason: SHUTDOWN_REASON) -> u32
+        SHUTDOWN_RESTART(4) / SHUTDOWN_SHUTDOWN(1)
+      LockWorkStation   System/Shutdown/mod.rs:82  () -> Result<()>
+      SetSuspendState   System/Power/mod.rs:511  (bhibernate: u8, bforce: u8, bwakeupeventsdisabled: u8) -> u8
+        睡眠 = (0,0,0)；休眠 = (1,0,0)
+      IsPwrSuspendAllowed(93) / IsPwrHibernateAllowed(83) / IsPwrShutdownAllowed(88)  System/Power/mod.rs  () -> u8
+  [9] 系统工具启动方式 —— 仅确认，不启动，统一用 ShellExecuteExW(lpFile = 下表值, lpParameters = 空, nShow = SW_SHOWNORMAL)：
+      此电脑       lpFile = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+      回收站       lpFile = "::{645FF040-5081-101B-9F08-00AA002F954E}"
+      控制面板     lpFile = "control.exe"（或 shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}）
+      设置         lpFile = "ms-settings:"（子页如 ms-settings:display / ms-settings:network）
+      任务管理器   lpFile = "taskmgr.exe"
+      运行         lpFile = "shell:::{2559A1F3-21D7-11D4-BDAF-00104B60C9C1}"
+      网络连接     lpFile = "shell:::{992CFFA0-F557-101A-88EC-00DD010CCC48}"（或 ncpa.cpl / ms-settings:network）
+      显示桌面     lpFile = "explorer.exe", lpParameters = "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}"
+      （CLSID 也可走 explorer.exe /e,::{CLSID} 参数形式，同为 ShellExecuteExW 启动 explorer）
+
+=== 探针结束 ===

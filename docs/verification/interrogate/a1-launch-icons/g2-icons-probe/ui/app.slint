@@ -1,0 +1,106 @@
+// A1 探针 B UI：与 g2 探针同构的面板（no-frame + always-on-top + transparent + 圆角 12），
+// 25 行 x 8 列 = 200 条目，但条目从纯色方块换成真实 PNG 图标（显示尺寸 64x64）。
+// 行分组在 Rust 侧做：rows 每个元素一行，行内 cells 是 8 条目的嵌套模型（双层 for 展开）。
+
+export struct IconEntry {
+    name: string,
+    icon: image,
+}
+
+export struct IconRow {
+    cells: [IconEntry],
+}
+
+// 单个网格条目：64x64 PNG 图标 + 下方 12px 文字行（总高 76px，固定宽 64px）。
+component IconCell inherits Rectangle {
+    in property <string> label;
+    in property <image> entry-icon;
+    width: 64px;
+    height: 76px;
+    background: transparent;
+
+    Image {
+        y: 0;
+        width: parent.width;
+        height: 64px;
+        source: parent.entry-icon;
+        image-fit: contain;
+    }
+
+    Text {
+        y: 64px;
+        width: parent.width;
+        height: 12px;
+        text: parent.label;
+        font-size: 10px;
+        color: white;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component ProbePanel inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    resize-border-width: 6px;
+    width: 720px;
+    height: 520px;
+    default-font-family: "Microsoft YaHei UI";
+
+    in property <[IconRow]> rows;
+    in-out property <length> scroll-y <=> flick.content-y;
+
+    Rectangle {
+        border-radius: 12px;
+        background: #b0181818;
+        clip: true;
+
+        Rectangle {
+            width: parent.width;
+            height: 32px;
+            background: #28ffffff;
+
+            WindowMoveArea {}
+
+            Text {
+                x: 14px;
+                text: "A1 探针 B：200 个真实 PNG 图标（软件渲染）";
+                font-size: 13px;
+                color: #f0f0f0;
+                vertical-alignment: center;
+            }
+        }
+
+        flick := Flickable {
+            y: 32px;
+            width: parent.width;
+            height: parent.height - 32px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                for row in root.rows: HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    for cell in row.cells: IconCell {
+                        label: cell.name;
+                        entry-icon: cell.icon;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DockTray inherits SystemTrayIcon {
+    icon: @image-url("icon.png");
+    tooltip: "A1 probe B";
+
+    callback tray-clicked();
+    clicked => { root.tray-clicked(); }
+
+    Menu {
+        MenuItem { title: "退出"; activated => { root.tray-clicked(); } }
+    }
+}

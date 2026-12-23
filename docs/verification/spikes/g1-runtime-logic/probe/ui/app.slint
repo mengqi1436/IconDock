@@ -1,0 +1,52 @@
+// G1 运行时探针 UI：面板窗口 + 顶边热区窗口（路 A）+ 托盘图标（带三项菜单）。
+
+// 面板窗口：720x520，普通带框窗口，运行时居中
+export component ProbePanel inherits Window {
+    width: 720px;
+    height: 520px;
+    background: #f5f5f5;
+    default-font-family: "Microsoft YaHei UI";
+
+    Text {
+        text: "IconDock G1 探针面板";
+        font-size: 24px;
+        color: #333;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+// 顶边热区（路 A）：no-frame + 置顶 + 透明，尺寸/位置由 Rust 侧设置（屏宽/3 x 2px）
+export component EdgeHotzone inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    callback entered();
+    callback exited();
+
+    TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                root.entered();
+            } else {
+                root.exited();
+            }
+        }
+    }
+}
+
+// 托盘图标：顶级组件，不能放进 Window
+export component DockTray inherits SystemTrayIcon {
+    icon: @image-url("icon.png");
+    tooltip: "IconDock G1 probe";
+
+    callback tray-clicked();
+    clicked => { root.tray-clicked(); }
+
+    Menu {
+        MenuItem { title: "Item A"; }
+        MenuItem { title: "Item B"; }
+        MenuItem { title: "Item C"; }
+    }
+}

@@ -1,0 +1,3 @@
+# 模拟 IconDock 发布构建的静态 CRT 配置（方案 7.4：msvc + +crt-static）
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

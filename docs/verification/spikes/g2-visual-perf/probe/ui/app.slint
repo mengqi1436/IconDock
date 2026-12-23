@@ -1,0 +1,119 @@
+// G2 观感与资源占用探针 UI。
+// 面板：no-frame + always-on-top + transparent + 圆角 12 + resize-border-width，
+// 顶部 32px 标题区铺 WindowMoveArea，下方 Flickable 包 25 行 x 8 列图标网格（200 条目）。
+// 行分组在 Rust 侧做：rows 每个元素一行，行内 cells 是 8 条目的嵌套模型（双层 for 展开）。
+
+// 条目：固定种子生成的颜色（Rust 侧 HSL 黄金角步进），便于运行后用像素颜色判断画面是否出现。
+export struct IconEntry {
+    name: string,
+    color: color,
+}
+
+// 行：一行 8 个条目，cells 由 Rust 侧提供嵌套 VecModel。
+export struct IconRow {
+    cells: [IconEntry],
+}
+
+// 单个网格条目：64x64 圆角 8 彩色方块 + 方块下方 12px 高文字行（总高 76px，固定宽 64px）。
+component IconCell inherits Rectangle {
+    in property <string> label;
+    in property <color> entry-color;
+    width: 64px;
+    height: 76px;
+    background: transparent;
+
+    Rectangle {
+        y: 0;
+        width: parent.width;
+        height: 64px;
+        border-radius: 8px;
+        background: parent.entry-color;
+    }
+
+    Text {
+        y: 64px;
+        width: parent.width;
+        height: 12px;
+        text: parent.label;
+        font-size: 10px;
+        color: white;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component ProbePanel inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    resize-border-width: 6px;
+    width: 720px;
+    height: 520px;
+    default-font-family: "Microsoft YaHei UI";
+
+    in property <[IconRow]> rows;
+
+    // 滚动位置对外暴露（第三轮滚动性能测试用）。
+    // 1.19 中 Flickable 的 viewport-x/y 已弃用，等价属性是 content-x/y（双向别名），
+    // 这里绑定 content-y 供 Rust 侧推帧。
+    in-out property <length> scroll-y <=> flick.content-y;
+
+    // 面板底：圆角 12，半透明深色，让 DWM backdrop（Mica/Acrylic）从底下透出来。
+    // clip 保证标题条不溢出圆角。
+    Rectangle {
+        border-radius: 12px;
+        background: #b0181818;
+        clip: true;
+
+        // 标题区：32px 高，WindowMoveArea 铺满（拖动窗口），边缘 6px 热区留给 resize。
+        Rectangle {
+            width: parent.width;
+            height: 32px;
+            background: #28ffffff;
+
+            WindowMoveArea {}
+
+            Text {
+                x: 14px;
+                text: "IconDock G2 探针面板（标题栏可拖动，边缘可缩放）";
+                font-size: 13px;
+                color: #f0f0f0;
+                vertical-alignment: center;
+            }
+        }
+
+        // 图标网格：200 条目全部实例化（Flickable 不做虚拟化，超出视口被裁剪），
+        // content-height 按布局子元素自动计算（1.19 中 viewport-height 已弃用）。
+        flick := Flickable {
+            y: 32px;
+            width: parent.width;
+            height: parent.height - 32px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                for row in root.rows: HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    for cell in row.cells: IconCell {
+                        label: cell.name;
+                        entry-color: cell.color;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 托盘：顶级组件（不能放进 Window），保证面板 hide 后事件循环继续运行。
+export component DockTray inherits SystemTrayIcon {
+    icon: @image-url("icon.png");
+    tooltip: "IconDock G2 probe";
+
+    callback tray-clicked();
+    clicked => { root.tray-clicked(); }
+
+    Menu {
+        MenuItem { title: "退出"; activated => { root.tray-clicked(); } }
+    }
+}

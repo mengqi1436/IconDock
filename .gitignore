@@ -1,0 +1,8 @@
+# 编译产物：workspace 根目录，以及 docs 下各个独立探针的
+target/
+
+# ZCode 的会话文件
+/.zcode/
+
+# 编辑器
+.vscode/

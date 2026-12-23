@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "tabs": [
+    {
+      "id": "tab-7f3a",
+      "name": "办公",
+      "entries": [
+        "e-001"
+      ]
+    },
+    {
+      "id": "tab-9f2b",
+      "name": "常用",
+      "entries": [
+        "e-002",
+        "e-003"
+      ]
+    }
+  ],
+  "entries": {
+    "e-001": {
+      "target": "t-9c1d"
+    },
+    "e-003": {
+      "target": "t-9c1d"
+    },
+    "e-002": {
+      "target": "t-4b2e"
+    }
+  },
+  "targets": {
+    "t-7a10": {
+      "kind": "url",
+      "url": "https://example.com",
+      "display": {
+        "name": null,
+        "icon": null,
+        "run_as_admin": false,
+        "args": null,
+        "working_dir": null
+      }
+    },
+    "t-9c1d": {
+      "kind": "lnk",
+      "path": "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\foo.lnk",
+      "display": {
+        "name": "微信办公版",
+        "icon": null,
+        "run_as_admin": true,
+        "args": null,
+        "working_dir": null
+      }
+    },
+    "t-c020": {
+      "kind": "system",
+      "tool": "this_pc"
+    },
+    "t-4b2e": {
+      "kind": "appx",
+      "aumid": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      "display": {
+        "name": null,
+        "icon": null,
+        "run_as_admin": false,
+        "args": null,
+        "working_dir": null
+      }
+    }
+  },
+  "hidden_targets": [
+    "t-55aa"
+  ],
+  "panel": {
+    "tab_bar": "top",
+    "icon_size": 64
+  }
+}
