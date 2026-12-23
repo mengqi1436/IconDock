@@ -299,7 +299,7 @@ export component AddWindow inherits Window {
                     width: 92px;
                     height: 24px;
                     border-radius: 5px;
-                    background: root.selected-count > 0 ? Theme.accent : Theme.button;
+                    background: root.selected-count > 0 ? Theme.primary-bg : Theme.button;
                     add-sel-ta := TouchArea {
                         enabled: root.selected-count > 0;
                         mouse-cursor: pointer;
@@ -308,7 +308,7 @@ export component AddWindow inherits Window {
                     Text {
                         text: "添加所选";
                         font-size: 11px;
-                        color: root.selected-count > 0 ? white : Theme.text-dim;
+                        color: root.selected-count > 0 ? Theme.on-primary : Theme.text-dim;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }

@@ -33,9 +33,9 @@ component ThemedButton inherits Rectangle {
 
     height: 30px;
     min-width: 76px;
-    border-radius: 6px;
-    background: self.pressed ? (danger ? Theme.danger : primary ? Theme.accent : Theme.hover)
-        : danger ? Theme.danger : primary ? Theme.accent : Theme.button;
+    border-radius: 8px;
+    background: self.pressed ? (danger ? Theme.danger : primary ? Theme.primary-pressed : Theme.hover)
+        : danger ? Theme.danger : primary ? Theme.primary-bg : Theme.button;
     property <bool> pressed: ta.pressed;
 
     ta := TouchArea {
@@ -45,13 +45,46 @@ component ThemedButton inherits Rectangle {
     Text {
         text: root.label;
         font-size: 13px;
-        color: danger || primary ? white : Theme.text;
+        color: danger ? white : primary ? Theme.on-primary : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
+// 按键提示：键帽样式的按键名加一句说明（搜索覆盖层底部）。宽度随内容
+component KeyHint inherits Rectangle {
+    in property <string> key;
+    in property <string> label;
+
+    height: 22px;
+    HorizontalLayout {
+        spacing: 4px;
+        Rectangle {
+            width: key-text.preferred-width + 12px;
+            height: 20px;
+            border-radius: 4px;
+            background: Theme.button;
+            border-width: 1px;
+            border-color: Theme.border;
+            key-text := Text {
+                text: root.key;
+                font-size: 12px;
+                color: Theme.text-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Theme.text-dim;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // 标签栏里的一页。顶部模式宽 110px 高 28px；左侧模式宽撑满、高 32px。
+// 宽度、间距与起点是定值：拖动排序的落点按它们换算（见下方 drag-update），不要单独改。
 component TabButton inherits Rectangle {
     in property <string> label;
     in property <bool> is-system;
@@ -67,10 +100,11 @@ component TabButton inherits Rectangle {
     callback drag-update(int, length, length);
     callback drag-commit(int, int);
 
-    border-radius: 6px;
-    background: root.current ? Theme.selected
+    // 胶囊形。当前页只靠底色抬升一级来区分，不用彩色块
+    border-radius: 9999px;
+    background: root.current ? Theme.tab-active
         : root.drag-target ? Theme.hover
-        : ta.has-hover ? Theme.hover : transparent;
+        : ta.has-hover || ta.pressed ? Theme.hover : transparent;
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -111,8 +145,8 @@ component TabButton inherits Rectangle {
         x: 8px;
         width: parent.width - 16px;
         text: root.label;
-        font-size: 12px;
-        color: root.current ? white : Theme.text;
+        font-size: 14px;
+        color: root.current ? Theme.text : Theme.text-body;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: TextOverflow.elide;
@@ -165,14 +199,15 @@ component EntryCell inherits Rectangle {
         }
     }
 
-    // 图标：未就绪显示占位圆角块；失效/置灰整体降透明度
+    // 图标格。没有图标（还在提取，或取不到）时是占位底加一个空心方框；
+    // 失效/置灰只让图标本身变淡，名称变次要色，角标保持醒目
     icon-box := Rectangle {
         y: 0;
         width: root.icon-size * 1px;
         height: root.icon-size * 1px;
         border-radius: 8px;
-        background: root.entry.has-icon ? transparent : (ta.has-hover ? Theme.hover : transparent);
-        opacity: root.entry.invalid || root.entry.dimmed ? 0.38 : 1.0;
+        background: ta.has-hover ? (root.entry.has-icon ? Theme.hover : Theme.tab-active)
+            : (root.entry.has-icon ? transparent : Theme.tile);
 
         Image {
             visible: root.entry.has-icon;
@@ -180,6 +215,18 @@ component EntryCell inherits Rectangle {
             image-fit: ImageFit.contain;
             width: 100%;
             height: 100%;
+            opacity: root.entry.invalid || root.entry.dimmed ? 0.38 : 1.0;
+        }
+        // 占位：居中的空心圆角方框，边长是格子的 44%
+        if !root.entry.has-icon: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.44;
+            height: parent.height * 0.44;
+            border-radius: parent.width * 0.12;
+            border-width: Math.max(1.5px, parent.width * 0.03);
+            border-color: Theme.text-dim;
+            opacity: root.entry.invalid || root.entry.dimmed ? 0.38 : 0.8;
         }
         // 失效角标：右上角小圆点加叹号
         if root.entry.invalid: Rectangle {
@@ -188,14 +235,14 @@ component EntryCell inherits Rectangle {
             width: 12px;
             height: 12px;
             border-radius: 6px;
-            background: #e5a848;
+            background: Theme.warning;
             Text {
                 width: 100%;
                 height: 100%;
                 text: "!";
                 font-size: 9px;
                 font-weight: 700;
-                color: #402a00;
+                color: #0b0b0d;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -206,8 +253,8 @@ component EntryCell inherits Rectangle {
         width: parent.width;
         height: 18px;
         text: root.entry.name;
-        font-size: 11px;
-        color: root.entry.invalid ? Theme.text-dim : Theme.text;
+        font-size: 12px;
+        color: root.entry.invalid || root.entry.dimmed ? Theme.text-dim : Theme.text-body;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: TextOverflow.elide;
@@ -230,7 +277,7 @@ component ConfirmDialog inherits PopupWindow {
     in property <string> message <=> message-label.text;
 
     Rectangle {
-        border-radius: 10px;
+        border-radius: 12px;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
@@ -295,7 +342,7 @@ component RenameDialog inherits PopupWindow {
     in-out property <string> value <=> rename-edit.text;
 
     Rectangle {
-        border-radius: 10px;
+        border-radius: 12px;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
@@ -435,14 +482,19 @@ export component App inherits Window {
         rename-pop.close();
     }
 
-    // 面板底：圆角 12、半透明，系统 Mica 从底下透出来
+    // 面板底：圆角 12、半透明，系统 Mica 从底下透出来；四周一圈细线勾出轮廓
     Rectangle {
         border-radius: 12px;
         background: Theme.panel-bg;
+        border-width: 1px;
+        border-color: Theme.border;
         clip: true;
 
         // ---- 左侧标签栏模式 ----
+        // 坐标必须写明：只给尺寸不给坐标的元素，会被摆在父元素的正中间
         if root.tab-bar-left: Rectangle {
+            x: 0;
+            y: 0;
             width: 132px;
             height: 100%;
 
@@ -477,7 +529,7 @@ export component App inherits Window {
                 }
                 Rectangle {
                     height: 32px;
-                    border-radius: 6px;
+                    border-radius: 8px;
                     background: plus-ta-side.has-hover ? Theme.hover : transparent;
                     plus-ta-side := TouchArea {
                         mouse-cursor: pointer;
@@ -493,10 +545,20 @@ export component App inherits Window {
                 }
                 Rectangle {}
             }
+            // 与内容区之间的分隔线
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border;
+            }
         }
 
         // ---- 顶部标签栏模式 ----
         if !root.tab-bar-left: Rectangle {
+            x: 0;
+            y: 0;
             width: parent.width;
             height: 36px;
 
@@ -534,7 +596,7 @@ export component App inherits Window {
                 }
                 Rectangle {
                     width: 28px;
-                    border-radius: 6px;
+                    border-radius: 9999px;
                     background: plus-ta-top.has-hover ? Theme.hover : transparent;
                     plus-ta-top := TouchArea {
                         mouse-cursor: pointer;
@@ -548,6 +610,14 @@ export component App inherits Window {
                         vertical-alignment: center;
                     }
                 }
+            }
+            // 与内容区之间的分隔线
+            Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
             }
         }
 
@@ -643,12 +713,13 @@ export component App inherits Window {
                 }
             }
 
-            // 网格：行分组，Flickable 纵向滚动（G2 探针结构）
+            // 网格：行分组，Flickable 纵向滚动（G2 探针结构）。搜索时整个让位给覆盖层
             flick := Flickable {
                 x: 0;
                 y: 0;
                 width: 100%;
                 height: 100%;
+                visible: root.search-query == "";
 
                 // viewport 容器：拖动浮层、指示线与网格同一坐标系，换算只在此一处。
                 // 高度取"行总高"与视口高的较大者；行坐标手写（显式 y/height），避免布局循环。
@@ -730,7 +801,9 @@ export component App inherits Window {
                         width: root.icon-size * 1px;
                         height: root.icon-size * 1px;
                         border-radius: 8px;
-                        background: Theme.panel-bg;
+                        background: Theme.window-bg;
+                        border-width: 1px;
+                        border-color: Theme.border;
                         opacity: 0.85;
                         Image {
                             source: root.drag-icon;
@@ -743,32 +816,70 @@ export component App inherits Window {
             }
 
             // ---- 搜索覆盖层（4.5）：盖在当前分页内容上 ----
+            // 网格此时不显示，所以这里不再铺底：铺半透明底会让图标从下面透出来，
+            // 铺实底又会和面板其余部分（Mica）割裂
             if root.search-query != "": Rectangle {
                 width: 100%;
                 height: 100%;
-                background: Theme.panel-bg;
+
+                // 接住鼠标事件，不让它们落到下面已经不显示的网格上
+                TouchArea {}
 
                 VerticalLayout {
                     padding: 12px;
                     spacing: 8px;
-                    // 查询提示行
+
+                    // 搜索框：放大镜、查询词、结果数
                     Rectangle {
-                        height: 26px;
+                        height: 36px;
+                        border-radius: 8px;
+                        background: Theme.tile;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
                         HorizontalLayout {
+                            x: 10px;
+                            width: parent.width - 20px;
                             spacing: 8px;
+
+                            // 放大镜：一个圆环加一截斜柄
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                Rectangle {
+                                    width: 12px;
+                                    height: 12px;
+                                    border-radius: 6px;
+                                    border-width: 1.5px;
+                                    border-color: Theme.text-dim;
+                                }
+                                Path {
+                                    x: 9.3px;
+                                    y: 9.3px;
+                                    width: 4px;
+                                    height: 4px;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 4;
+                                    viewbox-height: 4;
+                                    stroke: Theme.text-dim;
+                                    stroke-width: 1.5px;
+                                    commands: "M 0 0 L 4 4";
+                                }
+                            }
                             Text {
-                                text: "搜索 " + root.search-query;
-                                font-size: 13px;
+                                text: root.search-query;
+                                font-size: 14px;
                                 color: Theme.text;
                                 vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                                horizontal-stretch: 1;
                             }
                             Text {
                                 text: root.search-hits.length + " 个结果";
                                 font-size: 12px;
                                 color: Theme.text-dim;
                                 vertical-alignment: center;
-                                horizontal-alignment: right;
-                                horizontal-stretch: 1;
                             }
                         }
                     }
@@ -777,7 +888,7 @@ export component App inherits Window {
                         VerticalLayout {
                             spacing: 2px;
                             for hit in root.search-hits: Rectangle {
-                                height: 34px;
+                                height: 36px;
                                 border-radius: 6px;
                                 background: root.search-selected == hit.index ? Theme.selected
                                     : (hit-ta.has-hover ? Theme.hover : transparent);
@@ -790,22 +901,29 @@ export component App inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    x: 8px;
+                                    x: 10px;
+                                    y: 0;
+                                    width: parent.width - 20px;
+                                    height: parent.height;
                                     spacing: 10px;
+                                    // 图标格：没有图标时是占位底
                                     Rectangle {
-                                        width: 26px;
+                                        width: 24px;
+                                        height: 24px;
+                                        border-radius: 6px;
+                                        background: hit.has-icon ? transparent : Theme.tile;
                                         Image {
                                             visible: hit.has-icon;
                                             source: hit.icon;
                                             image-fit: ImageFit.contain;
-                                            width: 26px;
-                                            height: 26px;
-                                            opacity: hit.invalid ? 0.4 : 1.0;
+                                            width: 24px;
+                                            height: 24px;
+                                            opacity: hit.invalid ? 0.38 : 1.0;
                                         }
                                     }
                                     Text {
                                         text: hit.name;
-                                        font-size: 13px;
+                                        font-size: 14px;
                                         color: hit.invalid ? Theme.text-dim : Theme.text;
                                         vertical-alignment: center;
                                         overflow: TextOverflow.elide;
@@ -814,6 +932,15 @@ export component App inherits Window {
                                 }
                             }
                         }
+                    }
+                    // 底部的按键提示
+                    HorizontalLayout {
+                        height: 22px;
+                        spacing: 12px;
+                        KeyHint { key: "↑ ↓"; label: "选择"; }
+                        KeyHint { key: "Enter"; label: "打开"; }
+                        KeyHint { key: "Esc"; label: "清空"; }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                 }
             }

@@ -4,29 +4,44 @@
 // 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
 
 // 主题：深浅两套颜色都写出来。dark 由 Rust 侧按设置设置（跟随系统由后续里程碑接入）。
+// 深色一套的色值与层级取自 raycast 的设计规范（近黑底、细线描边、靠底色深浅分层）；
+// 该规范没有浅色，浅色一套按同样的层级自拟。
+// 颜色字面量是 #RRGGBBAA，透明度在最后两位。
 export global Theme {
     in-out property <bool> dark: true;
 
-    // 面板半透明底：系统 Mica 设置成功时从底下透出，失败时它就是全部背景
-    in property <color> panel-bg: dark ? #b8202020 : #d0f2f2f2;
-    // 独立窗口（添加、属性）的不透明底
-    in property <color> window-bg: dark ? #242424 : #f4f4f4;
+    // 面板半透明底：系统 Mica 设置成功时从底下透出来，失败时它就是全部背景
+    in property <color> panel-bg: dark ? #0b0b0db8 : #f5f5f7d0;
+    // 独立窗口（添加、属性）与对话框的不透明底
+    in property <color> window-bg: dark ? #1c1c1e : #f5f5f7;
     // 悬停
-    in property <color> hover: dark ? #1affffff : #14000000;
-    // 选中高亮底
-    in property <color> selected: dark ? #404c8dff : #304c8dff;
-    // 强调色
+    in property <color> hover: dark ? #ffffff14 : #0000000d;
+    // 选中高亮底（上面的文字是白色）
+    in property <color> selected: dark ? #ffffff26 : #2f6fdb;
+    // 当前标签的底：比悬停亮一级，上面的文字用主要文字色
+    in property <color> tab-active: dark ? #ffffff26 : #0000001a;
+    // 强调色：开关打开态、已加入标记、拖动时的插入位置
     in property <color> accent: dark ? #4c8dff : #2f6fdb;
+    // 主按钮：深色主题白底黑字，浅色主题黑底白字
+    in property <color> primary-bg: dark ? #ffffff : #1a1a1c;
+    in property <color> primary-pressed: dark ? #e8e8e8 : #3a3a40;
+    in property <color> on-primary: dark ? #0b0b0d : #ffffff;
     // 主要文字
-    in property <color> text: dark ? #f2f2f2 : #1a1a1a;
+    in property <color> text: dark ? #f4f4f6 : #1a1a1c;
+    // 正文文字（图标名称、未选中的标签）
+    in property <color> text-body: dark ? #cdcdcd : #44444a;
     // 次要文字
-    in property <color> text-dim: dark ? #a3a3a3 : #6b6b6b;
+    in property <color> text-dim: dark ? #9c9c9d : #6b6b70;
     // 分隔线与描边
-    in property <color> border: dark ? #22ffffff : #22000000;
+    in property <color> border: dark ? #ffffff1f : #00000014;
     // 危险动作（删除分页等）
-    in property <color> danger: #e5484d;
+    in property <color> danger: dark ? #ff6161 : #d63b3b;
+    // 失效角标
+    in property <color> warning: #ffc533;
     // 按钮底
-    in property <color> button: dark ? #2e2e2e : #e8e8e8;
+    in property <color> button: dark ? #262628 : #e6e6ea;
+    // 没有图标时格子的占位底
+    in property <color> tile: dark ? #ffffff0d : #0000000a;
 }
 
 // 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。

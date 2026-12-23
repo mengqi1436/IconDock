@@ -13,8 +13,8 @@ component PropsButton inherits Rectangle {
     height: 30px;
     min-width: 84px;
     border-radius: 6px;
-    background: ta.pressed ? (primary ? Theme.accent : Theme.hover)
-        : primary ? Theme.accent : Theme.button;
+    background: ta.pressed ? (primary ? Theme.primary-pressed : Theme.hover)
+        : primary ? Theme.primary-bg : Theme.button;
     ta := TouchArea {
         clicked => { root.clicked(); }
         mouse-cursor: pointer;
@@ -22,7 +22,7 @@ component PropsButton inherits Rectangle {
     Text {
         text: root.label;
         font-size: 13px;
-        color: primary ? white : Theme.text;
+        color: primary ? Theme.on-primary : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
