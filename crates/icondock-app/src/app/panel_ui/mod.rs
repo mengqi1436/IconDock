@@ -19,6 +19,8 @@ mod grid;
 mod icons;
 mod menus;
 mod search_ui;
+#[cfg(test)]
+mod snapshots;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

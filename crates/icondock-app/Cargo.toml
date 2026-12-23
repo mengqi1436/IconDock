@@ -26,6 +26,8 @@ ureq = { workspace = true }
 [dev-dependencies]
 # 更新模块的临时目录测试用（workspace 已声明，注明只给测试用）
 tempfile = { workspace = true }
+# 只给界面快照测试写图片用（workspace 已声明）
+png = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
