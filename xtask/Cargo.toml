@@ -8,6 +8,7 @@ description = "开发辅助：生成签名密钥、给更新清单签名"
 
 [dependencies]
 ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 

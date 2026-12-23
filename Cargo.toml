@@ -76,3 +76,5 @@ windows = { version = "0.101", features = [
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 sha2 = "0.10"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
+# 只给签名工具 xtask 生成密钥用：取操作系统的加密随机数。纯 Rust，不进发布产物
+getrandom = "0.4"

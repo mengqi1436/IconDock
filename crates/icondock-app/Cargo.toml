@@ -17,8 +17,15 @@ slint = { workspace = true }
 global-hotkey = { workspace = true }
 raw-window-handle = { workspace = true }
 # 更新模块（M6）使用
+serde = { workspace = true }
+serde_json = { workspace = true }
+ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 ureq = { workspace = true }
+
+[dev-dependencies]
+# 更新模块的临时目录测试用（workspace 已声明，注明只给测试用）
+tempfile = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

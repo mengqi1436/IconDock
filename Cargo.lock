@@ -2103,13 +2103,17 @@ dependencies = [
 name = "icondock-app"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "global-hotkey",
  "icondock-core",
  "icondock-platform",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "sha2",
  "slint",
  "slint-build",
+ "tempfile",
  "ureq",
 ]
 
@@ -6082,6 +6086,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "serde_json",
  "sha2",
 ]

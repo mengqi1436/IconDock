@@ -1,7 +1,11 @@
 //! IconDock 入口。
 //!
-//! 启动顺序：软件渲染器环境变量（必须先于一切 Slint 调用）→ 平台初始化 →
-//! panic 钩子 → 运行中标记（上次异常退出检测）→ 单实例 → [`app::run`] 常驻。
+//! 启动顺序：更新器分支（新版本以 `--apply-update` 启动时在这里处理完直接退出）
+//! → 软件渲染器环境变量（必须先于一切 Slint 调用）→ 平台初始化 → 数据目录
+//! → panic 钩子 → 单实例 → 运行中标记（上次异常退出检测）→ [`app::run`] 常驻。
+
+// 发布版不带控制台窗口；调试版保留，方便看运行日志
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod crash;
@@ -10,6 +14,7 @@ mod geometry;
 mod hotkey;
 mod panel;
 mod tray;
+mod update;
 
 slint::include_modules!();
 
@@ -20,6 +25,19 @@ use icondock_core::platform::Platform;
 use icondock_platform::RealPlatform;
 
 fn main() -> ExitCode {
+    // 更新器模式：新版本 exe 以 --apply-update 启动时没有界面，处理完五步替换
+    // 直接退出。必须放在设置 Slint 环境变量之前（不进 Slint 路径）
+    match update::ApplyArgs::parse(std::env::args().skip(1)) {
+        Ok(Some(apply_args)) => {
+            return ExitCode::from(update::run_apply_update(&apply_args));
+        }
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("[更新器] {message}");
+            return ExitCode::from(update::EXIT_BAD_ARGS);
+        }
+    }
+
     // 必须在任何 Slint 调用之前设置：产品只用软件渲染器，不链接 OpenGL（方案 7.4）
     std::env::set_var("SLINT_BACKEND", "winit-software");
     // 进程级初始化：声明按显示器感知 DPI，之后拿到的坐标才都是物理像素
