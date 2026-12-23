@@ -60,9 +60,15 @@ impl ApplyArgs {
                 .and_then(|index| args.get(index + 1))
                 .cloned()
         };
-        let Some(target) = get("--apply-update") else {
+        // 有这个开关就必须带着目标路径。不能把"有开关、没值"当成"没有这个开关"：
+        // 那样会落进正常启动路径，把整个界面程序拉起来
+        let Some(apply_at) = args.iter().position(|a| a == "--apply-update") else {
             return Ok(None);
         };
+        let target = args
+            .get(apply_at + 1)
+            .cloned()
+            .ok_or_else(|| "--apply-update 后面要跟被替换的 exe 路径".to_string())?;
         let wait_pid_raw = get("--wait-pid").ok_or_else(|| "缺少 --wait-pid 参数".to_string())?;
         let wait_pid: u32 = wait_pid_raw
             .parse()
@@ -320,6 +326,16 @@ mod tests {
     fn 参数解析_没有更新器参数返回_none() {
         let args = ApplyArgs::parse(["IconDock.exe".to_string()]).expect("解析应成功");
         assert!(args.is_none(), "正常启动路径应返回 None");
+    }
+
+    #[test]
+    fn 参数解析_开关后面没有路径时报错而不是当成正常启动() {
+        // 当成正常启动的话，更新器模式的调用会把整个界面程序拉起来
+        let bare = ApplyArgs::parse(["--apply-update".to_string()]);
+        assert_eq!(
+            bare,
+            Err("--apply-update 后面要跟被替换的 exe 路径".to_string())
+        );
     }
 
     #[test]

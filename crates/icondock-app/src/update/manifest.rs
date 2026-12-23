@@ -10,7 +10,6 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 
 use crate::update::b64;
-use crate::update::public_key::EMBEDDED_PUBLIC_KEY_B64;
 
 /// 更新清单。字段就是方案 9.3 规定的四项：版本号、下载地址、SHA-256、发布页地址。
 ///
@@ -27,11 +26,6 @@ pub struct Manifest {
 /// 解析清单原始字节。未知字段忽略；缺字段、类型不符、非法 JSON 都算失败。
 pub fn parse(raw: &[u8]) -> Result<Manifest, String> {
     serde_json::from_slice(raw).map_err(|error| format!("更新清单解析失败：{error}"))
-}
-
-/// 用编译期内嵌公钥对原始字节验签。
-pub fn verify_with_embedded_key(raw: &[u8], signature_b64: &str) -> bool {
-    verify_bytes(raw, signature_b64, EMBEDDED_PUBLIC_KEY_B64)
 }
 
 /// 用给定公钥（base64）对原始字节验签。任何一步失败都返回 false。

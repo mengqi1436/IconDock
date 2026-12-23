@@ -53,8 +53,7 @@ fn main() -> ExitCode {
     // 进程级初始化：声明按显示器感知 DPI，之后拿到的坐标才都是物理像素
     icondock_platform::init();
 
-    // 集成时把假实现换成 RealPlatform：应用层全部走 Platform trait，
-    // 不碰 FakePlatform 的专有方法（这里是唯一允许构造它的一处）
+    // 应用层全部走 Platform trait；这里是唯一构造真实实现的一处
     let platform: Arc<dyn Platform> = Arc::new(RealPlatform);
     let dirs = match platform.data_dirs() {
         Ok(dirs) => dirs,
@@ -63,6 +62,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // 三个数据目录在这里一次建好。首次使用时它们都不存在，而各处写文件的地方只管写，
+    // 不建目录的话布局在面板第一次隐藏之前都存不下来（方案 6.1）
+    for dir in [&dirs.config, &dirs.local, &dirs.logs] {
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            eprintln!("[启动] 建不了数据目录 {}：{error}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    }
 
     crash::install_panic_hook(dirs.logs.clone());
 
@@ -118,6 +125,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("[退出] 运行出错：{error}");
+            // 发布版没有控制台，不弹这个框的话用户只看到托盘图标没出现，毫无线索
+            icondock_platform::show_error_box(
+                "IconDock 无法运行",
+                &format!("{error}\n\n日志目录：{}", dirs.logs.display()),
+            );
             ExitCode::FAILURE
         }
     };

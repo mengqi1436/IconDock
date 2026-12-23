@@ -11,10 +11,6 @@
 //! - [`check_once`]：手动检查一次（托盘"检查更新"菜单用，不看 auto_update）；
 //! - [`ApplyArgs::parse`] + [`run_apply_update`]：main.rs 最开头的更新器模式分支。
 
-// 常驻检查（spawn/check_once）要由 app.rs 的编排层接线后才会被 bin 引用，
-// 接线完成前整个模块在 bin 视角是"已实现未使用"。接线后应删除本行 allow。
-#![allow(dead_code)]
-
 mod apply;
 mod b64;
 mod client;
@@ -160,7 +156,8 @@ pub fn spawn(
 
 /// 手动检查一次（托盘"检查更新"菜单）。同步执行一轮，适合放进临时线程跑；
 /// 与 [`spawn`] 不同，它不看 auto_update 开关——用户主动点"检查更新"
-/// 属于明确意图。
+/// 属于明确意图。托盘菜单由后续里程碑接入，在那之前没有调用方。
+#[allow(dead_code)]
 pub fn check_once(
     config: &UpdateConfig,
     on_event: &EventHandler,

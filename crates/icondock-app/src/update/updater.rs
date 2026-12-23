@@ -85,6 +85,7 @@ impl DefaultUpdateIo {
     }
 
     /// 清单与签名的检查地址。给测试核对接线：生产入口必须把配置里的地址传进来
+    #[cfg(test)]
     pub(crate) fn sources(&self) -> (&str, &str) {
         (&self.manifest_url, &self.signature_url)
     }
