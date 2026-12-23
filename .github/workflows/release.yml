@@ -1,38 +1,214 @@
 name: Release
 
-# 推送 v* 标签时构建发布产物。M0 骨架只有构建与校验和；
-# 安装包、代码签名、给 latest.json 签名、创建 Release 由 M7 补全。
+# 推送 v* 标签时的完整发布流程（DESIGN.md 9.4）：
+# 构建 -> （可选）代码签名 -> 编译安装包 -> SHA256SUMS -> 给 latest.json 签名并自检
+# -> 创建 Release 上传 -> 把 update/ 清单提交回 main（客户端读 main 的 raw 链接）。
+#
+# 需要配置的仓库 Secrets：
+#   ICONDOCK_SIGNING_KEY   （必需）base64 ed25519 私钥，cargo xtask keygen 生成；
+#                          未配置时本工作流直接失败（清单是发布必需品，不能跳过）。
+#   ICONDOCK_PFX_BASE64    （可选）代码签名证书 PFX 的 base64；未配置时跳过签名，
+#                          产物保持未签名（项目当前没有证书，DESIGN.md 9.3 有说明）。
+#   ICONDOCK_PFX_PASSWORD  （可选）上述 PFX 的密码。
 
 on:
   push:
     tags: ["v*"]
 
+# 创建 Release 与把清单提交回 main 都需要 contents: write。
+# 并发保护：同一个标签的重复推送串行执行。
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  release:
     runs-on: windows-2022
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ICONDOCK_SIGNING_KEY: ${{ secrets.ICONDOCK_SIGNING_KEY }}
+      ICONDOCK_PFX_BASE64: ${{ secrets.ICONDOCK_PFX_BASE64 }}
+      ICONDOCK_PFX_PASSWORD: ${{ secrets.ICONDOCK_PFX_PASSWORD }}
+
     steps:
       - uses: actions/checkout@v4
+
+      # 缓存 key 由 Cargo.lock / Cargo.toml / rustc 版本决定；本 job 里把
+      # update/latest.json 提交回 main 不影响这些输入，rust-cache 的
+      # post 步骤照常工作，不需要改动。
       - uses: Swatinem/rust-cache@v2
 
-      - name: 构建
-        run: cargo build --release
+      # 所有 run 步骤显式用 shell: pwsh（镜像预装 PowerShell 7.6）：
+      # runner 上没有 Windows PowerShell 5.1 的 GBK 解读问题，脚本按 UTF-8 无 BOM
+      # 读取没有歧义；scripts/release-manifest.ps1 自带 BOM，5.1/7 都能跑。
+      # （windows runner 的默认 shell 本就是 pwsh，显式写出是防止默认值变化。）
 
-      - name: 生成校验和
+      # 版本号取自根 Cargo.toml（[workspace.package] version），不手抄；
+      # 并核对与标签一致（v1.2.3 <-> 1.2.3），防止发错版。
+      - name: 提取版本号并核对标签
+        shell: pwsh
         run: |
-          $hash = (Get-FileHash target\release\IconDock.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  IconDock.exe" | Out-File -Encoding ascii target\release\SHA256SUMS
-          Get-Content target\release\SHA256SUMS
+          $manifest = Get-Content Cargo.toml -Raw
+          $m = [regex]::Match($manifest, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
+          if (-not $m.Success) { throw "根 Cargo.toml 里找不到 [workspace.package] 的 version" }
+          $version = $m.Groups[1].Value
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -ne "v$version") {
+            throw "标签 $tag 与 Cargo.toml 版本 $version 不一致"
+          }
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "发布版本：$version"
 
-      - name: 上传产物
+      # 前置校验：清单签名私钥必须已配置（发布必需品，缺失就失败）
+      - name: 校验清单签名密钥已配置
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ICONDOCK_SIGNING_KEY)) {
+            throw "未配置 Secret ICONDOCK_SIGNING_KEY（cargo xtask keygen 生成的 base64 私钥）"
+          }
+
+      # 发布前把测试跑一遍：发出去的产物必须是测试通过的提交。--locked 保证按
+      # 仓库里的 Cargo.lock 构建，不悄悄换依赖版本
+      - name: 测试
+        run: cargo test --release --workspace --locked
+
+      - name: 构建
+        run: cargo build --release --locked
+
+      # ---- 代码签名（可选）：signtool 来自镜像预装的 Windows SDK
+      # （Windows2022-Readme.md：Installed Windows SDKs 10.0.22621.0 / 10.0.26100.0 等，
+      # signtool.exe 在 <SDK>\bin\<版本>\x64\ 下），取版本号最高的一个。 ----
+      - name: 定位 signtool
+        if: env.ICONDOCK_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          # 结构：<SDK 版本目录>\x64\signtool.exe，取版本号最高的一个
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $signtool) { throw "在 Windows Kits 目录里找不到 signtool.exe" }
+          "SIGNTOOL=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "signtool：$signtool"
+
+      - name: 签名 IconDock.exe
+        if: env.ICONDOCK_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $certPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:ICONDOCK_PFX_BASE64))
+          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+            /f $certPath /p "$env:ICONDOCK_PFX_PASSWORD" target\release\IconDock.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool 对 IconDock.exe 签名失败（退出码 $LASTEXITCODE）" }
+          Remove-Item $certPath
+          & $env:SIGNTOOL verify /pa target\release\IconDock.exe
+
+      # ---- 编译安装包。Inno Setup 无需安装：windows-2022 镜像预装
+      # InnoSetup 6.7.1（Windows2022-Readme.md；由镜像构建的 toolset-2022.json
+      # 经 Chocolatey 安装）。ISCC 默认路径 C:\Program Files (x86)\Inno Setup 6\。
+      # 版本号经 /D 传入 iss（iss 里的 AppVersion 有 0.0.0 兜底，防止误发没版本的包）。
+      - name: 编译安装包
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { throw "找不到 ISCC.exe：$iscc" }
+          $outDir = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & $iscc "/DAppVersion=$env:APP_VERSION" "/O$outDir" installer\IconDock.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 编译安装包失败（退出码 $LASTEXITCODE）" }
+          Get-ChildItem $outDir
+
+      - name: 签名安装包
+        if: env.ICONDOCK_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $setup = Join-Path 'artifacts' "IconDock-Setup-$env:APP_VERSION.exe"
+          $certPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:ICONDOCK_PFX_BASE64))
+          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+            /f $certPath /p "$env:ICONDOCK_PFX_PASSWORD" $setup
+          if ($LASTEXITCODE -ne 0) { throw "signtool 对安装包签名失败（退出码 $LASTEXITCODE）" }
+          Remove-Item $certPath
+          & $env:SIGNTOOL verify /pa $setup
+
+      # ---- 签名全部完成后才算校验和（签名会改变字节），文件名与 Release 附件一致
+      - name: 生成 SHA256SUMS
+        shell: pwsh
+        run: |
+          $files = 'target\release\IconDock.exe', "artifacts\IconDock-Setup-$env:APP_VERSION.exe"
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $f -Leaf)"
+          }
+          # 每行用 LF 结尾，与 sha256sum 系工具的惯例一致（Set-Content 会写成 CRLF）
+          [IO.File]::WriteAllText(
+            (Join-Path $PWD 'artifacts\SHA256SUMS'),
+            (($lines -join "`n") + "`n"),
+            [Text.Encoding]::ASCII)
+          Get-Content artifacts\SHA256SUMS
+
+      # ---- 更新清单：生成 -> 签名 -> 脚本内自动 cargo xtask verify 自检。
+      # 脚本会打印 verify 的四个字段；OutDir 指向仓库 update/，这两个文件
+      # 稍后提交回 main（客户端读 raw.githubusercontent.com/main/update/latest.json）。
+      - name: 生成并签名更新清单
+        shell: pwsh
+        run: |
+          ./scripts/release-manifest.ps1 `
+            -ExePath 'target\release\IconDock.exe' `
+            -Version $env:APP_VERSION `
+            -OutDir 'update'
+          if ($LASTEXITCODE -ne 0) { throw "release-manifest.ps1 失败（退出码 $LASTEXITCODE）" }
+
+      - name: 上传产物（诊断用，正式分发走 Release）
         uses: actions/upload-artifact@v4
         with:
-          name: IconDock
+          name: IconDock-release
           path: |
             target/release/IconDock.exe
-            target/release/SHA256SUMS
+            artifacts/IconDock-Setup-*.exe
+            artifacts/SHA256SUMS
+            update/latest.json
+            update/latest.sig
+          if-no-files-found: error
+
+      # ---- 创建 Release：自动生成的发布说明；上传五件套。
+      # 裸 IconDock.exe 供客户端静默自动更新下载（清单 url 指向它）。
+      - name: 创建 Release 并上传
+        shell: pwsh
+        run: |
+          $files = @(
+            'target\release\IconDock.exe',
+            "artifacts\IconDock-Setup-$env:APP_VERSION.exe",
+            'artifacts\SHA256SUMS',
+            'update\latest.json',
+            'update\latest.sig'
+          )
+          gh release create $env:GITHUB_REF_NAME @files `
+            --title "IconDock $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create 失败（退出码 $LASTEXITCODE）" }
+
+      # ---- 把 update/latest.json 与 latest.sig 提交回 main：
+      # 客户端读的是 main 的 raw 链接（不走 API、不占配额）。
+      # [skip ci] 防止这次提交再次触发 CI。并发处理：先 fetch main 并 rebase
+      # （本提交只动 update/ 两个文件，冲突概率极低；真冲突时失败转人工）。
+      # 注意：若 main 配置了分支保护，需放行 github-actions[bot] 推送，
+      # 否则此步会失败。
+      - name: 提交更新清单回 main
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update/latest.json update/latest.sig
+          git commit -m "发布(更新清单): $env:GITHUB_REF_NAME [skip ci]"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main

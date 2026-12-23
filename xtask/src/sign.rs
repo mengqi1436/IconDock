@@ -65,8 +65,8 @@ pub fn run(manifest_path: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 从 base64 文本解析出 32 字节私钥种子
-fn private_key_seed(key_input: &str) -> Result<[u8; 32], String> {
+/// 从 base64 文本解析出 32 字节私钥种子（verify 的测试复用它验证测试种子的往返）
+pub(crate) fn private_key_seed(key_input: &str) -> Result<[u8; 32], String> {
     let bytes = b64::decode(key_input).map_err(|error| format!("私钥 base64 解码失败：{error}"))?;
     if bytes.len() != 32 {
         return Err(format!(

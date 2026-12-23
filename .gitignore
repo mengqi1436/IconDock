@@ -1,5 +1,7 @@
 # 编译产物：workspace 根目录，以及 docs 下各个独立探针的
 target/
+# 安装包的编译输出（installer/IconDock.iss 的 OutputDir）
+/installer/Output/
 
 # ZCode 的会话文件
 /.zcode/

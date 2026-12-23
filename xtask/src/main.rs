@@ -3,14 +3,18 @@
 //! - `keygen`：生成一对 ed25519 签名密钥。公钥贴进应用内嵌位置，私钥存 GitHub Secrets。
 //! - `sign <latest.json>`：用环境变量 `ICONDOCK_SIGNING_KEY` 里的私钥给清单的
 //!   原始字节签名，把 base64 签名写到同目录的 `latest.sig`。
+//! - `verify <latest.json>`：发布自检——用与应用内嵌同一份的公钥
+//!   （`crates/icondock-app/src/update/public_key.txt`）对清单原始字节验签，
+//!   通过后打印四个字段；签名之后立刻验证，防止把坏清单发出去。
 //!
-//! 运行方式：仓库根还没有 `cargo xtask` 别名时，用
-//! `cargo run -p xtask -- keygen` 等价执行（别名由根 Cargo.toml 的 `[alias]` 提供）。
+//! 运行方式：`cargo xtask` 别名定义在仓库的 `.cargo/config.toml` 里；不方便用别名时
+//! （比如在别的工作目录调用）用 `cargo run -p xtask -- keygen` 等价执行。
 
 mod b64;
 mod keygen;
 mod rng;
 mod sign;
+mod verify;
 
 use std::process::ExitCode;
 
@@ -25,8 +29,17 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("verify") => match args.get(1) {
+            Some(path) => verify::run(path),
+            None => {
+                eprintln!("用法：cargo xtask verify <latest.json 路径>");
+                ExitCode::from(2)
+            }
+        },
         _ => {
-            eprintln!("用法：cargo xtask <keygen | sign <latest.json 路径>>");
+            eprintln!(
+                "用法：cargo xtask <keygen | sign <latest.json 路径> | verify <latest.json 路径>>"
+            );
             ExitCode::from(2)
         }
     }

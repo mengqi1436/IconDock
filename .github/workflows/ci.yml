@@ -4,12 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 每周一 UTC 3:00 跑一次变异测试（方案 9.4），也可在 Actions 页手动触发。
+  # schedule/workflow_dispatch 事件只触发 mutants job（check job 用 if 过滤掉），
+  # 现有的 push 与 PR 检查不受影响。
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
+    # 只在 push/PR 时跑：schedule 与 workflow_dispatch 事件留给 mutants job
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -26,15 +34,46 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: 测试
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: 发布构建
-        run: cargo build --release
+        run: cargo build --release --locked
 
       # 产物不能依赖系统的 VC++ 运行库。脚本自己解析 PE，不依赖 dumpbin
       - name: 核对导入表
         shell: pwsh
         run: ./scripts/check-imports.ps1 target/release/IconDock.exe
+
+  # 变异测试：慢（按小时计），只在每周一定时或手动触发，不进日常 push/PR 检查。
+  mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    # 变异测试会衍生大量小型构建，给足超时（GitHub 单 job 上限 6 小时）
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      # rust-toolchain.toml 已声明 rustfmt 组件（cargo-mutants 生成变异体时需要）
+      # 用 taiki-e/install-action 装预编译的 cargo-mutants，比 cargo install 快得多
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      # -E 'fake\.rs'：排除假实现文件（测试替身），--in-place：CI 没有别人在改
+      # 文件，原地变异省一次复制。产出 mutants.out/ 目录，失败时下载 artifact 排查。
+      - name: 变异测试（icondock-core）
+        run: cargo mutants -p icondock-core -E 'fake\.rs' --in-place
+
+      - name: 上传变异报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-report
+          path: |
+            mutants.out/
+            mutants.out.*
+          if-no-files-found: ignore
