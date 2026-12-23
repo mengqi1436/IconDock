@@ -78,3 +78,10 @@ sha2 = "0.10"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
 # 只给签名工具 xtask 生成密钥用：取操作系统的加密随机数。纯 Rust，不进发布产物
 getrandom = "0.4"
+
+# 发布产物以体积优先（方案第 1 节：exe 约 12 MB）。薄链接期优化加单代码生成单元把
+# 跨 crate 的泛型实例合并掉，再去掉符号与调试信息。 panic 仍走 unwind，崩溃钩子照常执行
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
