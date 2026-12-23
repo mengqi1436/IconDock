@@ -978,7 +978,8 @@ export component App inherits Window {
 }
 
 // 托盘图标：顶级组件。左键单击唤出面板，右键弹菜单（Rust 侧接线）。
-// icon.png 是占位图标，正式图标由后续里程碑替换；菜单里其余条目与气泡通知也由后续里程碑加。
+// icon.png 是托盘图标，由 scripts/make-icons.py 从 assets/IconDock.jpeg 生成（32 像素：界面库把它
+// 原样交给系统，给大图反而会被系统缩糊）。菜单里其余条目与气泡通知由后续里程碑加。
 export component DockTray inherits SystemTrayIcon {
     icon: @image-url("icon.png");
     tooltip: "IconDock";

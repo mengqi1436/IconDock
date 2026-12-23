@@ -31,6 +31,8 @@ png = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
+# 找 Windows SDK 的资源编译器 rc.exe（程序图标）
+cc = { workspace = true }
 
 [lints]
 workspace = true

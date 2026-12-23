@@ -2103,6 +2103,7 @@ dependencies = [
 name = "icondock-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "ed25519-dalek",
  "global-hotkey",
  "icondock-core",

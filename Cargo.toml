@@ -44,6 +44,8 @@ slint = { version = "=1.19.1", default-features = false, features = [
     "unstable-winit-030",
 ] }
 slint-build = "=1.19.1"
+# 只在构建时用：按装好的 SDK 找资源编译器，把程序图标编进 exe
+cc = "1"
 global-hotkey = "0.11"
 raw-window-handle = "0.6"
 windows = { version = "0.101", features = [
