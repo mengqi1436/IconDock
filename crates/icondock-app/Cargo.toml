@@ -1,0 +1,27 @@
+[package]
+name = "icondock-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "IconDock 的界面与程序编排"
+
+[[bin]]
+name = "IconDock"
+path = "src/main.rs"
+
+[dependencies]
+icondock-core = { workspace = true }
+icondock-platform = { workspace = true }
+slint = { workspace = true }
+global-hotkey = { workspace = true }
+raw-window-handle = { workspace = true }
+# 更新模块（M6）使用
+sha2 = { workspace = true }
+ureq = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[lints]
+workspace = true

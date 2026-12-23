@@ -1,0 +1,2 @@
+# 与 .gitattributes 的 eol=lf 一致，本机与 CI 的检查结果相同
+newline_style = "Unix"

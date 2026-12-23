@@ -1,0 +1,38 @@
+name: Release
+
+# 推送 v* 标签时构建发布产物。M0 骨架只有构建与校验和；
+# 安装包、代码签名、给 latest.json 签名、创建 Release 由 M7 补全。
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 构建
+        run: cargo build --release
+
+      - name: 生成校验和
+        run: |
+          $hash = (Get-FileHash target\release\IconDock.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  IconDock.exe" | Out-File -Encoding ascii target\release\SHA256SUMS
+          Get-Content target\release\SHA256SUMS
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: IconDock
+          path: |
+            target/release/IconDock.exe
+            target/release/SHA256SUMS

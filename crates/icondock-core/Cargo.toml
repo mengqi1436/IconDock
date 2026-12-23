@@ -1,0 +1,16 @@
+[package]
+name = "icondock-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "IconDock 的数据模型、布局逻辑与平台能力契约"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+pinyin = { workspace = true }
+
+[lints]
+workspace = true

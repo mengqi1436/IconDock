@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/icondock-core",
+    "crates/icondock-platform",
+    "crates/icondock-app",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# 版本集中在上面的依赖表里，有的 crate 会先于用到它的代码出现，所以放宽这两项检查
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+
+# 版本集中在这里。写法都来自 docs/verification 下各探针实际编译通过的声明
+[workspace.dependencies]
+icondock-core = { path = "crates/icondock-core" }
+icondock-platform = { path = "crates/icondock-platform" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+pinyin = { version = "0.10", features = ["plain", "heteronym"] }
+png = "0.17"
+
+# 默认特性里带 GPU 渲染器 renderer-femtovg。方案只用软件渲染，所以关掉默认值、
+# 显式列出需要的特性（比默认少 renderer-femtovg，多取窗口句柄与 winit 事件所需的两项）
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "backend-default",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+    "system-tray",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+] }
+slint-build = "=1.19.1"
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# 更新链（M6 使用）。TLS 用系统自带的 schannel：rustls 的默认后端 aws-lc-sys 要在构建时
+# 编译 C 代码，在本机的 debug 配置下编译失败且原因未定位；IconDock 只需访问 GitHub，
+# 系统 TLS 够用，产物也更小。
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }

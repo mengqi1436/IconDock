@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml 指定了 msvc 工具链与所需组件，rustup 会自动装好
+      - name: 工具链
+        run: |
+          rustup show
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 格式
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 测试
+        run: cargo test --workspace
+
+      - name: 发布构建
+        run: cargo build --release
+
+      # 产物不能依赖系统的 VC++ 运行库。脚本自己解析 PE，不依赖 dumpbin
+      - name: 核对导入表
+        shell: pwsh
+        run: ./scripts/check-imports.ps1 target/release/IconDock.exe

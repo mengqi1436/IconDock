@@ -1,0 +1,4 @@
+[toolchain]
+# 带主机名，指定 msvc 版的 stable。本机默认工具链是 gnu，它编不了依赖 windows crate 的项目
+channel = "stable-x86_64-pc-windows-msvc"
+components = ["rustfmt", "clippy"]
