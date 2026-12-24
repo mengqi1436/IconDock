@@ -77,12 +77,11 @@ component TabButton inherits Rectangle {
     callback drag-commit(int, int);
 
     border-radius: 9999px;
-    background: root.drag-target || ta.has-hover ? Theme.hover : Theme.button;
-    border-width: 2px;
-    border-color: root.current ? Theme.accent : transparent;
+    background: root.drag-target || ta.has-hover ? Theme.hover
+        : root.current ? Theme.selected-bg : transparent;
     // 正被拖动的那一个变淡
     opacity: root.drag-from ? 0.4 : 1.0;
-    animate background, border-color, opacity { duration: 150ms; }
+    animate background, opacity { duration: 150ms; }
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -124,7 +123,7 @@ component TabButton inherits Rectangle {
         width: parent.width - 16px;
         text: root.label;
         font-size: 14px;
-        color: Theme.text;
+        color: root.current ? Theme.text : Theme.text-dim;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: TextOverflow.elide;
@@ -857,17 +856,17 @@ export component App inherits Window {
                         }
                     }
                     // 结果列表：最多 50 条，上下键选择，Enter 启动。
-                    // 每一行是一颗选项芯片：选中时边框变成操作蓝的实线
+                    // 每一行选中时换成亮一级的白底，靠底色表达选中，不画描边
                     flick-results := Flickable {
                         VerticalLayout {
                             spacing: 4px;
                             for hit in root.search-hits: Rectangle {
                                 height: 44px;
-                                border-radius: 9999px;
-                                background: root.search-selected == hit.index ? Theme.button
+                                border-radius: 12px;
+                                background: root.search-selected == hit.index ? Theme.selected-bg
                                     : (hit-ta.has-hover ? Theme.hover : transparent);
-                                border-width: 2px;
-                                border-color: root.search-selected == hit.index ? Theme.accent : transparent;
+                                border-width: 1px;
+                                border-color: root.search-selected == hit.index ? Theme.border : transparent;
                                 animate background, border-color { duration: 150ms; }
                                 hit-ta := TouchArea {
                                     mouse-cursor: pointer;

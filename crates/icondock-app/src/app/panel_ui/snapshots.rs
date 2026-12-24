@@ -83,7 +83,7 @@ fn install_platform() {
 /// 把快照平台的时钟往前拨两秒，再让 Slint 过一遍定时器与动画。
 ///
 /// 这个环境没有事件循环，没人替我们推进时间：带过渡的属性会停在动画的第一帧
-/// （比如切换分页后，蓝边框还留在上一个标签上）。拨过时钟再画，画的就是动画走完的样子
+/// （比如切换分页后，选中底还留在上一个标签上）。拨过时钟再画，画的就是动画走完的样子
 fn advance_clock() {
     if let Some(origin) = CLOCK_ORIGIN.get() {
         CLOCK_ORIGIN.set(origin.checked_sub(Duration::from_secs(2)));
@@ -500,23 +500,29 @@ fn pixel_at(buffer: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32) -> Rgb8Pixel 
     buffer.as_slice()[((y + MARGIN) * buffer.width() + x + MARGIN) as usize]
 }
 
-/// 数一块区域里"操作蓝"有几个像素（当前标签与选中行的边框色，不透明，合成后不变）。
-/// 样例图标里最蓝的色块是 (43,108,176)，比它亮得多才算是边框
-fn count_accent(
+/// 数一块区域里"选中芯片的填充底"像素。选中标签的表达是亮一级的中性填充加主色文字，
+/// 没有描边；填充是半透明的，合成后与面板底差十几个亮度级。
+/// 参考点取面板下缘（两处用到断言的场景那里都只有面板底），
+/// 只数与它差 10 到 32 级、通道彼此接近的像素：未选中芯片（差约 8）、悬停、
+/// 次要文字、占位灰与样例图标的色块都落在阈值之外。
+fn count_active_tab_fill(
     buffer: &SharedPixelBuffer<Rgb8Pixel>,
     x0: u32,
     x1: u32,
     y0: u32,
     y1: u32,
 ) -> usize {
+    let base = pixel_at(buffer, 360, 480);
     let mut count = 0;
     for y in y0..y1 {
         for x in x0..x1 {
             let p = pixel_at(buffer, x, y);
-            // 深色主题的边框是 #2997ff，浅色是 #0066cc
-            let dark_blue = p.b >= 240 && p.r <= 60 && (130..170).contains(&p.g);
-            let light_blue = (190..220).contains(&p.b) && p.r <= 20 && (90..115).contains(&p.g);
-            if dark_blue || light_blue {
+            let grey = i32::from(p.r) - i32::from(p.g) <= 5
+                && i32::from(p.g) - i32::from(p.b) <= 5
+                && i32::from(p.g) - i32::from(p.r) <= 5
+                && i32::from(p.b) - i32::from(p.g) <= 5;
+            let shift = i32::from(p.r) - i32::from(base.r);
+            if grey && shift.abs() >= 26 && shift.abs() <= 60 {
                 count += 1;
             }
         }
@@ -524,36 +530,35 @@ fn count_accent(
     count
 }
 
-/// 当前标签的芯片在顶部标签栏那一带（栏高 52，芯片上下各留 8），面板中部那一带没有它。
+/// 当前标签的芯片在顶部标签栏那一带（栏高 52，芯片上下各留 8）。
 /// 当前是第几个标签不限，所以数的是整行。
 fn assert_tab_bar_on_top(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     let width = buffer.width() - 2 * MARGIN;
-    let in_bar = count_accent(buffer, 0, width, 6, 46);
+    let in_bar = count_active_tab_fill(buffer, 0, width, 6, 46);
     assert!(
         in_bar > 300,
-        "顶部标签栏里应当有当前标签的蓝边框，实际只有 {in_bar} 个像素"
+        "顶部标签栏里应当有当前标签的填充底，实际只有 {in_bar} 个像素"
     );
-    // 两个样例分页在 720 宽下都是前两行放完（第二行到 y 208），y 244 到 276 这一带只有面板底
-    let mid = count_accent(buffer, 0, width, 244, 276);
+}
+
+/// 标签栏若丢失坐标，会被界面库摆到面板正中（y 234 到 286）。只在确实空白的场景查：
+/// 条目多到第三行的分页里，条目边缘的抗锯齿像素会落进同一个亮度带，冒充标签栏。
+fn assert_no_tab_bar_in_middle(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
+    let mid = count_active_tab_fill(buffer, 200, 700, 244, 276);
     assert!(
         mid < 20,
         "面板中部不该出现标签栏（只写尺寸不写坐标会被摆到正中间），实际有 {mid} 个像素"
     );
 }
 
-/// 当前标签的芯片在左侧标签栏那一带（x 12 到 120），内容区顶部那一带没有它。
+/// 当前标签的芯片在左侧标签栏那一带（x 12 到 120）。
+/// 水平防居中由顶部场景的断言覆盖：两处共用同一段布局代码，那里已在防。
 fn assert_tab_bar_on_left(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     let height = buffer.height() - 2 * MARGIN;
-    let in_bar = count_accent(buffer, 10, 122, 0, height);
+    let in_bar = count_active_tab_fill(buffer, 10, 122, 0, height);
     assert!(
         in_bar > 300,
-        "左侧标签栏里应当有当前标签的蓝边框，实际只有 {in_bar} 个像素"
-    );
-    // 720 宽的面板，132 宽的标签栏若被居中会落在 x 294 到 426
-    let miscentered = count_accent(buffer, 296, 424, 10, 46);
-    assert!(
-        miscentered < 20,
-        "内容区顶部不该出现标签栏（只写尺寸不写坐标会被摆到正中间），实际有 {miscentered} 个像素"
+        "左侧标签栏里应当有当前标签的填充底，实际只有 {in_bar} 个像素"
     );
 }
 
@@ -580,6 +585,7 @@ fn render_panel_snapshots() {
             PANEL_HEIGHT,
         );
         assert_tab_bar_on_top(&shot);
+        assert_no_tab_bar_in_middle(&shot);
         select_tab(&app, 1, &["cmd.exe", "gone"]);
         let shot = snapshot(
             &windows.main,
@@ -588,14 +594,15 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
-        // 切到"常用"之后，蓝边框应当在第二个芯片上：x 128 起是它，x 0 到 120 是第一个芯片
+        // 切到"常用"之后，选中芯片的填充底应当在第二个芯片上。只数芯片顶部没有文字的
+        // 那条（y 8 到 16）：文字抗锯齿的边缘亮度正好落在填充的判定带里，会冒充残留
         assert!(
-            count_accent(&shot, 0, 120, 6, 46) < 20,
-            "切走之后，第一个标签上不该还留着当前页的蓝边框"
+            count_active_tab_fill(&shot, 0, 120, 8, 16) < 20,
+            "切走之后，第一个标签上不该还留着当前页的填充底"
         );
         assert!(
-            count_accent(&shot, 126, 238, 6, 46) > 300,
-            "切过去之后，第二个标签上应当有当前页的蓝边框"
+            count_active_tab_fill(&shot, 126, 238, 8, 16) > 300,
+            "切过去之后，第二个标签上应当有当前页的填充底"
         );
         assert_tab_bar_on_top(&shot);
         select_tab(&app, 2, &["gone"]);

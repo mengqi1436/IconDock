@@ -11,22 +11,23 @@
 export global Theme {
     in-out property <bool> dark: true;
 
-    // 面板半透明底：羊皮纸灰按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的毛玻璃；
-    // 没有 Mica 时它就是全部背景
-    in property <color> panel-bg: dark ? #272729cc : #f5f5f7cc;
+    // 面板底：深色下羊皮纸灰的对应深色按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的
+    // 毛玻璃；浅色下用实底，白卡片浮在羊皮纸灰上层次才干净（官网 body 与卡片的层次）
+    in property <color> panel-bg: dark ? #272729cc : #f5f5f7;
     // 独立窗口（添加、属性）与对话框的实底：比面板亮一级，盖在面板上才分得出层
     in property <color> window-bg: dark ? #323234 : #ffffff;
     // 盖在面板上的菜单：比独立窗口再亮一级，深色下才和半透明的面板底分得开
     in property <color> menu-bg: dark ? #3a3a3c : #ffffff;
-    // 浮起一层的控件底（芯片、搜索框、键帽）。深色下不写死一个灰，而是叠一层 8% 的白，
-    // 这样它在半透明的面板上和更亮的窗口实底上都是"比所在底面亮一级"；
-    // 浅色下是比羊皮纸灰略亮的珍珠白
-    in property <color> button: dark ? #ffffff14 : #fafafc;
-    // 没有图标时格子的占位底（配件网格那样的浅色卡片）
-    in property <color> tile: dark ? #ffffff14 : #ffffffcc;
+    // 浮起一层的控件底（芯片、搜索框、键帽、次按钮）。深色下不写死一个灰，而是叠一层 8% 的白，
+    // 这样它在半透明的面板上和更亮的窗口实底上都是"比所在底面亮一级"；浅色下是纯白
+    in property <color> button: dark ? #ffffff14 : #ffffff;
+    // 选中态的底：比所在表面深/亮一级的中性填充。选中靠这层填充加主色文字表达，不画描边
+    in property <color> selected-bg: dark ? #ffffff2e : #0000001f;
+    // 没有图标时的占位底：比底面深一级的中性灰，失效条目的格子与图标占位用它
+    in property <color> tile: dark ? #ffffff14 : #00000012;
     // 悬停：叠在素底之上再亮一级
     in property <color> hover: dark ? #ffffff1f : #0000000a;
-    // 操作蓝：深色表面上要亮一档才看得清。用于当前页与选中行的边框、开关打开态、文字链接
+    // 操作蓝：深色表面上要亮一档才看得清。只用在主按钮、开关打开态、勾选框、文字链接与聚焦边框
     in property <color> accent: dark ? #2997ff : #0066cc;
     // 主按钮：蓝底白字，深浅两套一样
     in property <color> primary-bg: #0066cc;
@@ -44,7 +45,7 @@ export global Theme {
     in property <color> warning: dark ? #ff9f0a : #ff9500;
 }
 
-// 按钮：胶囊形。主按钮蓝底白字；次按钮透明底、蓝字、蓝边；危险按钮同次按钮但用红字红边。
+// 按钮：胶囊形。主按钮蓝底白字；次按钮白浮起底、主色文字、细线边；危险按钮同次按钮但用红字红边。
 // 按下时整体变淡：苹果规范的按下态是缩小一点，Slint 没有缩放，改用变淡，不占布局
 export component ThemedButton inherits Rectangle {
     in property <string> label;
@@ -59,9 +60,9 @@ export component ThemedButton inherits Rectangle {
     horizontal-stretch: 0;
     min-width: Math.max(88px, label.preferred-width + 32px);
     border-radius: 9999px;
-    background: root.danger ? transparent : root.primary ? Theme.primary-bg : transparent;
+    background: root.danger ? Theme.button : root.primary ? Theme.primary-bg : Theme.button;
     border-width: 1px;
-    border-color: root.primary ? transparent : root.danger ? Theme.danger : Theme.accent;
+    border-color: root.primary ? transparent : root.danger ? Theme.danger : Theme.border;
     opacity: root.disabled ? 0.4 : ta.pressed ? 0.7 : 1.0;
     animate opacity { duration: 120ms; }
 
@@ -73,14 +74,14 @@ export component ThemedButton inherits Rectangle {
     label := Text {
         text: root.label;
         font-size: 14px;
-        color: root.primary ? Theme.on-primary : root.danger ? Theme.danger : Theme.accent;
+        color: root.primary ? Theme.on-primary : root.danger ? Theme.danger : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
-// 选项芯片：胶囊形的可选项，宽高随文字，平时是浮起一层的素底，
-// 选中时边框升级为操作蓝的实线，形状与内容都不变（官网配置器的选项芯片）
+// 选项芯片：胶囊形的可选项，宽高随文字。未选中是透明的、次要文字；选中换成亮一级的
+// 中性填充加主要文字，靠填充与文字表达选中，不画描边（官网配置器的选项芯片）
 export component OptionChip inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
@@ -89,10 +90,8 @@ export component OptionChip inherits Rectangle {
     width: label-text.preferred-width + 32px;
     height: 32px;
     border-radius: 9999px;
-    background: ta.has-hover ? Theme.hover : Theme.button;
-    border-width: 2px;
-    border-color: root.selected ? Theme.accent : transparent;
-    animate background, border-color { duration: 150ms; }
+    background: ta.has-hover ? Theme.hover : root.selected ? Theme.selected-bg : transparent;
+    animate background { duration: 150ms; }
 
     ta := TouchArea {
         clicked => { root.picked(); }
@@ -101,7 +100,7 @@ export component OptionChip inherits Rectangle {
     label-text := Text {
         text: root.label;
         font-size: 14px;
-        color: Theme.text;
+        color: root.selected ? Theme.text : Theme.text-dim;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
