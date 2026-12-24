@@ -40,6 +40,9 @@ AppName={#MyAppName}
 AppVersion={#AppVersion}
 ; 控制面板"卸载程序"里显示的名字
 UninstallDisplayName={#MyAppName}
+; 安装向导第一页显示 GPL-3.0 许可协议全文（仓库根目录 LICENSE，相对本脚本目录）；
+; 静默安装时该页自动跳过并视为同意
+LicenseFile=..\LICENSE
 ; 用户级安装：不请求管理员权限（DESIGN.md 9.1）
 PrivilegesRequired=lowest
 ; 只发 x64，不支持 ARM64（DESIGN.md 第 1、2 节）。x64os 只匹配 x64 Windows，不含 ARM64

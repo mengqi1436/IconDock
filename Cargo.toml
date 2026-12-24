@@ -10,7 +10,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 publish = false
 
 # 版本集中在上面的依赖表里，有的 crate 会先于用到它的代码出现，所以放宽这两项检查

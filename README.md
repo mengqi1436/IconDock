@@ -6,6 +6,8 @@ Windows 桌面图标收纳工具。把鼠标碰到屏幕顶边中央，或者按
 
 IconDock 只保存指向程序的引用，不移动也不删除你的文件。
 
+> 本项目完全由 [DeepSeek](https://www.deepseek.com) 进行开发与设计。
+
 ## 状态
 
 开发中，尚未发布。完整的设计与验证记录在 [`docs/`](docs/DESIGN.md)。
@@ -36,6 +38,10 @@ cargo build --release
 
 ## 许可证
 
-[MIT](LICENSE)
+Copyright (C) 2026 mengqi1436
+
+以 [GPL-3.0](LICENSE)（GPL-3.0-only）发布：允许自由使用、修改与再分发，但衍生作品必须同样以 GPL-3.0 开源。安装向导第一步也会展示协议全文。
+
+本程序不含任何担保；界面使用 [Slint](https://slint.dev)，按 Slint Royalty-free 2.0 许可使用。
 
 界面使用 [Slint](https://slint.dev)，按 Slint Royalty-free 2.0 许可使用。

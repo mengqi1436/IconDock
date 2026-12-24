@@ -10,7 +10,7 @@ IconDock 是一个常驻 Windows 后台的小工具。用户把鼠标碰到屏�
 
 - 平台：Windows 10 22H2 与 Windows 11，只发 x64。
 - 优先级：资源占用第一，外观第二，开发速度第三。
-- 发布：开源（MIT），仓库 `mengqi1436/IconDock`，通过 GitHub Releases 分发，带安装包与静默自动更新。
+- 发布：开源（GPL-3.0），仓库 `mengqi1436/IconDock`，通过 GitHub Releases 分发，带安装包与静默自动更新。
 
 可度量的目标：
 
@@ -367,6 +367,7 @@ Inno Setup 6，要点：
 - 安装完自动启动，静默安装时不启动。
 - 开始菜单一个快捷方式，不建桌面快捷方式。
 - 语言 ChineseSimplified 与 English，`ShowLanguageDialog=auto`。
+- 安装向导第一步展示 GPL-3.0 许可协议（根目录 LICENSE），静默安装自动跳过。
 - 开机自启的注册表值由程序自己在首次启动时写入，不由安装包写。
 - 静默参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
 
