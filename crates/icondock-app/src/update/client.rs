@@ -89,7 +89,13 @@ impl Default for UreqClient {
 
 impl UreqClient {
     pub fn new() -> Self {
+        // 这里只启用了 native-tls 一个加密后端，ureq 的默认选择却是 Rustls。
+        // 不明说的话，第一个 HTTPS 请求会在 ureq 内部 panic
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .build();
         let agent = Agent::config_builder()
+            .tls_config(tls)
             .timeout_per_read(Some(Duration::from_secs(READ_TIMEOUT_SECS)))
             .user_agent(format!("IconDock/{}", env!("CARGO_PKG_VERSION")))
             .build()
@@ -343,6 +349,16 @@ mod tests {
         );
         assert_eq!(result.unwrap(), 7);
         assert_eq!(calls, 1);
+    }
+
+    /// 其余测试都注入假的客户端，走不到真实的加密配置，唯一联网的那个又默认不跑，
+    /// 所以这里不靠网络钉住 `UreqClient::new` 的加密选择（为什么必须是它见那边的注释）
+    #[test]
+    fn 真实客户端用的是系统自带的加密() {
+        assert_eq!(
+            UreqClient::new().agent.config().tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls
+        );
     }
 
     /// 联网测试：本机到 GitHub 的连接不稳定，失败不代表代码有问题，默认不跑
