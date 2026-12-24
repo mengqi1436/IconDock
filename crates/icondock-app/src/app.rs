@@ -195,16 +195,23 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         }
     }
 
-    // 热区窗口的工具窗口样式（不占任务栏）要等窗口实体建好才能写：rebuild 里的 show()
-    // 只是登记显示，实体要等事件循环回调才创建。事件循环启动 200 毫秒后补写一次，
+    // 四个窗口的工具窗口样式与属主（不占任务栏、不进 Alt+Tab）要等窗口实体建好才能写：
+    // 启动路径里的 show() 只是登记显示，实体要等事件循环回调才创建。按微软任务栏文档，
+    // Shell 只在窗口隐藏时重新评估按钮，所以赶在面板首次显示（启动请求 50 毫秒后）之前、
+    // 窗口实体刚创建还隐藏着的这一拍写：面板、添加窗口、属性窗口一次到位；热区窗口
+    // 登记时就是可见的，补写时由 set_tool_window 自己藏一下再显示，让 Shell 重估。
     // 全屏轮询里每秒兜底（rebuild 的新窗口与实体尚未就绪的都靠它）
     let tool_window_timer = Timer::default();
     {
         let zones = Rc::clone(&zones);
         tool_window_timer.start(
             TimerMode::SingleShot,
-            Duration::from_millis(200),
+            Duration::from_millis(30),
             move || {
+                let _ = icondock_platform::set_tool_window(crate::panel::panel_hwnd());
+                let _ = icondock_platform::set_tool_window(crate::app::panel_ui::add_window_hwnd());
+                let _ =
+                    icondock_platform::set_tool_window(crate::app::panel_ui::props_window_hwnd());
                 let (done, total) = zones.borrow().refresh_tool_window();
                 eprintln!("[热区] 工具窗口 {done}/{total}");
             },

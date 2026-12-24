@@ -16,9 +16,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, IsIconic, LoadIconW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, ICON_BIG, SW_RESTORE, WM_SETICON,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadIconW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, ICON_BIG,
+    SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::sysinfo;
@@ -219,25 +219,26 @@ pub fn set_default_owner(owner: isize) {
 /// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
 /// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，做法按微软任务栏文档的两种之一：
 /// 1. 属主（根修）：每次调用把 [`set_default_owner`] 记下的隐藏窗口设为本窗口的属主。
-///    Shell 不给带属主的可见窗口安排按钮，而属主关系不属于扩展样式，界面库重写样式
-///    抹不掉它，设一次永久有效；
-/// 2. 工具窗口样式（辅助）：抑制 Alt+Tab 并与属主互为双保险。界面库每次显隐与最小化
-///    都会按缓存整体重写扩展样式，且 Shell 只在窗口隐藏时才重新评估按钮，所以运行期
-///    改样式必须靠反复补写：面板每次显示都调用；热区由启动后的一次性补写加每秒的
-///    全屏轮询兜底；添加与属性窗口在各自打开时调用。
+///    Shell 不给带属主的可见窗口安排按钮、也不把它列进 Alt+Tab；属主关系不属于扩展
+///    样式，界面库重写样式抹不掉它，设一次永久有效；
+/// 2. 工具窗口样式（辅助）：界面库每次显隐与最小化都会按缓存整体重写扩展样式，而
+///    Shell 只在窗口隐藏时才重新评估按钮，所以运行期补写样式要配合隐藏再显示
+///    （见函数末尾）。属主一旦设好，这两条都只是双保险。
 ///
 /// 时机：窗口实体是界面库在事件循环回调里惰性创建的，登记显示（show）时实体还不存在，
-/// 此时取到的句柄是 0，这里直接返回 false。
+/// 此时取到的句柄是 0，这里直接返回 false。启动后的第一拍在实体刚创建、还隐藏着时
+/// 调用，属主就在隐藏态设好了，之后每次显示都无需再重估。
 pub fn set_tool_window(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
     let owner = DEFAULT_OWNER.load(Ordering::SeqCst);
-    // 安全性：读写这一个窗口的扩展样式与属主，置位工具窗口、清掉任务栏按钮、补属主
+    // 安全性：读写这一个窗口的扩展样式与属主，必要时隐藏再显示一次
     unsafe {
         let h = HWND(hwnd as _);
+        let had_owner = owner != 0 && GetWindowLongPtrW(h, GWLP_HWNDPARENT) == owner;
         // GWLP_HWNDPARENT 设的是属主而不是父子关系；不能把窗口设成自己的属主
-        if owner != 0 && owner != hwnd {
+        if owner != 0 && owner != hwnd && !had_owner {
             SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner);
         }
         let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -249,6 +250,11 @@ pub fn set_tool_window(hwnd: isize) -> bool {
         let updated = (style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
         // 写回结果不核对，与 set_window_big_icon 同理
         SetWindowLongPtrW(h, GWL_EXSTYLE, updated);
+        // 刚在可见状态下补上属主：Shell 只在窗口隐藏时重新评估，藏一下再不激活地显示回来
+        if owner != 0 && owner != hwnd && !had_owner && IsWindowVisible(h).as_bool() {
+            let _ = ShowWindow(h, SW_HIDE);
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
     }
     true
 }
