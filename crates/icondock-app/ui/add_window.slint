@@ -7,7 +7,7 @@
 // 类型筛选按钮的值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
 
 import {
-    Theme, AddRow, ThemedButton, OptionChip, CloseIcon, CheckBox, TextInputField,
+    Theme, AddRow, ThemedButton, OptionChip, CloseIcon, CheckBox, TextInputField, SystemToolIcon,
 } from "common.slint";
 
 export component AddWindow inherits Window {
@@ -213,6 +213,13 @@ export component AddWindow inherits Window {
                                         width: 28px;
                                         height: 28px;
                                         opacity: item.invalid ? 0.38 : 1.0;
+                                    }
+                                    if !item.has-icon && item.tool != "": SystemToolIcon {
+                                        width: 20px;
+                                        height: 20px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        kind: item.tool;
                                     }
                                 }
                                 VerticalLayout {

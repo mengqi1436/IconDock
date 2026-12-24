@@ -127,6 +127,32 @@ export component CheckBox inherits Rectangle {
     }
 }
 
+// 滑块开关：设置页用。开时轨道是操作蓝、圆点靠右；关时轨道是细线灰、圆点靠左
+export component SlideSwitch inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? Theme.accent : Theme.border;
+    animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        y: (parent.height - self.height) / 2;
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        border-radius: 9px;
+        background: #ffffff;
+        animate x { duration: 150ms; }
+    }
+}
+
 // 单行输入框。界面库自带的输入框颜色取自它自己的一套配色，跟随的是系统的深浅色而不是本主题，
 // 放进深色面板里会是一块浅色，所以自己画。结构照它的通用底层：文字比框宽时跟着光标滚动，
 // 输入法预编辑期间不显示占位文字，右键有编辑菜单。
@@ -278,6 +304,143 @@ export component SearchIcon inherits Rectangle {
     }
 }
 
+// 三横线：设置入口
+export component MenuIcon inherits Rectangle {
+    width: 16px;
+    height: 13px;
+    background: transparent;
+    VerticalLayout {
+        spacing: 3.5px;
+        Rectangle { width: 16px; height: 1.6px; border-radius: 1px; background: Theme.text; }
+        Rectangle { width: 16px; height: 1.6px; border-radius: 1px; background: Theme.text; }
+        Rectangle { width: 16px; height: 1.6px; border-radius: 1px; background: Theme.text; }
+    }
+}
+
+// ---- 动作类系统工具的矢量图标 ----
+// 这些工具没有可取图标的 shell 对象（锁定、睡眠、关机、重启、休眠、注销），
+// 由界面画线条图标；颜色跟 Theme.text-dim，随深浅主题变化，任意尺寸都清晰。
+// 统一 24×24 视窗，入口是 SystemToolIcon，按 tool 标识分发。
+
+component LockGlyph inherits Rectangle {
+    background: transparent;
+    Rectangle {
+        x: 5px;
+        y: 10px;
+        width: 14px;
+        height: 10px;
+        border-radius: 2.5px;
+        background: transparent;
+        border-width: 1.7px;
+        border-color: Theme.text-dim;
+    }
+    Path {
+        x: 7px;
+        y: 3px;
+        width: 10px;
+        height: 8px;
+        viewbox-width: 10;
+        viewbox-height: 8;
+        stroke: Theme.text-dim;
+        stroke-width: 1.7px;
+        commands: "M 0 8 L 0 3.6 C 0 1.6 1.6 0 3.6 0 C 5.6 0 7.2 1.6 7.2 3.6 L 7.2 8";
+    }
+}
+
+component SleepGlyph inherits Rectangle {
+    background: transparent;
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        fill: Theme.text-dim;
+        commands: "M 12.4 1.8 C 7.2 2.3 3.2 6.6 3.2 11.8 C 3.2 17.1 7.5 21.4 12.8 21.4 C 16.3 21.4 19.4 19.5 21 16.7 C 20.5 16.8 20 16.8 19.5 16.8 C 13.9 16.8 9.4 12.3 9.4 6.7 C 9.4 4.9 9.9 3.2 10.7 1.7 Z";
+    }
+}
+
+component PowerGlyph inherits Rectangle {
+    background: transparent;
+    Rectangle {
+        x: 11px;
+        y: 2px;
+        width: 2px;
+        height: 8.5px;
+        border-radius: 1px;
+        background: Theme.text-dim;
+    }
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        stroke: Theme.text-dim;
+        stroke-width: 1.7px;
+        // 从右上起，顺时针画一圈缺了上方的圆弧
+        commands: "M 18.2 4.4 C 20.6 6.6 22 9.6 22 12.9 C 22 17.9 17.9 22 12.9 22 C 7.9 22 3.8 17.9 3.8 12.9 C 3.8 9.6 5.2 6.6 7.6 4.4";
+    }
+}
+
+component RestartGlyph inherits Rectangle {
+    background: transparent;
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        stroke: Theme.text-dim;
+        stroke-width: 1.7px;
+        // 从左上起，顺时针画一圈缺了右上方的圆弧，箭头补在缺口
+        commands: "M 3.6 6.6 C 2.5 8.5 1.9 10.6 1.9 12.9 C 1.9 17.9 6 22 11 22 C 16 22 20.1 17.9 20.1 12.9 C 20.1 10.6 19.5 8.5 18.4 6.6";
+    }
+    Path {
+        x: 14px;
+        y: 1.5px;
+        width: 8px;
+        height: 7px;
+        viewbox-width: 8;
+        viewbox-height: 7;
+        fill: Theme.text-dim;
+        commands: "M 0 0 L 8 0 L 4 7 Z";
+    }
+}
+
+// 休眠：月牙加两颗星
+component HibernateGlyph inherits Rectangle {
+    background: transparent;
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        fill: Theme.text-dim;
+        commands: "M 12.4 1.8 C 7.2 2.3 3.2 6.6 3.2 11.8 C 3.2 17.1 7.5 21.4 12.8 21.4 C 16.3 21.4 19.4 19.5 21 16.7 C 20.5 16.8 20 16.8 19.5 16.8 C 13.9 16.8 9.4 12.3 9.4 6.7 C 9.4 4.9 9.9 3.2 10.7 1.7 Z";
+    }
+    Path {
+        x: 17px;
+        y: 2px;
+        width: 5px;
+        height: 5px;
+        viewbox-width: 5;
+        viewbox-height: 5;
+        fill: Theme.text-dim;
+        commands: "M 2.5 0 L 2.9 2.1 L 5 2.5 L 2.9 2.9 L 2.5 5 L 2.1 2.9 L 0 2.5 L 2.1 2.1 Z";
+    }
+}
+
+// 按动作类系统工具的标识分发图标。kinds 见 SystemTool::slug。
+// 其余标识（此电脑、回收站等）系统里有真图标，不会走到这里；真走到了就画一个点占位
+export component SystemToolIcon inherits Rectangle {
+    in property <string> kind;
+    background: transparent;
+    if root.kind == "lock": LockGlyph {}
+    if root.kind == "sleep": SleepGlyph {}
+    if root.kind == "shutdown": PowerGlyph {}
+    if root.kind == "reboot": RestartGlyph {}
+    if root.kind == "hibernate": HibernateGlyph {}
+    if root.kind == "logoff": PowerGlyph {}
+}
+
 // 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。
 export struct UiTab {
     id: string,
@@ -285,13 +448,15 @@ export struct UiTab {
     is-system: bool,
 }
 
-// 网格里的一个条目。icon 未就绪时 has-icon 为 false，界面显示占位底。
+// 网格里的一个条目。icon 未就绪时 has-icon 为 false，界面显示占位底；
+// tool 非空时是动作类系统工具（锁定、睡眠等），没有可取的系统图标，界面画矢量图标。
 // invalid 是失效目标（灰态加角标）；dimmed 是"可见但不可点"（休眠未开启）。
 export struct UiEntry {
     entry-id: string,
     name: string,
     icon: image,
     has-icon: bool,
+    tool: string,
     invalid: bool,
     dimmed: bool,
 }
@@ -307,6 +472,7 @@ export struct SearchHit {
     name: string,
     icon: image,
     has-icon: bool,
+    tool: string,
     invalid: bool,
 }
 
@@ -316,6 +482,7 @@ export struct AddItem {
     name: string,
     icon: image,
     has-icon: bool,
+    tool: string,
     // 类型名（应用 / 文件夹 / 文件 / 网址）
     type-name: string,
     selected: bool,

@@ -46,7 +46,7 @@ use crate::App;
 use crate::Theme;
 use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
 
-use actions::SYSTEM_ENTRY_PREFIX;
+use actions::{tool_slug, SYSTEM_ENTRY_PREFIX};
 use icons::{IconCache, IconKey};
 use menus::{action, BlankMenuAction};
 
@@ -189,10 +189,14 @@ impl UiState {
         }
     }
 
-    /// 应用深浅色外观（跟随系统由后续里程碑接入，System 按深色处理），
+    /// 应用深浅色外观：浅色一律亮，深色一律暗，跟随系统读系统的应用深浅色偏好。
     /// 同时把网格与标签栏的几何交给界面：数值只在 `grid` 里定义，落点换算也用同一组。
     fn apply_look(&self) {
-        let dark = !matches!(self.settings.theme, icondock_core::model::Theme::Light);
+        let dark = match self.settings.theme {
+            icondock_core::model::Theme::Light => false,
+            icondock_core::model::Theme::Dark => true,
+            icondock_core::model::Theme::System => !self.platform.system_prefers_light(),
+        };
         let icon = self.layout.panel.icon_size;
         let left = matches!(
             self.layout.panel.tab_bar,
@@ -328,6 +332,12 @@ impl UiState {
                 name: raw.name.into(),
                 icon,
                 has_icon,
+                tool: raw
+                    .target
+                    .as_ref()
+                    .map(actions::tool_slug)
+                    .unwrap_or("")
+                    .into(),
                 invalid: raw.invalid,
                 dimmed: raw.dimmed,
             });
@@ -337,6 +347,14 @@ impl UiState {
 
     /// 缓存取图标；未命中且有余量时发起后台提取。返回 (图, 是否有图)。
     fn icon_or_request(&mut self, key: &IconKey, target: Option<Target>) -> (Image, bool) {
+        // 动作类系统工具（锁定、睡眠、关机、重启、休眠、注销）没有可取图标的
+        // shell 对象，提取必定为空：直接占位，交给界面画矢量图标
+        if matches!(
+            target,
+            Some(Target::System { ref tool }) if tool.is_action_only()
+        ) {
+            return (Image::default(), false);
+        }
         if let Some(img) = self.icon_cache.get(key) {
             return (img.clone(), true);
         }
@@ -538,6 +556,7 @@ impl UiState {
         struct Pending {
             name: String,
             invalid: bool,
+            tool: &'static str,
             key: IconKey,
             target: Target,
         }
@@ -554,6 +573,7 @@ impl UiState {
             pendings.push(Pending {
                 name: item.name.clone(),
                 invalid: item.invalid,
+                tool: tool_slug(&item.target),
                 key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
                 target: item.target.clone(),
             });
@@ -568,6 +588,7 @@ impl UiState {
                 name: p.name.into(),
                 icon,
                 has_icon,
+                tool: p.tool.into(),
                 invalid: p.invalid,
             });
         }
@@ -1106,8 +1127,15 @@ impl UiState {
         self.refresh_rows();
     }
 
-    /// Esc 分层（确认框 > 重命名框 > 搜索 > 隐藏面板）。返回 true 表示已消费。
+    /// Esc 分层（确认框 > 重命名框 > 设置覆盖层 > 搜索 > 隐藏面板）。返回 true 表示已消费。
     fn handle_esc(&mut self) -> bool {
+        if self
+            .with_app(|app| app.get_settings_open())
+            .unwrap_or(false)
+        {
+            self.with_app(|app| app.set_settings_open(false));
+            return true;
+        }
         if self.confirm_ctx.is_some() {
             self.confirm_cancelled();
             return true;
@@ -1125,6 +1153,53 @@ impl UiState {
             return true;
         }
         false
+    }
+
+    /// 设置覆盖层里的改动落到这里：更新模型、应用外观、写盘；失败的系统调用
+    /// 会把界面上的开关拨回实际状态。
+    fn persist_settings(&self) {
+        if let Err(error) = storage::save_settings(&self.config_dir, &self.settings) {
+            eprintln!("[设置] 设置保存失败：{error}");
+        }
+    }
+
+    fn set_theme_setting(&mut self, index: i32) {
+        self.settings.theme = match index {
+            1 => icondock_core::model::Theme::Light,
+            2 => icondock_core::model::Theme::Dark,
+            _ => icondock_core::model::Theme::System,
+        };
+        self.apply_look();
+        self.persist_settings();
+    }
+
+    fn set_autostart_setting(&mut self, on: bool) {
+        if let Err(error) = self.platform.set_autostart_enabled(on) {
+            // 写注册表失败（权限等）时设置不落库，界面拨回原值
+            eprintln!(
+                "[设置] 开机自启{}失败：{error}",
+                if on { "开启" } else { "取消" }
+            );
+        } else {
+            self.settings.autostart = on;
+            self.persist_settings();
+        }
+        let actual = self.settings.autostart;
+        self.with_app(|app| app.set_settings_autostart(actual));
+    }
+
+    fn set_hide_icons_setting(&mut self, on: bool) {
+        if let Err(error) = self.platform.set_desktop_icons_hidden(on) {
+            eprintln!(
+                "[设置] {}桌面图标失败：{error}",
+                if on { "隐藏" } else { "恢复" }
+            );
+        } else {
+            self.settings.hide_desktop_icons = on;
+            self.persist_settings();
+        }
+        let actual = self.settings.hide_desktop_icons;
+        self.with_app(|app| app.set_settings_hide_icons(actual));
     }
 
     fn clear_search(&mut self) {
@@ -1222,6 +1297,7 @@ impl UiState {
             selected: bool,
             in_tabs: bool,
             invalid: bool,
+            tool: &'static str,
             key: IconKey,
             target: Target,
         }
@@ -1241,6 +1317,7 @@ impl UiState {
                 selected: self.add_view.selected.contains(&lib),
                 in_tabs: item.in_tabs,
                 invalid: item.invalid,
+                tool: tool_slug(&item.target),
                 key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
                 target: item.target.clone(),
             });
@@ -1259,6 +1336,7 @@ impl UiState {
                 name: pending.name.into(),
                 icon,
                 has_icon,
+                tool: pending.tool.into(),
                 type_name: pending.type_label.into(),
                 selected: pending.selected,
                 in_tabs: pending.in_tabs,
@@ -1663,6 +1741,14 @@ pub fn attach(
         props_ctx: None,
     };
     st.apply_look();
+    let theme_index = match st.settings.theme {
+        icondock_core::model::Theme::Light => 1,
+        icondock_core::model::Theme::Dark => 2,
+        icondock_core::model::Theme::System => 0,
+    };
+    app.set_settings_theme(theme_index);
+    app.set_settings_autostart(st.settings.autostart);
+    app.set_settings_hide_icons(st.settings.hide_desktop_icons);
     st.refresh_tabs();
     st.refresh_rows();
     st.spawn_scan();
@@ -1752,6 +1838,16 @@ fn install_callbacks(app: &App) {
             st.content_width = width;
             st.refresh_rows();
         });
+    });
+    // 设置覆盖层（右上角三横线）
+    app.on_settings_theme_changed(|index| {
+        dispatch(|st| st.set_theme_setting(index));
+    });
+    app.on_settings_autostart_changed(|on| {
+        dispatch(|st| st.set_autostart_setting(on));
+    });
+    app.on_settings_hide_icons_changed(|on| {
+        dispatch(|st| st.set_hide_icons_setting(on));
     });
     // 搜索
     app.on_search_query_changed(|query| {

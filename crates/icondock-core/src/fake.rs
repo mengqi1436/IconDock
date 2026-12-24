@@ -43,6 +43,8 @@ pub struct FakeState {
     pub hibernate: bool,
     pub os_build: u32,
     pub language: String,
+    /// system_prefers_light 返回的值，测试按需设置
+    pub prefers_light: bool,
     pub dirs: Option<DataDirs>,
     /// 按先后顺序记下的启动请求
     pub launches: Vec<LaunchRequest>,
@@ -83,6 +85,7 @@ impl Default for FakeState {
             // Windows 11 24H2 的内部版本号，支持系统 Mica 背景
             os_build: 26100,
             language: "zh-CN".to_owned(),
+            prefers_light: true,
             dirs: None,
             launches: Vec::new(),
             tools: Vec::new(),
@@ -237,6 +240,10 @@ impl Platform for FakePlatform {
         lock(&self.state).language.clone()
     }
 
+    fn system_prefers_light(&self) -> bool {
+        lock(&self.state).prefers_light
+    }
+
     fn data_dirs(&self) -> PlatformResult<DataDirs> {
         Ok(lock(&self.state).dirs.clone().unwrap_or_else(|| {
             let root = std::env::temp_dir().join("icondock-fake");
@@ -287,6 +294,7 @@ mod tests {
 
         let platform = FakePlatform::new(FakeState {
             language: String::new(),
+            prefers_light: true,
             ..Default::default()
         });
         assert!(contract_violations(&platform)

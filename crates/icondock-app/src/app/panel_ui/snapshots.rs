@@ -287,10 +287,21 @@ fn fill_icons(skip: &[&str]) {
                 .and_then(|d| d.icon.clone())
                 .unwrap_or_default()
         };
-        // 网格里的条目，加上搜索结果里来自应用库的条目
+        // 网格里的条目，加上搜索结果里来自应用库的条目。
+        // 动作类系统工具跳过：真实提取对它们返回空，界面画的是矢量图标，
+        // 这里填了假图标就会把矢量分支盖住
         let mut keys: Vec<(IconKey, String)> = st
             .identity_cells
             .keys()
+            .filter(|identity| {
+                !st.library.iter().any(|item| {
+                    item.target.identity_key() == **identity
+                        && matches!(
+                            item.target,
+                            Target::System { ref tool } if tool.is_action_only()
+                        )
+                })
+            })
             .map(|identity| {
                 (
                     IconKey::new(identity.clone(), size, ""),
@@ -300,6 +311,12 @@ fn fill_icons(skip: &[&str]) {
             .collect();
         for &lib in &st.hits_library_index {
             if let Some(item) = st.library.get(lib) {
+                if matches!(
+                    item.target,
+                    Target::System { ref tool } if tool.is_action_only()
+                ) {
+                    continue;
+                }
                 let identity = item.target.identity_key();
                 keys.push((
                     IconKey::new(identity.clone(), size, variant_of(item)),
@@ -310,6 +327,12 @@ fn fill_icons(skip: &[&str]) {
         // 添加窗口里在列的条目
         for &lib in &st.add_shown {
             if let Some(item) = st.library.get(lib) {
+                if matches!(
+                    item.target,
+                    Target::System { ref tool } if tool.is_action_only()
+                ) {
+                    continue;
+                }
                 let identity = item.target.identity_key();
                 keys.push((
                     IconKey::new(identity.clone(), size, variant_of(item)),
@@ -566,14 +589,19 @@ fn assert_tab_bar_on_left(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
 fn render_panel_snapshots() {
     install_platform();
 
-    // 场景一：默认外观。顶部标签栏、图标 64，依次看系统工具分页与两个用户分页。
-    // "浏览器"故意不给图标，连同失效的那一条一起看占位与角标
+    // 场景一：深色外观。顶部标签栏、图标 64，依次看系统工具分页与两个用户分页。
+    // "浏览器"故意不给图标，连同失效的那一条一起看占位与角标。
+    // 主题显式深色：默认设置是跟随系统，快照平台返回的是浅色偏好（见场景七）
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: icondock_core::model::Theme::Dark,
+            ..Settings::default()
+        };
         let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
-            &Settings::default(),
+            &settings,
             &sample_scan(),
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
@@ -690,6 +718,63 @@ fn render_panel_snapshots() {
         );
     }
 
+    // 场景三B：跟随系统的默认外观。快照平台的假系统偏好是浅色，
+    // 所以跟随系统在这里渲染为浅色（深色由场景一的显式深色覆盖）
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (_app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &Settings::default(),
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        let shot = snapshot(
+            &windows.main,
+            "14-default-system-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        assert_tab_bar_on_top(&shot);
+        assert_no_tab_bar_in_middle(&shot);
+    }
+
+    // 场景三C：设置覆盖层（右上角三横线）。浅色。主题行里"跟随系统"选中芯片的
+    // 中性填充落在探针的亮度差带里
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: Theme::Light,
+            ..Settings::default()
+        };
+        let (app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &settings,
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        app.set_settings_open(true);
+        app.set_settings_theme(0);
+        app.set_settings_autostart(true);
+        app.set_settings_hide_icons(false);
+        advance_clock();
+        let shot = snapshot(
+            &windows.main,
+            "15-settings-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        // 主题行（标题下方）里"跟随系统"芯片的填充底
+        let mid = count_active_tab_fill(&shot, 96, 260, 120, 152);
+        assert!(
+            mid > 300,
+            "设置覆盖层的主题行里应当有选中芯片的填充底，实际只有 {mid} 个像素"
+        );
+    }
+
     // 场景四：一个分页里的条目多到要滚动，第一行必须还在标签栏下面
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
@@ -711,13 +796,18 @@ fn render_panel_snapshots() {
         assert_grid_first_row_intact(&shot);
     }
 
-    // 场景五：条目的右键菜单。在第一个条目（左上角，图标中心）上按右键
+    // 场景五：条目的右键菜单。在第一个条目（左上角，图标中心）上按右键。
+    // 菜单底断言是深色值，主题显式深色
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: icondock_core::model::Theme::Dark,
+            ..Settings::default()
+        };
         let (_app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
-            &Settings::default(),
+            &settings,
             &sample_scan(),
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
@@ -749,13 +839,18 @@ fn render_panel_snapshots() {
         assert_context_menu_at(&shot);
     }
 
-    // 场景六：关机前的确认框，应当在面板正中
+    // 场景六：关机前的确认框，应当在面板正中。确认框的边线断言是深色值，
+    // 主题显式深色
     {
         let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: icondock_core::model::Theme::Dark,
+            ..Settings::default()
+        };
         let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
-            &Settings::default(),
+            &settings,
             &sample_scan(),
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
@@ -781,7 +876,11 @@ fn render_panel_snapshots() {
                 ..Settings::default()
             }
         } else {
-            Settings::default()
+            // 深色变体显式深色：默认设置是跟随系统，快照平台返回浅色偏好
+            Settings {
+                theme: Theme::Dark,
+                ..Settings::default()
+            }
         };
         let (_app, windows, _) = build_panel(
             dir.path(),

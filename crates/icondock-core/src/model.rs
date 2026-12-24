@@ -104,6 +104,43 @@ impl SystemTool {
         )
     }
 
+    /// 是不是纯动作类工具：没有对应的 shell 对象，取不到系统图标，
+    /// 界面对这几类画矢量图标。与平台层图标提取返回空的那一组一致。
+    pub fn is_action_only(self) -> bool {
+        matches!(
+            self,
+            SystemTool::Lock
+                | SystemTool::Sleep
+                | SystemTool::Shutdown
+                | SystemTool::Reboot
+                | SystemTool::Logoff
+                | SystemTool::Hibernate
+        )
+    }
+
+    /// 稳定的英文标识，交给界面选图标。动作类工具（锁定、睡眠、关机、重启、
+    /// 休眠、注销）没有可取图标的 shell 对象，界面对这几类画矢量图标，其余
+    /// 类从系统取真图标，这个标识只是备用。
+    pub fn slug(self) -> &'static str {
+        match self {
+            SystemTool::ThisPc => "this_pc",
+            SystemTool::RecycleBin => "recycle_bin",
+            SystemTool::Settings => "settings",
+            SystemTool::ControlPanel => "control_panel",
+            SystemTool::TaskManager => "task_manager",
+            SystemTool::Lock => "lock",
+            SystemTool::Sleep => "sleep",
+            SystemTool::Shutdown => "shutdown",
+            SystemTool::Reboot => "reboot",
+            SystemTool::Logoff => "logoff",
+            SystemTool::Hibernate => "hibernate",
+            SystemTool::Run => "run",
+            SystemTool::NetworkConnections => "network_connections",
+            SystemTool::ShowDesktop => "show_desktop",
+            SystemTool::EmptyRecycleBin => "empty_recycle_bin",
+        }
+    }
+
     /// 界面上显示的中文名。
     pub fn display_name(self) -> &'static str {
         match self {

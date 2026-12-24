@@ -71,6 +71,15 @@ pub fn system_tool_of(entry_id: &str) -> Option<SystemTool> {
         .find(|tool| tool.as_key() == key)
 }
 
+/// 目标的动作类工具标识（SystemTool::slug），交给界面画矢量图标。
+/// 非系统目标没有标识，界面走系统图标或占位。
+pub fn tool_slug(target: &Target) -> &'static str {
+    match target {
+        Target::System { tool } => tool.slug(),
+        _ => "",
+    }
+}
+
 /// 生成系统工具条目的界面 ID。
 pub fn system_entry_id(tool: SystemTool) -> String {
     format!("{SYSTEM_ENTRY_PREFIX}{}", tool.as_key())

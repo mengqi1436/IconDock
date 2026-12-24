@@ -202,6 +202,10 @@ pub trait Platform: Send + Sync {
     /// 界面的首选语言，BCP-47 格式，例如 `zh-CN`、`en-US`。
     fn system_language(&self) -> String;
 
+    /// 系统的应用深浅色偏好是不是浅色。读不到（值不存在）时按浅色处理，
+    /// 与 Windows 11 新装机的默认一致。
+    fn system_prefers_light(&self) -> bool;
+
     // ---- 路径与排序 ----
 
     /// 数据目录。实现不负责创建它们。

@@ -25,6 +25,25 @@ pub(crate) fn os_build_number() -> u32 {
     *CACHED.get_or_init(query_build_number)
 }
 
+/// 系统的应用深浅色偏好是不是浅色。读 `HKCU\Control Panel\Desktop\Colors` 旁的
+/// `AppsUseLightTheme`（Windows 10 1809 起存在），值缺省时按浅色处理，
+/// 与 Windows 11 新装机的默认一致。用户在系统设置里切换深浅色后，值立即变化。
+pub(crate) fn system_prefers_light() -> bool {
+    // 安全性：只读一个注册表值
+    registry::open_key(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        KEY_READ,
+    )
+    .ok()
+    .and_then(|hkey| {
+        let value = registry::read_dword(hkey, "AppsUseLightTheme");
+        registry::close_key(hkey);
+        value
+    })
+    .map(|v| v == 1)
+    .unwrap_or(true)
+}
+
 fn query_build_number() -> u32 {
     // RtlGetVersion 在 windows crate 的 Wdk 命名空间里（需要未启用的 Wdk feature），
     // 所以按惯例直接从 ntdll.dll 动态取函数指针调用，不引入新 feature

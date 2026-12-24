@@ -94,6 +94,10 @@ impl Platform for RealPlatform {
         crate::sysinfo::system_language()
     }
 
+    fn system_prefers_light(&self) -> bool {
+        crate::sysinfo::system_prefers_light()
+    }
+
     fn data_dirs(&self) -> PlatformResult<DataDirs> {
         crate::sysinfo::data_dirs()
     }
