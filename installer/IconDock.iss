@@ -110,11 +110,11 @@ Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; \
 ; /SUPPRESSMSGBOXES 只与 /SILENT、/VERYSILENT 组合生效（文档原文）。
 
 [Code]
-; ============ 卸载（DESIGN.md 9.2）============
-; 时序（官方事件文档）：InitializeUninstall -> 进度窗创建（InitializeUninstall-
-; ProgressForm）-> 删除文件 -> usPostUninstall -> usDone。
-; 我们在 InitializeUninstall 里结束进程并调用程序的清理开关；在 usPostUninstall
-; （所有文件已删、进程已退）按复选框状态删配置数据。
+// ============ 卸载（DESIGN.md 9.2）============
+// 时序（官方事件文档）：InitializeUninstall -> 进度窗创建（InitializeUninstall-
+// ProgressForm）-> 删除文件 -> usPostUninstall -> usDone。
+// 我们在 InitializeUninstall 里结束进程并调用程序的清理开关；在 usPostUninstall
+// （所有文件已删、进程已退）按复选框状态删配置数据。
 
 var
   // 卸载进度窗上的"同时删除配置数据"复选框；静默卸载不创建（保持 nil）
