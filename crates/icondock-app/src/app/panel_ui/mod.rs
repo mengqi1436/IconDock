@@ -15,6 +15,8 @@
 //! 无法在 crate 根注册新模块；`app.rs` 里 `pub mod panel_ui;` 一行即可挂上。
 
 mod actions;
+#[cfg(test)]
+mod doc_shots;
 mod grid;
 mod icons;
 mod menus;

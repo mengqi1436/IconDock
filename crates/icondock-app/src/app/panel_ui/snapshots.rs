@@ -6,6 +6,8 @@
 //!
 //! 这个进程里没有事件循环，后台线程回传的东西（扫描结果、图标）到不了主线程，
 //! 所以扫描结果由这里直接交给状态，图标由这里直接填进缓存。
+//!
+//! 放进说明文档的那套截图（`docs/screenshots/`）由 [`super::doc_shots`] 用同一套基础出图。
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -45,10 +47,10 @@ thread_local! {
 }
 
 /// 一个面板连同它的两个附属窗口的内存窗口
-struct PanelWindows {
-    main: Rc<MinimalSoftwareWindow>,
-    add: Rc<MinimalSoftwareWindow>,
-    props: Rc<MinimalSoftwareWindow>,
+pub(super) struct PanelWindows {
+    pub(super) main: Rc<MinimalSoftwareWindow>,
+    pub(super) add: Rc<MinimalSoftwareWindow>,
+    pub(super) props: Rc<MinimalSoftwareWindow>,
 }
 
 /// 只负责"给组件一块可以画的区域"的平台，并记下创建过的窗口。
@@ -72,7 +74,7 @@ impl Platform for SnapshotPlatform {
 ///
 /// Slint 把平台上下文按线程存放：`set_platform` 只对调用它的线程生效，别的线程里
 /// 创建组件会落到真实的窗口后端上去。测试各自跑在独立线程里，所以每线程装一份。
-fn install_platform() {
+pub(super) fn install_platform() {
     if PLATFORM_INSTALLED.with(|flag| flag.replace(true)) {
         return;
     }
@@ -215,7 +217,7 @@ fn sample_scan() -> Vec<ScannedTarget> {
 
 /// 建一个带样例数据的面板。调用方用自己的临时目录守着 `dir`。
 /// 返回的面板、三个内存窗口与假平台都归调用方，测试借假平台查看启动请求。
-fn build_panel(
+pub(super) fn build_panel(
     dir: &Path,
     layout: &Layout,
     settings: &Settings,
@@ -279,6 +281,15 @@ fn wait_for_launch(platform: &FakePlatform) -> LaunchRequest {
 /// 网格、搜索结果、添加窗口三处的条目都要覆盖：图标到达后的分发看的是条目标识，
 /// 但前提是缓存里有它那把钥匙（带各自的图标变体）
 fn fill_icons(skip: &[&str]) {
+    fill_icons_with(skip, |_, size, i| Some(rounded_icon(size, i)));
+}
+
+/// [`fill_icons`] 的通用形：图标由 `make_icon` 按条目标识给出，返回 `None` 表示这一条不给。
+/// `size` 是图标的逻辑边长，`i` 是这一条在待填清单里的序号
+pub(super) fn fill_icons_with(
+    skip: &[&str],
+    make_icon: impl Fn(&str, u32, usize) -> Option<RgbaIcon>,
+) {
     super::dispatch(|st| {
         let size = st.phys_icon_size();
         let variant_of = |item: &icondock_core::library::LibraryItem| {
@@ -346,7 +357,9 @@ fn fill_icons(skip: &[&str]) {
             if skip.iter().any(|frag| identity.contains(frag)) {
                 continue;
             }
-            images.push((key.clone(), super::to_image(&rounded_icon(size, i))));
+            if let Some(icon) = make_icon(identity, size, i) {
+                images.push((key.clone(), super::to_image(&icon)));
+            }
         }
         for (key, image) in images {
             st.icon_cache.insert(key.clone(), image.clone());
@@ -414,7 +427,7 @@ fn show_window(window: &MinimalSoftwareWindow, width: u32, height: u32) {
 
 /// 画三遍并取后一遍：第一遍是为了触发布局与"宽度变了"的回调，第二遍之后过渡动画
 /// 已经走完，第三遍才是稳定的画面
-fn draw_stable(
+pub(super) fn draw_stable(
     window: &MinimalSoftwareWindow,
     name: &str,
     width: u32,
@@ -435,12 +448,12 @@ fn draw_stable(
 }
 
 /// 各窗口的默认尺寸，与界面文件里根组件的 width / height 一致
-const PANEL_WIDTH: u32 = 720;
-const PANEL_HEIGHT: u32 = 520;
-const ADD_WIDTH: u32 = 580;
-const ADD_HEIGHT: u32 = 540;
-const PROPS_WIDTH: u32 = 480;
-const PROPS_HEIGHT: u32 = 380;
+pub(super) const PANEL_WIDTH: u32 = 720;
+pub(super) const PANEL_HEIGHT: u32 = 520;
+pub(super) const ADD_WIDTH: u32 = 580;
+pub(super) const ADD_HEIGHT: u32 = 540;
+pub(super) const PROPS_WIDTH: u32 = 480;
+pub(super) const PROPS_HEIGHT: u32 = 380;
 
 /// 画一张图存成 PNG，并把合成好的画面返回给调用方检查。
 ///
