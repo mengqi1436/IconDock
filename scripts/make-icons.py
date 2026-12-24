@@ -4,10 +4,9 @@
 依赖 Pillow，只在换图标时用，构建不需要它。
 
 - 源图：assets/IconDock.jpeg
-- 输出：crates/icondock-app/resources/IconDock.ico（编进 exe：资源管理器里显示的文件图标；
-        窗口不带图标时，任务栏上系统回退用的也是它）
-        crates/icondock-app/ui/icon.png（托盘。界面库把它原样交给系统、由系统缩放到显示尺寸，
-        所以这里直接给显示尺寸的图，而不是让系统去缩一张大图）
+- 输出：crates/icondock-app/resources/IconDock.ico（编进 exe：资源管理器里显示的文件图标）
+        crates/icondock-app/ui/icon.png（托盘图标，也是各窗口 icon 属性用的图。界面库把托盘图
+        原样交给系统、由系统缩放到显示尺寸，所以这里直接给显示尺寸的图，而不是让系统去缩一张大图）
 """
 
 from pathlib import Path

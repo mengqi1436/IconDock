@@ -128,6 +128,8 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     app.invoke_focus_input();
 
     let hwnd = hwnd_of(window);
+    // 任务栏按钮要的大图标界面库没设，见 set_window_big_icon 的说明
+    let icon_ok = icondock_platform::set_window_big_icon(hwnd);
     let foreground_ok = icondock_platform::set_foreground_window(hwnd);
     if platform.os_build_number() >= 22621 {
         // 系统背景材质。失败（太旧或调用不可用）就忽略：面板自带半透明底色兜底
@@ -136,7 +138,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     // 面板界面钩子：清弹出物计数、清搜索、按当前几何刷新（M4 接入）
     crate::app::panel_ui::panel_shown();
     eprintln!(
-        "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}",
+        "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}，任务栏图标 {}",
         source.name(),
         monitor.bounds.x,
         monitor.bounds.y,
@@ -148,6 +150,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
         phys_w,
         phys_h,
         if foreground_ok { "成功" } else { "失败" },
+        if icon_ok { "成功" } else { "失败" },
     );
 }
 
@@ -186,7 +189,8 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
 }
 
 /// 从 Slint 窗口取 Win32 句柄。窗口是惰性创建的，`show()` 之前取到的是 0。
-fn hwnd_of(window: &slint::Window) -> isize {
+/// 添加窗口、属性窗口、热区窗口给自己设任务栏图标时也用它。
+pub(crate) fn hwnd_of(window: &slint::Window) -> isize {
     use raw_window_handle::HasWindowHandle as _;
     window
         .window_handle()

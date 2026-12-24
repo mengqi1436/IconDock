@@ -1133,6 +1133,7 @@ impl UiState {
         self.add_view.anchor = 0;
         self.add_rows_model.set_vec(Vec::new());
         let _ = self.add.show();
+        let _ = icondock_platform::set_window_big_icon(crate::panel::hwnd_of(self.add.window()));
         self.add.invoke_focus_search();
         self.refresh_add_rows();
         self.refresh_library_async();
@@ -1426,6 +1427,7 @@ impl UiState {
         self.props.set_path_editable(editable);
         self.props.set_admin_editable(editable);
         let _ = self.props.show();
+        let _ = icondock_platform::set_window_big_icon(crate::panel::hwnd_of(self.props.window()));
     }
 
     fn close_properties(&mut self) {

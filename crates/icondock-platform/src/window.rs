@@ -5,15 +5,18 @@
 
 use std::time::Duration;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, LoadIconW, SendMessageW, SetForegroundWindow, ICON_BIG, WM_SETICON,
+};
 
 use crate::sysinfo;
 use icondock_core::platform::{PlatformError, PlatformResult};
@@ -106,6 +109,46 @@ pub fn set_backdrop(hwnd: isize, backdrop: Backdrop) -> PlatformResult<()> {
     result.map_err(|e| PlatformError::System(format!("设置系统背景失败：{e}")))
 }
 
+/// 把 exe 里编好的程序图标设成窗口的大图标，任务栏按钮与 Alt+Tab 用的是它。
+/// 句柄无效或加载不到图标时返回 false。发出去之后不核对结果：那个系统调用返回的是被替换掉的
+/// 旧图标，说明不了成败。
+///
+/// 标题栏用的小图标界面库会自己设，大图标它没设：Slint 1.19.1 创建窗口时只填了通用的
+/// 那一档，没填 Windows 专属的任务栏图标（i-slint-backend-winit 的 winitwindowadapter.rs:723，
+/// winit 的 platform_impl/windows/window.rs:1250-1251）。它只在窗口的图标属性运行期发生变化时
+/// 才连大图标一起设（同文件 376-383），而窗口组件的这个属性是写死的，那条路径走不到。
+/// 取 exe 里的图标而不是界面库里那张 32 像素的小图：它有 16 到 256 八档，缩到任务栏尺寸不走样。
+/// 窗口要先显示再调用，显示之前窗口实体还不存在。
+pub fn set_window_big_icon(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // 安全性：从本程序的资源里加载一个共享图标，只读；发的消息只改这一个窗口的图标
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return false;
+        };
+        // 图标资源的编号是 1，见 crates/icondock-app/resources/IconDock.rc
+        let Ok(icon) = LoadIconW(
+            Some(instance.into()),
+            windows::core::PCWSTR(std::ptr::without_provenance(1)),
+        ) else {
+            return false;
+        };
+        if icon.0.is_null() {
+            return false;
+        }
+        // 共享图标由系统管理，不用销毁
+        SendMessageW(
+            HWND(hwnd as _),
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+    }
+    true
+}
+
 /// 告诉系统这个窗口用深色还是浅色的边框与标题。
 ///
 /// `DWMWA_USE_IMMERSIVE_DARK_MODE` 的属性值在新系统上是 20，旧系统的内部预览版
@@ -132,5 +175,16 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
                 4,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set_window_big_icon;
+
+    /// 窗口还没显示时取到的句柄是 0。这时不该去加载图标，也不能当成设成功了
+    #[test]
+    fn 窗口句柄无效时不设图标并返回失败() {
+        assert!(!set_window_big_icon(0));
     }
 }

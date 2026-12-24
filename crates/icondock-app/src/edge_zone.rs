@@ -155,6 +155,7 @@ impl EdgeZoneSet {
             }
 
             window.show()?;
+            let _ = icondock_platform::set_window_big_icon(crate::panel::hwnd_of(window.window()));
             self.zones.push(window);
             eprintln!(
                 "[热区] 显示器 ({},{}) {}x{} 顶边中央 {}x{}",
