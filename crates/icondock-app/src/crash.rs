@@ -66,6 +66,18 @@ impl RunMarker {
     }
 }
 
+/// 启动时打开运行中标记。它只服务于"上次异常退出"的检测，写不进去就照常运行，
+/// 只是少了这项检测。为一个辅助功能拒绝启动的话，用户看到的是双击之后什么都没发生。
+pub fn open_run_marker(logs_dir: &Path) -> Option<RunMarker> {
+    match RunMarker::create(logs_dir) {
+        Ok(marker) => Some(marker),
+        Err(error) => {
+            eprintln!("[启动] 运行中标记写不进日志目录：{error}；本次不做异常退出检测");
+            None
+        }
+    }
+}
+
 impl Drop for RunMarker {
     fn drop(&mut self) {
         // 删不掉也无妨：下次启动只会多一条"异常退出"的日志
@@ -183,5 +195,19 @@ mod tests {
         drop(marker);
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 日志目录用不了时启动不能停：拿到的是空标记，而不是把错误往上抛
+    #[test]
+    fn 日志目录写不进去时不中止启动() {
+        let dir = tempfile::tempdir().expect("建临时目录");
+        // 拿一个文件的位置当"目录"，建目录必然失败，不需要特殊的权限设置
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"").expect("造一个占位的文件");
+        assert!(
+            RunMarker::create(&blocker).is_err(),
+            "前提：这个位置确实建不了目录"
+        );
+        assert!(open_run_marker(&blocker).is_none());
     }
 }

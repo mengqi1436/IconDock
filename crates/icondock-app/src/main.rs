@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     let dirs = match platform.data_dirs() {
         Ok(dirs) => dirs,
         Err(error) => {
-            eprintln!("[启动] 拿不到数据目录：{error}");
+            startup_failure(&format!("拿不到数据目录：{error}"));
             return ExitCode::FAILURE;
         }
     };
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
     // 不建目录的话布局在面板第一次隐藏之前都存不下来（方案 6.1）
     for dir in [&dirs.config, &dirs.local, &dirs.logs] {
         if let Err(error) = std::fs::create_dir_all(dir) {
-            eprintln!("[启动] 建不了数据目录 {}：{error}", dir.display());
+            startup_failure(&format!("建不了数据目录 {}：{error}", dir.display()));
             return ExitCode::FAILURE;
         }
     }
@@ -111,13 +111,7 @@ fn main() -> ExitCode {
 
     // 运行中标记：正常退出时删除；panic 路径直接 exit(101) 留下标记，
     // 下次启动由 RunMarker::create 检测到并写"上次异常退出"的日志
-    let run_marker = match crash::RunMarker::create(&dirs.logs) {
-        Ok(marker) => marker,
-        Err(error) => {
-            eprintln!("[启动] 运行中标记写不进日志目录：{error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let run_marker = crash::open_run_marker(&dirs.logs);
     eprintln!("[启动] IconDock 运行中（pid {}）", std::process::id());
 
     let result = app::run(Arc::clone(&platform), Arc::clone(&requests));
@@ -138,6 +132,12 @@ fn main() -> ExitCode {
     drop(instance_guard);
     drop(run_marker);
     code
+}
+
+/// 启动早期的致命错误。发布版没有控制台，不弹框的话用户只看到双击之后什么都没发生
+fn startup_failure(message: &str) {
+    eprintln!("[启动] {message}");
+    icondock_platform::show_error_box("IconDock 无法启动", message);
 }
 
 /// 卸载清理（方案 9.2）：取消开机自启；桌面图标是由本程序藏起来的时候恢复显示。
