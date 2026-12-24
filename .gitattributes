@@ -6,3 +6,6 @@
 *.ico binary
 *.exe binary
 *.dll binary
+
+# Inno Setup 语言文件：字节原样入库，不做行尾与编码转换
+*.isl -text

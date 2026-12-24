@@ -23,14 +23,23 @@
   #define ExeSource AddBackslash(SourcePath) + "..\target\release\" + MyAppExe
 #endif
 
-; 中文语言文件位置（已对照 issrc 仓库各版本核实）：
-;   Inno Setup 6.3+ 官方安装包：Languages\Unofficial\ChineseSimplified.isl
-;   Inno Setup 7 起升格为官方翻译：Languages\ChineseSimplified.isl
-; 两个位置探测一下，6.x 与 7.x 的编译器都能用。
-#if FileExists(CompilerPath + "Languages\Unofficial\ChineseSimplified.isl")
+; 中文语言文件位置（按优先级探测）：
+; 1. 仓库自带 installer\ChineseSimplified.isl（issrc 6.7.1 官方收编版，与 CI 镜像
+;    预装的 Inno Setup 6.7.1 同版本）：镜像预装的编译器不带中文翻译，随仓库分发
+;    才能保证任何环境都能编译；
+; 2. 编译器目录 Languages\Unofficial\ChineseSimplified.isl（Inno Setup 6.3+ 本地装了
+;    非官方翻译时）；
+; 3. 编译器目录 Languages\ChineseSimplified.isl（Inno Setup 7 起升格为官方翻译）。
+#if FileExists(SourcePath + "\ChineseSimplified.isl")
+  ; 仓库自带的文件用绝对路径，MessagesFile 不带 compiler: 前缀
+  #define ChineseIsl AddBackslash(SourcePath) + "ChineseSimplified.isl"
+  #define ChineseIslPrefix ""
+#elif FileExists(CompilerPath + "Languages\Unofficial\ChineseSimplified.isl")
   #define ChineseIsl "Languages\Unofficial\ChineseSimplified.isl"
+  #define ChineseIslPrefix "compiler:"
 #else
   #define ChineseIsl "Languages\ChineseSimplified.isl"
+  #define ChineseIslPrefix "compiler:"
 #endif
 
 [Setup]
@@ -75,7 +84,7 @@ OutputBaseFilename=IconDock-Setup-{#AppVersion}
 OutputDir=Output
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:{#ChineseIsl}"
+Name: "chinesesimplified"; MessagesFile: "{#ChineseIslPrefix}{#ChineseIsl}"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
