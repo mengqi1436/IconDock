@@ -39,6 +39,8 @@ pub enum ShowSource {
     EdgeZone,
     /// 第二个实例转发来的显示请求
     SecondInstance,
+    /// 双击启动后的首次显示（2026-12-24 拍板：启动后直接显示面板，常驻标志是托盘图标）
+    Startup,
 }
 
 impl ShowSource {
@@ -48,6 +50,7 @@ impl ShowSource {
             ShowSource::Hotkey => 2,
             ShowSource::EdgeZone => 3,
             ShowSource::SecondInstance => 4,
+            ShowSource::Startup => 5,
         }
     }
 
@@ -57,6 +60,7 @@ impl ShowSource {
             2 => Some(ShowSource::Hotkey),
             3 => Some(ShowSource::EdgeZone),
             4 => Some(ShowSource::SecondInstance),
+            5 => Some(ShowSource::Startup),
             _ => None,
         }
     }
@@ -67,6 +71,7 @@ impl ShowSource {
             ShowSource::Hotkey => "热键",
             ShowSource::EdgeZone => "顶边热区",
             ShowSource::SecondInstance => "第二实例",
+            ShowSource::Startup => "启动",
         }
     }
 }
@@ -190,6 +195,22 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         }
     }
 
+    // 热区窗口的工具窗口样式（不占任务栏）要等窗口实体建好才能写：rebuild 里的 show()
+    // 只是登记显示，实体要等事件循环回调才创建。事件循环启动 200 毫秒后补写一次，
+    // 全屏轮询里每秒兜底（rebuild 的新窗口与实体尚未就绪的都靠它）
+    let tool_window_timer = Timer::default();
+    {
+        let zones = Rc::clone(&zones);
+        tool_window_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(200),
+            move || {
+                let (done, total) = zones.borrow().refresh_tool_window();
+                eprintln!("[热区] 工具窗口 {done}/{total}");
+            },
+        );
+    }
+
     // 托盘：左键唤出面板，右键菜单的"退出"结束事件循环。组件句柄必须持有到事件循环结束，
     // 放下它托盘图标就没了；托盘图标活着，run_event_loop 也不会因为面板隐藏而退出
     let _tray = {
@@ -239,6 +260,12 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         let paused = Arc::clone(&paused);
         let zones = Rc::clone(&zones);
         fullscreen_poll.start(TimerMode::Repeated, FULLSCREEN_POLL_INTERVAL, move || {
+            // 兜底补写热区窗口的工具窗口样式：rebuild 的新窗口实体要等事件循环下一轮才建好。
+            // 已全部就位时补写是幂等的空操作，代价是每秒读几次样式
+            let (done, total) = zones.borrow().refresh_tool_window();
+            if done < total {
+                eprintln!("[热区] 工具窗口 {done}/{total}，实体可能尚未建好，下一秒再补");
+            }
             let should_pause = panel::should_pause_for_fullscreen(
                 platform.foreground_is_fullscreen(),
                 platform.foreground_process_name().as_deref(),
@@ -261,6 +288,10 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
             }
         });
     }
+
+    // 双击启动后面板直接显示（2026-12-24 拍板：常驻标志是托盘图标，窗口不占任务栏）。
+    // 请求放进槽里，事件循环开始后由 50 毫秒轮询消费，与热键、第二实例走同一条显示路径
+    requests.request(ShowSource::Startup);
 
     eprintln!("[启动] 进入事件循环（常驻开始）");
     slint::run_event_loop()?;
@@ -356,6 +387,7 @@ mod tests {
             ShowSource::Hotkey,
             ShowSource::EdgeZone,
             ShowSource::SecondInstance,
+            ShowSource::Startup,
         ] {
             slot.request(source);
             assert_eq!(slot.take(), Some(source));

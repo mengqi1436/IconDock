@@ -128,7 +128,8 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     app.invoke_focus_input();
 
     let hwnd = hwnd_of(window);
-    // 任务栏按钮要的大图标界面库没设，见 set_window_big_icon 的说明
+    // 不占任务栏按钮（2026-12-24 拍板），Alt+Tab 的图标见 set_window_big_icon 的说明
+    let tool_ok = icondock_platform::set_tool_window(hwnd);
     let icon_ok = icondock_platform::set_window_big_icon(hwnd);
     let foreground_ok = icondock_platform::set_foreground_window(hwnd);
     if platform.os_build_number() >= 22621 {
@@ -138,7 +139,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     // 面板界面钩子：清弹出物计数、清搜索、按当前几何刷新（M4 接入）
     crate::app::panel_ui::panel_shown();
     eprintln!(
-        "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}，任务栏图标 {}",
+        "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}，工具窗口 {}，Alt+Tab 图标 {}",
         source.name(),
         monitor.bounds.x,
         monitor.bounds.y,
@@ -150,6 +151,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
         phys_w,
         phys_h,
         if foreground_ok { "成功" } else { "失败" },
+        if tool_ok { "成功" } else { "失败" },
         if icon_ok { "成功" } else { "失败" },
     );
 }
@@ -189,7 +191,8 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
 }
 
 /// 从 Slint 窗口取 Win32 句柄。窗口是惰性创建的，`show()` 之前取到的是 0。
-/// 添加窗口、属性窗口、热区窗口给自己设任务栏图标时也用它。
+/// 窗口实体更要等事件循环回调才创建：热区窗口的工具窗口样式由启动后的补写负责，
+/// 不在 rebuild 里当场取句柄。添加窗口、属性窗口在打开后也用它取句柄。
 pub(crate) fn hwnd_of(window: &slint::Window) -> isize {
     use raw_window_handle::HasWindowHandle as _;
     window

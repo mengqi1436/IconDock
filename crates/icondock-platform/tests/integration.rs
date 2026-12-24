@@ -222,16 +222,36 @@ fn monitors_have_exactly_one_primary() {
 
 /// 单实例：第一次调用拿到互斥体；已有实例时第二次调用必须返回 `None`，
 /// 并且显示请求要真的送到第一个实例的监听窗口。只创建内核对象和一个不可见的
-/// message-only 窗口，没有副作用。本机若已有 IconDock 在运行，第一次就拿不到互斥体，
-/// 这时跳过后面的断言。
+/// message-only 窗口，没有副作用。本机若已有 IconDock 在运行，跳过全部断言：
+/// 判据是监听窗口是否存在（不碰互斥体，低完整性测试进程打不开中完整性实例的互斥体）。
+/// 注意常驻工具的机器上几乎总有实例在跑，这条测试在那里不设防，单实例的运行验证
+/// 由门控放行后的真实启动覆盖。
 #[test]
 fn second_instance_signals_the_first_one() {
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        DispatchMessageW, FindWindowExW, PeekMessageW, TranslateMessage, HWND_MESSAGE, MSG,
+        PM_REMOVE,
     };
+
+    // 已有实例在运行时，断言无从做起，跳过。判据是 message-only 的监听窗口存在；
+    // 检查要在自己创建监听窗口之前做，否则查到的是自己的。用户双击启动的那份可能
+    // 已提到中完整性，而本测试进程的工作区副本是低完整性，连它的互斥体都打不开，
+    // 所以这里只认窗口，不试着碰互斥体
+    let existing = unsafe {
+        FindWindowExW(
+            Some(HWND_MESSAGE),
+            None,
+            windows::core::w!("IconDockMessageWindow"),
+            windows::core::PCWSTR::null(),
+        )
+    };
+    if matches!(existing, Ok(hwnd) if !hwnd.0.is_null()) {
+        println!("已有 IconDock 实例在运行，跳过单实例断言");
+        return;
+    }
 
     let fired = Arc::new(AtomicBool::new(false));
     let listener = {

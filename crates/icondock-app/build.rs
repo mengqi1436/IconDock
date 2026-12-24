@@ -6,11 +6,11 @@ fn main() {
 }
 
 /// 把程序图标（resources/IconDock.ico）编进 exe。资源管理器里显示的文件图标就是它，
-/// 窗口的任务栏大图标也从它加载（平台层 set_window_big_icon）。标题栏用的小图标不走这里：
-/// 由各 .slint 窗口的 icon 属性（ui/icon.png）经 winit 下发。
+/// 窗口的大图标也从它加载（平台层 set_window_big_icon）。窗口本身不占任务栏按钮
+/// （平台层 set_tool_window），标题栏用的小图标由各 .slint 窗口的 icon 属性（ui/icon.png）提供。
 ///
 /// 用 Windows SDK 自带的资源编译器 rc.exe，由 cc 按机器上装好的 SDK 去找，不用另装东西。
-/// 没有找到编译器时跳过：exe 退回系统默认图标，窗口的任务栏图标也设不上，其余功能照常。
+/// 没有找到编译器时跳过：exe 退回系统默认图标，其余功能照常。
 #[cfg(windows)]
 fn embed_icon() {
     println!("cargo:rerun-if-changed=resources/IconDock.rc");

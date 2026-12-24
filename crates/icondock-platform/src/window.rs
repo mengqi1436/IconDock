@@ -15,7 +15,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, LoadIconW, SendMessageW, SetForegroundWindow, ICON_BIG, WM_SETICON,
+    GetForegroundWindow, GetWindowLongPtrW, LoadIconW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, GWL_EXSTYLE, ICON_BIG, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::sysinfo;
@@ -109,15 +110,17 @@ pub fn set_backdrop(hwnd: isize, backdrop: Backdrop) -> PlatformResult<()> {
     result.map_err(|e| PlatformError::System(format!("设置系统背景失败：{e}")))
 }
 
-/// 把 exe 里编好的程序图标设成窗口的大图标，任务栏按钮与 Alt+Tab 用的是它。
-/// 句柄无效或加载不到图标时返回 false。发出去之后不核对结果：那个系统调用返回的是被替换掉的
-/// 旧图标，说明不了成败。
+/// 把 exe 里编好的程序图标设成窗口的大图标。返回是否设上了。
+/// 发出去之后不核对结果：那个系统调用返回的是被替换掉的旧图标，说明不了成败。
 ///
-/// 标题栏用的小图标界面库会自己设，大图标它没设：Slint 1.19.1 创建窗口时只填了通用的
-/// 那一档，没填 Windows 专属的任务栏图标（i-slint-backend-winit 的 winitwindowadapter.rs:723，
-/// winit 的 platform_impl/windows/window.rs:1250-1251）。它只在窗口的图标属性运行期发生变化时
-/// 才连大图标一起设（同文件 376-383），而窗口组件的这个属性是写死的，那条路径走不到。
-/// 取 exe 里的图标而不是界面库里那张 32 像素的小图：它有 16 到 256 八档，缩到任务栏尺寸不走样。
+/// 2026-12-24 起窗口都是工具窗口（见 [`set_tool_window`]），不占任务栏、不进 Alt+Tab，
+/// 大图标眼下没有可见的去处。调用保留在面板一处：哪天面板要回任务栏或 Alt+Tab，
+/// 把这里的调用加回来图标就绪；其余窗口的调用点已随窗口的工具窗口化一起撤销。
+///
+/// 界面库只会设小图标那一档：Slint 1.19.1 创建窗口时只填了通用的一档（
+/// i-slint-backend-winit 的 winitwindowadapter.rs:723），只在图标属性运行期变化时才连
+/// 大图标一起设（同文件 376-383），而窗口组件的这个属性是写死的，那条路径走不到。
+/// 取 exe 里的图标而不是界面库里那张 32 像素的小图：它有 16 到 256 八档。
 /// 窗口要先显示再调用，显示之前窗口实体还不存在。
 pub fn set_window_big_icon(hwnd: isize) -> bool {
     if hwnd == 0 {
@@ -178,13 +181,50 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
+/// 把窗口设成工具窗口：不在任务栏占按钮，也不进 Alt+Tab。返回是否设上了。
+///
+/// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
+/// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，只能直接改扩展样式。
+///
+/// 时机是关键，两条实测结论（读界面库与窗口库源码确认）：
+/// 1. 窗口实体是界面库在事件循环回调里惰性创建的，登记显示（show）时实体还不存在，
+///    此时取到的句柄是 0，这里直接返回 false；
+/// 2. 界面库每次显隐都会按它缓存的样式整体重写扩展样式（里面没有工具窗口位），
+///    所以每次显示之后都要重新补写。面板每次显示都会调用；热区窗口由启动后的
+///    一次性补写加每秒的全屏轮询兜底；添加与属性窗口在各自打开时调用。
+pub fn set_tool_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // 安全性：读写这一个窗口的扩展样式，置位工具窗口、清掉任务栏按钮
+    unsafe {
+        let h = HWND(hwnd as _);
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        // 句柄无效时读样式得 0。本程序的窗口扩展样式至少含 WS_EX_WINDOWEDGE，
+        // 不会恰好为 0
+        if style == 0 {
+            return false;
+        }
+        let updated = (style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+        // 样式为 0 只可能出现在句柄无效的时候；写回结果不核对，与 set_window_big_icon 同理
+        SetWindowLongPtrW(h, GWL_EXSTYLE, updated);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::set_window_big_icon;
+    use super::{set_tool_window, set_window_big_icon};
 
     /// 窗口还没显示时取到的句柄是 0。这时不该去加载图标，也不能当成设成功了
     #[test]
     fn 窗口句柄无效时不设图标并返回失败() {
         assert!(!set_window_big_icon(0));
+    }
+
+    /// 同上：句柄无效时不改样式，也不能当成设成功了
+    #[test]
+    fn 窗口句柄无效时不改样式并返回失败() {
+        assert!(!set_tool_window(0));
     }
 }

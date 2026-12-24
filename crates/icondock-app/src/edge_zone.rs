@@ -155,7 +155,6 @@ impl EdgeZoneSet {
             }
 
             window.show()?;
-            let _ = icondock_platform::set_window_big_icon(crate::panel::hwnd_of(window.window()));
             self.zones.push(window);
             eprintln!(
                 "[热区] 显示器 ({},{}) {}x{} 顶边中央 {}x{}",
@@ -168,6 +167,22 @@ impl EdgeZoneSet {
             );
         }
         Ok(self.zones.len())
+    }
+
+    /// 给全部热区窗口补写工具窗口样式（不占任务栏按钮，2026-12-24 拍板）。
+    ///
+    /// 只能由调用方在窗口实体建好之后做：rebuild 里的 show() 只是把显示登记给界面库，
+    /// 实体要等事件循环回调才创建，那时取句柄得到 0；而且界面库每次显隐都会按它
+    /// 缓存的样式整体重写扩展样式，里面没有工具窗口位，所以每次补写是幂等的。
+    /// 返回（补写成功的窗口数, 总数）。
+    pub fn refresh_tool_window(&self) -> (usize, usize) {
+        let mut done = 0;
+        for window in &self.zones {
+            if icondock_platform::set_tool_window(crate::panel::hwnd_of(window.window())) {
+                done += 1;
+            }
+        }
+        (done, self.zones.len())
     }
 
     /// 全屏暂停：隐藏全部热区窗口，并清掉进行中的停留计时。
