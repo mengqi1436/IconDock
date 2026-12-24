@@ -767,11 +767,21 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
-        // 主题行（标题下方）里"跟随系统"芯片的填充底
-        let mid = count_active_tab_fill(&shot, 96, 260, 120, 152);
+        // 覆盖层铺满面板：网格第一行所在的左侧区域（x 24 到 620，避开右列的蓝色
+        // 开关）应当只有灰白的面板底、卡片与文字，没有露出来的彩色图标色块
+        let mut colorful = 0;
+        for y in 70..200 {
+            for x in 24..620 {
+                let px = pixel_at(&shot, x, y);
+                let spread = px.r.max(px.g).max(px.b) - px.r.min(px.g).min(px.b);
+                if spread > 40 {
+                    colorful += 1;
+                }
+            }
+        }
         assert!(
-            mid > 300,
-            "设置覆盖层的主题行里应当有选中芯片的填充底，实际只有 {mid} 个像素"
+            colorful < 20,
+            "设置覆盖层应当盖住网格，实际有 {colorful} 个高饱和像素漏出来"
         );
     }
 

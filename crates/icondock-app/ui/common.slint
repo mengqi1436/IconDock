@@ -153,6 +153,44 @@ export component SlideSwitch inherits Rectangle {
     }
 }
 
+// 分段控件：一条槽里并排几段，选中的一段落在浮起的白块上（苹果系统设置的三选一）。
+// 段宽固定，文字短标签用；选项多于三段或文字长时不用它
+export component SegmentedControl inherits Rectangle {
+    in-out property <int> current;
+    in property <[string]> options;
+    callback picked(int);
+
+    height: 30px;
+    width: options-row.preferred-width + 4px;
+    border-radius: 8px;
+    background: Theme.tile;
+
+    options-row := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            height: 26px;
+            width: 68px;
+            border-radius: 6px;
+            background: i == root.current
+                ? (Theme.dark ? #ffffff2e : #ffffff)
+                : transparent;
+            animate background { duration: 150ms; }
+            Text {
+                text: option;
+                font-size: 13px;
+                color: i == root.current ? Theme.text : Theme.text-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}
+
 // 单行输入框。界面库自带的输入框颜色取自它自己的一套配色，跟随的是系统的深浅色而不是本主题，
 // 放进深色面板里会是一块浅色，所以自己画。结构照它的通用底层：文字比框宽时跟着光标滚动，
 // 输入法预编辑期间不显示占位文字，右键有编辑菜单。
