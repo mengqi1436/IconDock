@@ -1,4 +1,4 @@
-; IconDock 安装脚本 —— Inno Setup 6（DESIGN.md 9.1 安装包 / 9.2 卸载）。
+﻿; IconDock 安装脚本 —— Inno Setup 6（DESIGN.md 9.1 安装包 / 9.2 卸载）。
 ;
 ; 编译（在仓库根目录）：
 ;   iscc /DAppVersion=1.2.3 installer\IconDock.iss
@@ -129,7 +129,7 @@ var
 begin
   // {sys} = 系统目录；进程不存在时 taskkill 返回非零，属正常，忽略
   Exec(ExpandConstant('{sys}\taskkill.exe'),
-    '/f /im "{#MyAppExe}"', '', SW_HIDE, ewWait, ResultCode);
+    '/f /im "{#MyAppExe}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   // 给句柄与托盘图标的释放留一点时间
   Sleep(500);
 end;
@@ -147,7 +147,7 @@ begin
   // 退出码不检查：清理失败不阻断卸载
   // （Exec 文档：返回 False / ResultCode 非零时由调用方决定如何处理）。
   Exec(ExpandConstant('{app}\{#MyAppExe}'), '--uninstall-cleanup',
-    ExpandConstant('{app}'), SW_HIDE, ewWait, ResultCode);
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure InitializeUninstallProgressForm();
