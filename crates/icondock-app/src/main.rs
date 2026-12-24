@@ -92,9 +92,6 @@ fn main() -> ExitCode {
             };
             match listener {
                 Ok(listener) => {
-                    // 监听窗口是隐藏的常驻窗口，把它记为默认属主：此后每个窗口在
-                    // set_tool_window 里都会挂到它名下，任务栏不再安排按钮
-                    icondock_platform::set_default_owner(listener.hwnd());
                     show_listener = Some(listener);
                     eprintln!("[单实例] 已成为唯一实例，并开始监听显示请求");
                 }
@@ -114,6 +111,12 @@ fn main() -> ExitCode {
 
     // 运行中标记：正常退出时删除；panic 路径直接 exit(101) 留下标记，
     // 下次启动由 RunMarker::create 检测到并写"上次异常退出"的日志
+    // 隐藏的顶层属主窗口：四个窗口都挂到它名下，任务栏不给按钮、Alt+Tab 也不列出。
+    // 必须在界面库建出任何窗口之前建好（界面库的窗口创建时就带它）
+    if !icondock_platform::install_default_owner() {
+        eprintln!("[启动] 建不了隐藏属主窗口：任务栏与 Alt+Tab 可能露出本程序的窗口");
+    }
+
     let run_marker = crash::open_run_marker(&dirs.logs);
     eprintln!("[启动] IconDock 运行中（pid {}）", std::process::id());
 

@@ -755,7 +755,7 @@ fn render_panel_snapshots() {
             &sample_scan(),
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         app.set_settings_theme(0);
         app.set_settings_autostart(true);
         app.set_settings_hide_icons(false);
@@ -767,21 +767,22 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
-        // 覆盖层铺满面板：网格第一行所在的左侧区域（x 24 到 620，避开右列的蓝色
-        // 开关）应当只有灰白的面板底、卡片与文字，没有露出来的彩色图标色块
-        let mut colorful = 0;
-        for y in 70..200 {
-            for x in 24..620 {
-                let px = pixel_at(&shot, x, y);
-                let spread = px.r.max(px.g).max(px.b) - px.r.min(px.g).min(px.b);
-                if spread > 40 {
-                    colorful += 1;
-                }
-            }
-        }
+        // 气泡是右上角一张 320 宽的白卡片：右上方取到卡片底，左下方仍是面板底（没盖全窗）
+        let in_pop = pixel_at(&shot, 560, 70);
         assert!(
-            colorful < 20,
-            "设置覆盖层应当盖住网格，实际有 {colorful} 个高饱和像素漏出来"
+            in_pop.r >= 252 && in_pop.g >= 252 && in_pop.b >= 252,
+            "设置气泡的卡片底应当出现在右上角，实际 ({},{},{})",
+            in_pop.r,
+            in_pop.g,
+            in_pop.b
+        );
+        let below = pixel_at(&shot, 100, 400);
+        assert!(
+            below.r < 250,
+            "设置气泡只是右上角的小卡片，左下方应当还是面板底，实际 ({},{},{})",
+            below.r,
+            below.g,
+            below.b
         );
     }
 

@@ -203,17 +203,14 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
     // 全屏轮询里每秒兜底（rebuild 的新窗口与实体尚未就绪的都靠它）
     let tool_window_timer = Timer::default();
     {
-        let zones = Rc::clone(&zones);
         tool_window_timer.start(
             TimerMode::SingleShot,
             Duration::from_millis(30),
             move || {
-                let _ = icondock_platform::set_tool_window(crate::panel::panel_hwnd());
-                let _ = icondock_platform::set_tool_window(crate::app::panel_ui::add_window_hwnd());
-                let _ =
-                    icondock_platform::set_tool_window(crate::app::panel_ui::props_window_hwnd());
-                let (done, total) = zones.borrow().refresh_tool_window();
-                eprintln!("[热区] 工具窗口 {done}/{total}");
+                // 枚举本进程全部顶层窗口统一处理：不只面板与热区，添加窗口与属性窗口的
+                // 实体其实也在这时建好了，句柄登记表拿不到它们，枚举能一处不落
+                let n = icondock_platform::apply_tool_window_to_process_windows();
+                eprintln!("[窗口] 属主与工具窗口样式已设，{n} 个窗口");
             },
         );
     }
@@ -270,13 +267,9 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
             // 兜底补写工具窗口样式：界面库每次显隐、最小化都会按缓存整体重写扩展样式，
             // 工具窗口位要靠重新补，热区 rebuild 的新窗口实体也要等事件循环下一轮才建好。
             // 已全部就位时补写是幂等的空操作，代价是每秒读几次样式
-            let (done, total) = zones.borrow().refresh_tool_window();
-            if done < total {
-                eprintln!("[热区] 工具窗口 {done}/{total}，实体可能尚未建好，下一秒再补");
-            }
-            let _ = icondock_platform::set_tool_window(crate::panel::panel_hwnd());
-            let _ = icondock_platform::set_tool_window(crate::app::panel_ui::add_window_hwnd());
-            let _ = icondock_platform::set_tool_window(crate::app::panel_ui::props_window_hwnd());
+            // 每秒兜底：界面库新建的窗口（热区 rebuild 的、显示后又被重写样式的）都补上
+            // 属主与工具窗口样式；属主已在时是幂等空操作
+            let _ = icondock_platform::apply_tool_window_to_process_windows();
             let should_pause = panel::should_pause_for_fullscreen(
                 platform.foreground_is_fullscreen(),
                 platform.foreground_process_name().as_deref(),

@@ -6,19 +6,23 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
+use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, LoadIconW, SendMessageW,
+    CreateWindowExW, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, ICON_BIG,
-    SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_SETICON, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::sysinfo;
@@ -202,23 +206,90 @@ pub fn ensure_restored(hwnd: isize) -> bool {
     }
 }
 
-/// 默认属主：一个隐藏的常驻窗口的句柄，[`set_tool_window`] 把它设为每个窗口的属主。
-/// 见 set_default_owner 的说明。
+/// 默认属主：本程序自建的那个永不显示的顶层窗口的句柄，[`set_tool_window`] 把它设为
+/// 每个窗口的属主。
 static DEFAULT_OWNER: AtomicIsize = AtomicIsize::new(0);
 
-/// 记下默认属主。微软任务栏文档给出两种不让窗口占任务栏按钮的方式，工具窗口样式是其一，
-/// 另一种是"创建一个隐藏窗口，把它作为可见窗口的属主"；属主关系不属于会被界面库
-/// 整体重写的扩展样式，设一次永久有效，是两种里更根本的做法。owner 取本程序常驻的
-/// 监听窗口（main 在建立单实例监听后调用）。传 0 清除。
-pub fn set_default_owner(owner: isize) {
-    DEFAULT_OWNER.store(owner, Ordering::SeqCst);
+/// 建一个永不显示的顶层窗口作为默认属主。返回是否建成了。
+///
+/// 微软任务栏文档：可见窗口以隐藏窗口为属主时不占任务栏按钮、也不进 Alt+Tab。
+/// 属主关系不属于会被界面库重写的扩展样式，设一次永久有效。不能用单实例监听那个
+/// message-only 窗口当属主：message-only 不是普通顶层窗口，设属主会静默失败（实测
+/// 本机属主读回 0）；这里自己建一个无 WS_VISIBLE、0 尺寸的隐藏顶层窗口。进程退出时
+/// 由系统回收，不主动销毁。
+pub fn install_default_owner() -> bool {
+    // 安全性：建一个隐藏顶层窗口，无消息处理需求
+    unsafe {
+        match CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("IconDockOwner"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        ) {
+            Ok(hwnd) if !hwnd.0.is_null() => {
+                DEFAULT_OWNER.store(hwnd.0 as isize, Ordering::SeqCst);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// 对本进程所有顶层窗口补上属主与工具窗口样式。返回处理了几个窗口。
+///
+/// 启动后的第一拍与每秒兜底用它，不依赖任何句柄登记表：界面库新建的窗口也一并覆盖。
+/// 托盘窗口（界面库的 SystemTrayIcon 回调窗口）与属主窗口自身跳过。
+pub fn apply_tool_window_to_process_windows() -> usize {
+    let mut ctx = EnumCtx {
+        pid: unsafe { GetCurrentProcessId() },
+        owner: DEFAULT_OWNER.load(Ordering::SeqCst),
+        count: 0,
+    };
+    // 安全性：回调只读窗口归属与类名，只对属于本进程的窗口改样式与属主
+    unsafe {
+        let _ = EnumWindows(
+            Some(visit_window_for_tool_window),
+            LPARAM(&mut ctx as *mut EnumCtx as isize),
+        );
+    }
+    ctx.count
+}
+
+/// 枚举回调的上下文：目标进程号、属主窗口句柄、已处理的窗口数
+struct EnumCtx {
+    pid: u32,
+    owner: isize,
+    count: usize,
+}
+
+unsafe extern "system" fn visit_window_for_tool_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut EnumCtx);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == ctx.pid && hwnd.0 as isize != ctx.owner {
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+        let class = String::from_utf16_lossy(&buf[..len]);
+        if class != "SlintSystemTrayWindow" && set_tool_window(hwnd.0 as isize) {
+            ctx.count += 1;
+        }
+    }
+    BOOL(1)
 }
 
 /// 把窗口设成工具窗口：不在任务栏占按钮，也不进 Alt+Tab。返回是否设上了。
 ///
 /// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
 /// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，做法按微软任务栏文档的两种之一：
-/// 1. 属主（根修）：每次调用把 [`set_default_owner`] 记下的隐藏窗口设为本窗口的属主。
+/// 1. 属主（根修）：每次调用把 [`install_default_owner`] 建好的隐藏窗口设为本窗口的属主。
 ///    Shell 不给带属主的可见窗口安排按钮、也不把它列进 Alt+Tab；属主关系不属于扩展
 ///    样式，界面库重写样式抹不掉它，设一次永久有效；
 /// 2. 工具窗口样式（辅助）：界面库每次显隐与最小化都会按缓存整体重写扩展样式，而
