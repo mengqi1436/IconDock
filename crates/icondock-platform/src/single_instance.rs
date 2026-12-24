@@ -94,6 +94,13 @@ pub struct ShowRequestListener {
 unsafe impl Send for ShowRequestListener {}
 
 impl ShowRequestListener {
+    /// 监听窗口的 Win32 句柄。它是隐藏的 message-only 窗口，常驻到放下为止，
+    /// 适合作为其他窗口的属主（微软任务栏文档：可见窗口以隐藏窗口为属主时，
+    /// 任务栏不给它安排按钮）
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
     pub fn new(on_show: Box<dyn Fn() + Send>) -> PlatformResult<Self> {
         // 安全性：注册类与建窗的参数都指向静态数据或本函数持有的堆内存
         unsafe {

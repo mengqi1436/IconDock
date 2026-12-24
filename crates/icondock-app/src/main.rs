@@ -92,6 +92,9 @@ fn main() -> ExitCode {
             };
             match listener {
                 Ok(listener) => {
+                    // 监听窗口是隐藏的常驻窗口，把它记为默认属主：此后每个窗口在
+                    // set_tool_window 里都会挂到它名下，任务栏不再安排按钮
+                    icondock_platform::set_default_owner(listener.hwnd());
                     show_listener = Some(listener);
                     eprintln!("[单实例] 已成为唯一实例，并开始监听显示请求");
                 }

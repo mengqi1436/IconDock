@@ -3,6 +3,7 @@
 //!
 //! 窗口句柄用 `isize` 传，这样 `windows` crate 的类型不会进入应用层。
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -16,8 +17,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, IsIconic, LoadIconW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, ICON_BIG, SW_RESTORE, WM_SETICON, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, ICON_BIG, SW_RESTORE, WM_SETICON,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::sysinfo;
@@ -201,24 +202,44 @@ pub fn ensure_restored(hwnd: isize) -> bool {
     }
 }
 
+/// 默认属主：一个隐藏的常驻窗口的句柄，[`set_tool_window`] 把它设为每个窗口的属主。
+/// 见 set_default_owner 的说明。
+static DEFAULT_OWNER: AtomicIsize = AtomicIsize::new(0);
+
+/// 记下默认属主。微软任务栏文档给出两种不让窗口占任务栏按钮的方式，工具窗口样式是其一，
+/// 另一种是"创建一个隐藏窗口，把它作为可见窗口的属主"；属主关系不属于会被界面库
+/// 整体重写的扩展样式，设一次永久有效，是两种里更根本的做法。owner 取本程序常驻的
+/// 监听窗口（main 在建立单实例监听后调用）。传 0 清除。
+pub fn set_default_owner(owner: isize) {
+    DEFAULT_OWNER.store(owner, Ordering::SeqCst);
+}
+
 /// 把窗口设成工具窗口：不在任务栏占按钮，也不进 Alt+Tab。返回是否设上了。
 ///
 /// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
-/// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，只能直接改扩展样式。
+/// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，做法按微软任务栏文档的两种之一：
+/// 1. 属主（根修）：每次调用把 [`set_default_owner`] 记下的隐藏窗口设为本窗口的属主。
+///    Shell 不给带属主的可见窗口安排按钮，而属主关系不属于扩展样式，界面库重写样式
+///    抹不掉它，设一次永久有效；
+/// 2. 工具窗口样式（辅助）：抑制 Alt+Tab 并与属主互为双保险。界面库每次显隐与最小化
+///    都会按缓存整体重写扩展样式，且 Shell 只在窗口隐藏时才重新评估按钮，所以运行期
+///    改样式必须靠反复补写：面板每次显示都调用；热区由启动后的一次性补写加每秒的
+///    全屏轮询兜底；添加与属性窗口在各自打开时调用。
 ///
-/// 时机是关键，两条实测结论（读界面库与窗口库源码确认）：
-/// 1. 窗口实体是界面库在事件循环回调里惰性创建的，登记显示（show）时实体还不存在，
-///    此时取到的句柄是 0，这里直接返回 false；
-/// 2. 界面库每次显隐都会按它缓存的样式整体重写扩展样式（里面没有工具窗口位），
-///    所以每次显示之后都要重新补写。面板每次显示都会调用；热区窗口由启动后的
-///    一次性补写加每秒的全屏轮询兜底；添加与属性窗口在各自打开时调用。
+/// 时机：窗口实体是界面库在事件循环回调里惰性创建的，登记显示（show）时实体还不存在，
+/// 此时取到的句柄是 0，这里直接返回 false。
 pub fn set_tool_window(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
-    // 安全性：读写这一个窗口的扩展样式，置位工具窗口、清掉任务栏按钮
+    let owner = DEFAULT_OWNER.load(Ordering::SeqCst);
+    // 安全性：读写这一个窗口的扩展样式与属主，置位工具窗口、清掉任务栏按钮、补属主
     unsafe {
         let h = HWND(hwnd as _);
+        // GWLP_HWNDPARENT 设的是属主而不是父子关系；不能把窗口设成自己的属主
+        if owner != 0 && owner != hwnd {
+            SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner);
+        }
         let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
         // 句柄无效时读样式得 0。本程序的窗口扩展样式至少含 WS_EX_WINDOWEDGE，
         // 不会恰好为 0
@@ -226,7 +247,7 @@ pub fn set_tool_window(hwnd: isize) -> bool {
             return false;
         }
         let updated = (style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
-        // 样式为 0 只可能出现在句柄无效的时候；写回结果不核对，与 set_window_big_icon 同理
+        // 写回结果不核对，与 set_window_big_icon 同理
         SetWindowLongPtrW(h, GWL_EXSTYLE, updated);
     }
     true
