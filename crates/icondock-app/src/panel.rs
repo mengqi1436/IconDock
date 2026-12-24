@@ -22,6 +22,15 @@ use crate::App;
 /// （方案 9.3），所以用原子量而不是 Slint 的窗口状态（后者只能在主线程碰）。
 static PANEL_VISIBLE: AtomicBool = AtomicBool::new(false);
 
+/// 面板窗口的 Win32 句柄，`show()` 时更新。全屏轮询每秒用它兜底补写工具窗口样式：
+/// 界面库每次显隐、最小化都会按缓存整体重写扩展样式，工具窗口位要靠重新补。
+static PANEL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 面板窗口的 Win32 句柄。窗口实体没创建之前是 0。给每秒的工具窗口兜底用。
+pub fn panel_hwnd() -> isize {
+    PANEL_HWND.load(Ordering::SeqCst)
+}
+
 /// 面板是否显示着。任何线程都可以调用。
 pub fn panel_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::SeqCst)
@@ -128,6 +137,9 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     app.invoke_focus_input();
 
     let hwnd = hwnd_of(window);
+    PANEL_HWND.store(hwnd, Ordering::SeqCst);
+    // 最小化过的窗口要用还原而不是普通显示，否则还是一条最小化的小条躺在屏幕上
+    let _ = icondock_platform::ensure_restored(hwnd);
     // 不占任务栏按钮（2026-12-24 拍板），Alt+Tab 的图标见 set_window_big_icon 的说明
     let tool_ok = icondock_platform::set_tool_window(hwnd);
     let icon_ok = icondock_platform::set_window_big_icon(hwnd);

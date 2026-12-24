@@ -260,12 +260,16 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         let paused = Arc::clone(&paused);
         let zones = Rc::clone(&zones);
         fullscreen_poll.start(TimerMode::Repeated, FULLSCREEN_POLL_INTERVAL, move || {
-            // 兜底补写热区窗口的工具窗口样式：rebuild 的新窗口实体要等事件循环下一轮才建好。
+            // 兜底补写工具窗口样式：界面库每次显隐、最小化都会按缓存整体重写扩展样式，
+            // 工具窗口位要靠重新补，热区 rebuild 的新窗口实体也要等事件循环下一轮才建好。
             // 已全部就位时补写是幂等的空操作，代价是每秒读几次样式
             let (done, total) = zones.borrow().refresh_tool_window();
             if done < total {
                 eprintln!("[热区] 工具窗口 {done}/{total}，实体可能尚未建好，下一秒再补");
             }
+            let _ = icondock_platform::set_tool_window(crate::panel::panel_hwnd());
+            let _ = icondock_platform::set_tool_window(crate::app::panel_ui::add_window_hwnd());
+            let _ = icondock_platform::set_tool_window(crate::app::panel_ui::props_window_hwnd());
             let should_pause = panel::should_pause_for_fullscreen(
                 platform.foreground_is_fullscreen(),
                 platform.foreground_process_name().as_deref(),

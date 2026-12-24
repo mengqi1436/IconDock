@@ -87,6 +87,22 @@ struct AddView {
     anchor: usize,
 }
 
+/// 添加窗口与属性窗口的 Win32 句柄，各自打开时更新，没打开过是 0。
+/// 全屏轮询每秒用它兜底补写工具窗口样式：界面库每次显隐、最小化都会按缓存
+/// 整体重写扩展样式，工具窗口位要靠重新补。
+static ADD_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static PROPS_WINDOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 添加窗口的 Win32 句柄，没打开过是 0。给全屏轮询的工具窗口兜底用。
+pub fn add_window_hwnd() -> isize {
+    ADD_WINDOW_HWND.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 属性窗口的 Win32 句柄，没打开过是 0。
+pub fn props_window_hwnd() -> isize {
+    PROPS_WINDOW_HWND.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// 面板的全部应用状态。只在主线程存活（thread_local）。
 struct UiState {
     app: slint::Weak<App>,
@@ -1134,7 +1150,9 @@ impl UiState {
         self.add_rows_model.set_vec(Vec::new());
         let _ = self.add.show();
         // 不占任务栏按钮（2026-12-24 拍板）
-        let _ = icondock_platform::set_tool_window(crate::panel::hwnd_of(self.add.window()));
+        let hwnd = crate::panel::hwnd_of(self.add.window());
+        ADD_WINDOW_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
+        let _ = icondock_platform::set_tool_window(hwnd);
         self.add.invoke_focus_search();
         self.refresh_add_rows();
         self.refresh_library_async();
@@ -1429,7 +1447,9 @@ impl UiState {
         self.props.set_admin_editable(editable);
         let _ = self.props.show();
         // 不占任务栏按钮（2026-12-24 拍板）
-        let _ = icondock_platform::set_tool_window(crate::panel::hwnd_of(self.props.window()));
+        let hwnd = crate::panel::hwnd_of(self.props.window());
+        PROPS_WINDOW_HWND.store(hwnd, std::sync::atomic::Ordering::SeqCst);
+        let _ = icondock_platform::set_tool_window(hwnd);
     }
 
     fn close_properties(&mut self) {

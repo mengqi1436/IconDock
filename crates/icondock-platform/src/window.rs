@@ -15,8 +15,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, LoadIconW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, GWL_EXSTYLE, ICON_BIG, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindowLongPtrW, IsIconic, LoadIconW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, ICON_BIG, SW_RESTORE, WM_SETICON, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 
 use crate::sysinfo;
@@ -181,6 +182,25 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
+/// 窗口处于最小化状态时把它还原成正常大小，返回还原后窗口是否正常（不最小化）。
+///
+/// 面板被 Win+Down 之类最小化后，普通显示只会让它以一条最小化的小条躺在屏幕上。
+/// 句柄无效或窗口本来就正常时返回 true（调用方不需要区分"没最小化"与"没还原成"）。
+pub fn ensure_restored(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return true;
+    }
+    // 安全性：只读一个窗口状态、还原这一个窗口
+    unsafe {
+        let h = HWND(hwnd as _);
+        if IsIconic(h).as_bool() {
+            // 返回值是"窗口是否还是最小化"，紧接着的 IsIconic 就是核对，不需要它
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        !IsIconic(h).as_bool()
+    }
+}
+
 /// 把窗口设成工具窗口：不在任务栏占按钮，也不进 Alt+Tab。返回是否设上了。
 ///
 /// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
@@ -214,7 +234,7 @@ pub fn set_tool_window(hwnd: isize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{set_tool_window, set_window_big_icon};
+    use super::{ensure_restored, set_tool_window, set_window_big_icon};
 
     /// 窗口还没显示时取到的句柄是 0。这时不该去加载图标，也不能当成设成功了
     #[test]
@@ -226,5 +246,11 @@ mod tests {
     #[test]
     fn 窗口句柄无效时不改样式并返回失败() {
         assert!(!set_tool_window(0));
+    }
+
+    /// 句柄无效时视作"不需要还原"，调用方接着做自己的事
+    #[test]
+    fn 窗口句柄无效时视作无需还原() {
+        assert!(ensure_restored(0));
     }
 }
