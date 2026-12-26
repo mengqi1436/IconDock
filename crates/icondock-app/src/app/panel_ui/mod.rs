@@ -30,12 +30,13 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use icondock_core::layout_ops;
 use icondock_core::library::{self, LibraryInput, LibraryItem};
-use icondock_core::model::{Display, IdGenerator, Layout, Settings, SystemTool, Target};
+use icondock_core::model::{self, Display, IdGenerator, Layout, Settings, SystemTool, Target};
 use icondock_core::platform::{LaunchRequest, Platform, PlatformResult, RgbaIcon, ScannedTarget};
 use icondock_core::storage;
 
@@ -43,14 +44,20 @@ use icondock_core::library::{EntryType, LibraryQuery, TypeFilter};
 use icondock_core::search::NameIndex;
 
 use crate::geometry::JsonGeometryStore;
+use crate::hotkey::{self, CaptureOutcome, HotkeyHandle};
 use crate::panel::PopupCounter;
 use crate::App;
+use crate::FamilySwatch;
 use crate::Theme;
 use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
 
 use actions::{tool_slug, SYSTEM_ENTRY_PREFIX};
 use icons::{IconCache, IconKey};
 use menus::{action, BlankMenuAction};
+
+/// 热键录制的无输入超时。点外面关掉气泡那条关闭路径感知不到，超时兜底把
+/// 录制态收回来，热键最多被吞这么久；正常录制几秒内就结束，远够用。
+const HOTKEY_RECORDING_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 当前选中的分页：系统工具分页不在 `layout.tabs` 里，用 `System` 表示。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +124,8 @@ struct UiState {
     tabs_model: Rc<VecModel<UiTab>>,
     rows_model: Rc<VecModel<UiRow>>,
     hits_model: Rc<VecModel<SearchHit>>,
+    /// 配色行的四张家族色卡（apply_look 按当前亮暗变体重建预览色）
+    color_swatches_model: Rc<VecModel<FamilySwatch>>,
     /// 覆盖层命中项对应的 `library` 下标
     hits_library_index: Vec<usize>,
     search_selected: usize,
@@ -138,6 +147,10 @@ struct UiState {
     menu_ctx: MenuCtx,
     confirm_ctx: Option<SystemTool>,
     rename_ctx: Option<RenameCtx>,
+    /// 热键录制里是否已经等到过主键（纯 Win 松开时提示用）
+    hotkey_waited_main: bool,
+    /// 录制无输入超时：点外面关掉气泡那条路径感知不到关闭，超时把录制态收回来
+    hotkey_record_timer: slint::Timer,
     /// 拖动最近一次落点（放手提交时用）
     last_drop: usize,
     /// 当前分页是否需要重算列数（窗口宽度可能早于首次 show 变化）
@@ -175,24 +188,48 @@ impl UiState {
         }
     }
 
-    /// 应用深浅色外观：浅色一律亮，深色一律暗，跟随系统读系统的应用深浅色偏好。
-    /// 同时把网格与标签栏的几何交给界面：数值只在 `grid` 里定义，落点换算也用同一组。
+    /// 应用外观：按设置判深浅（跟随系统读系统的应用深浅色偏好），再按
+    /// （配色家族, 亮暗）查 core 的常量表写入 15 个颜色 token——三个窗口各一份
+    /// 主题对象都要写。同时重建配色行的家族色卡预览，把网格与标签栏的几何交给
+    /// 界面：数值只在 `grid` 里定义，落点换算也用同一组。
+    /// 面板每次唤出（panel_shown）也走这里，系统深浅切换后唤出即生效。
     fn apply_look(&self) {
         let dark = match self.settings.theme {
             icondock_core::model::Theme::Light => false,
             icondock_core::model::Theme::Dark => true,
             icondock_core::model::Theme::System => !self.platform.system_prefers_light(),
         };
+        let tokens = model::theme_tokens(self.settings.color_family, dark);
+        let set_colors = |theme: &Theme| {
+            theme.set_dark(dark);
+            theme.set_panel_bg(slint_color(tokens.panel_bg));
+            theme.set_window_bg(slint_color(tokens.window_bg));
+            theme.set_menu_bg(slint_color(tokens.menu_bg));
+            theme.set_button(slint_color(tokens.button));
+            theme.set_selected_bg(slint_color(tokens.selected_bg));
+            theme.set_tile(slint_color(tokens.tile));
+            theme.set_hover(slint_color(tokens.hover));
+            theme.set_accent(slint_color(tokens.accent));
+            theme.set_primary_bg(slint_color(tokens.primary_bg));
+            theme.set_on_primary(slint_color(tokens.on_primary));
+            theme.set_text(slint_color(tokens.text));
+            theme.set_text_dim(slint_color(tokens.text_dim));
+            theme.set_border(slint_color(tokens.border));
+            theme.set_danger(slint_color(tokens.danger));
+            theme.set_warning(slint_color(tokens.warning));
+        };
+        // 色卡预览按同一套变体重建：切亮暗时四张卡跟着变
+        self.color_swatches_model.set_vec(build_swatches(dark));
         let icon = self.layout.panel.icon_size;
         let left = matches!(
             self.layout.panel.tab_bar,
             icondock_core::model::TabBarPos::Left
         );
         // 主题对象在每个窗口里各有一份。添加窗口与属性窗口是独立的顶层窗口，要各自设置
-        self.add.global::<Theme>().set_dark(dark);
-        self.props.global::<Theme>().set_dark(dark);
+        set_colors(&self.add.global::<Theme>());
+        set_colors(&self.props.global::<Theme>());
         self.with_app(|app| {
-            app.global::<Theme>().set_dark(dark);
+            set_colors(&app.global::<Theme>());
             app.set_icon_size(icon as i32);
             app.set_tab_bar_left(left);
             app.set_grid_pad(grid::GRID_PAD);
@@ -1086,6 +1123,9 @@ impl UiState {
 
     /// 面板刚显示（panel::show 末尾钩子）：清弹出物计数、清搜索、按当前几何刷新行。
     fn panel_shown(&mut self) {
+        // 先刷新一次外观：跟随系统时这里重读系统深浅偏好（拍板 Q4），
+        // 系统切换之后不用重启，唤出面板就是新亮暗
+        self.apply_look();
         // 计数清零后要给仍然开着的添加/属性窗口补回名额，
         // 否则它们关闭时 pop 会把计数打到 0 以下，面板会在失焦时误隐藏。
         self.popups.reset();
@@ -1152,6 +1192,16 @@ impl UiState {
         self.persist_settings();
     }
 
+    /// 配色家族改动：切家族沿用现有"改设置 → 应用外观 → 写盘"模式（拍板 Q1：
+    /// 家族只选一套，亮暗由主题行的三段控件决定）。四张色卡在 apply_look 里重建。
+    fn set_color_family_setting(&mut self, index: i32) {
+        let all = model::ColorFamily::ALL;
+        let index = (index.max(0) as usize).min(all.len() - 1);
+        self.settings.color_family = all[index];
+        self.apply_look();
+        self.persist_settings();
+    }
+
     fn set_autostart_setting(&mut self, on: bool) {
         if let Err(error) = self.platform.set_autostart_enabled(on) {
             // 写注册表失败（权限等）时设置不落库，界面拨回原值
@@ -1179,6 +1229,134 @@ impl UiState {
         }
         let actual = self.settings.hide_desktop_icons;
         self.with_app(|app| app.set_settings_hide_icons(actual));
+    }
+
+    /// 图标档位改动：先同步进布局的面板项再应用外观（apply_look 读 layout.panel），
+    /// 然后重建行模型——列数随档位变，IconKey 里的尺寸也变了，图标按新档位重新提取。
+    fn set_icon_size_setting(&mut self, size: i32) {
+        let size = model::nearest_icon_size(size);
+        if self.settings.icon_size == size {
+            return;
+        }
+        self.settings.icon_size = size;
+        self.settings.sync_panel(&mut self.layout.panel);
+        self.apply_look();
+        self.refresh_rows();
+        self.persist_settings();
+    }
+
+    // ---- 设置项：全局热键（2026-12-25 拍板）----
+
+    /// 点"更改"进录制态：屏蔽当前热键的唤出，按键交给气泡里的捕获域。
+    fn start_hotkey_recording(&mut self) {
+        self.hotkey_waited_main = false;
+        with_hotkey_handle(|handle| handle.set_recording(true));
+        // 上一次的失败提示在录制期间收掉，录制结果出来再给新的
+        self.with_app(|app| {
+            app.set_settings_hotkey_recording(true);
+            app.set_settings_hotkey_status("".into());
+        });
+        // 录制期间气泡被点外面直接关掉时，关闭这件事感知不到；
+        // 超时把录制态收回来，热键最多被吞这么久
+        self.hotkey_record_timer.start(
+            slint::TimerMode::SingleShot,
+            HOTKEY_RECORDING_TIMEOUT,
+            || {
+                dispatch(|st| st.stop_hotkey_recording());
+            },
+        );
+    }
+
+    /// 退出录制态：旧绑定原样保留，状态行按当前注册情况复位。
+    fn stop_hotkey_recording(&mut self) {
+        self.hotkey_waited_main = false;
+        self.hotkey_record_timer.stop();
+        with_hotkey_handle(|handle| handle.set_recording(false));
+        let registered = hotkey_registered();
+        let status = if registered {
+            ""
+        } else {
+            "热键未注册，可能被其他程序占用"
+        };
+        self.with_app(|app| {
+            app.set_settings_hotkey_recording(false);
+            app.set_settings_hotkey_status(status.into());
+        });
+    }
+
+    /// 录制态收到一个按键，按拍板规则归一后处理。
+    fn hotkey_captured(&mut self, text: &str, ctrl: bool, alt: bool, shift: bool, win: bool) {
+        match hotkey::capture(text, ctrl, alt, shift, win) {
+            CaptureOutcome::Cancel => self.stop_hotkey_recording(),
+            CaptureOutcome::Waiting => self.hotkey_waited_main = false,
+            CaptureOutcome::Unusable => {
+                self.hotkey_waited_main = true;
+                self.with_app(|app| app.set_settings_hotkey_status("此键无法使用".into()));
+            }
+            CaptureOutcome::NeedModifier => {
+                self.hotkey_waited_main = true;
+                self.with_app(|app| {
+                    app.set_settings_hotkey_status("此键需要搭配 Ctrl、Alt、Shift 或 Win".into())
+                });
+            }
+            CaptureOutcome::Combination(cfg) => {
+                eprintln!("[热键] 录到组合 {}", cfg.to_display());
+                self.apply_hotkey_setting(cfg);
+            }
+        }
+    }
+
+    /// 录制态松开一个键。纯 Win 按下再直接松开（没等到主键）时提示不可用、
+    /// 停留录制态（拍板：录到不可注册的键要给提示）。
+    fn hotkey_released(&mut self, text: &str) {
+        if !hotkey::is_meta_release(text) || self.hotkey_waited_main {
+            return;
+        }
+        let recording = hotkey_recording_active();
+        if recording {
+            self.with_app(|app| app.set_settings_hotkey_status("此键无法使用".into()));
+        }
+    }
+
+    /// 设置气泡（重新）打开时同步一次录制态：点外面自动关掉气泡的那条路感知不到
+    /// 关闭，残留的录制标志会一直吞热键；重开气泡就是明确的"录制已结束"信号。
+    /// 只收标志与界面录制态，不动状态行——上面可能还留着上次换绑失败的红字。
+    fn sync_hotkey_recording_on_open(&mut self) {
+        if !hotkey_recording_active() {
+            return;
+        }
+        self.hotkey_waited_main = false;
+        self.hotkey_record_timer.stop();
+        with_hotkey_handle(|handle| handle.set_recording(false));
+        self.with_app(|app| app.set_settings_hotkey_recording(false));
+    }
+
+    /// 录到新组合后试注册：成功落库并更新显示；失败回退旧键并红字提示（第一轮拍板）。
+    /// 先统一收掉录制态（清吞热键标志、停超时兜底），再按结果覆写提示与显示——
+    /// 否则录制标志会残留到 15 秒超时，刚录上的新键也一直被吞。
+    fn apply_hotkey_setting(&mut self, cfg: model::Hotkey) {
+        self.stop_hotkey_recording();
+        let outcome = with_hotkey_handle_mut(|handle| handle.rebind(&cfg));
+        match outcome {
+            Some(Ok(())) => {
+                self.settings.hotkey = cfg.clone();
+                self.persist_settings();
+                let display = cfg.to_display();
+                self.with_app(|app| {
+                    app.set_settings_hotkey_display(display.into());
+                    app.set_settings_hotkey_status("".into());
+                });
+            }
+            Some(Err(_)) => {
+                // 回退已在 rebind 里做完，这里只负责把结果讲给用户；
+                // 红字保持到下一次进录制或换绑成功，不会被超时清掉
+                self.with_app(|app| {
+                    app.set_settings_hotkey_status("注册失败，已保留原热键".into());
+                });
+            }
+            // 句柄还没装好（早于 install 的防御路径）：上面已经收完录制态
+            None => {}
+        }
     }
 
     fn clear_search(&mut self) {
@@ -1634,8 +1812,98 @@ fn to_image(icon: &RgbaIcon) -> Image {
     Image::from_rgba8(buffer)
 }
 
+/// 主题常量表里的 `#RRGGBB`（不透明）或 `#RRGGBBAA` 串 → Slint 颜色。
+/// 表是常量，格式错误属于程序员错误，直接 panic 暴露。
+fn slint_color(hex: &str) -> slint::Color {
+    let body = hex
+        .strip_prefix('#')
+        .expect("主题常量表里的色值必须以 # 开头");
+    match body.len() {
+        // 六位是 RRGGBB，补不透明的 alpha
+        6 => slint::Color::from_argb_encoded(
+            0xff00_0000 | u32::from_str_radix(body, 16).expect("主题常量表里的色值必须是十六进制"),
+        ),
+        // 八位是 RRGGBBAA，from_argb_encoded 要 ARGB：字节右旋 8 位把 alpha 挪到前面
+        8 => slint::Color::from_argb_encoded(
+            u32::from_str_radix(body, 16)
+                .expect("主题常量表里的色值必须是十六进制")
+                .rotate_right(8),
+        ),
+        _ => panic!("主题常量表里的色值长度必须是 6 或 8 位：{hex}"),
+    }
+}
+
+/// 配色行的四张家族色卡：每张按当前亮暗变体给一个"卡底 + accent 圆点"的整卡预览。
+fn build_swatches(dark: bool) -> Vec<FamilySwatch> {
+    model::ColorFamily::ALL
+        .iter()
+        .map(|&family| {
+            let tokens = model::theme_tokens(family, dark);
+            FamilySwatch {
+                card: slint_color(tokens.panel_bg),
+                dot: slint_color(tokens.accent),
+                label: family.display_name().into(),
+            }
+        })
+        .collect()
+}
+
 thread_local! {
     static STATE: RefCell<Option<UiState>> = const { RefCell::new(None) };
+    /// 全局热键句柄（含 manager）。app::run 里 install 后移交进来，常驻到退出。
+    static HOTKEY: RefCell<Option<HotkeyHandle>> = const { RefCell::new(None) };
+}
+
+/// 只读地用一下热键句柄。
+fn with_hotkey_handle<R>(f: impl FnOnce(&HotkeyHandle) -> R) -> Option<R> {
+    HOTKEY.with(|cell| cell.borrow().as_ref().map(f))
+}
+
+/// 可变地用一下热键句柄（换绑）。
+fn with_hotkey_handle_mut<R>(f: impl FnOnce(&mut HotkeyHandle) -> R) -> Option<R> {
+    HOTKEY.with(|cell| cell.borrow_mut().as_mut().map(f))
+}
+
+/// 当前热键是否注册成功。
+fn hotkey_registered() -> bool {
+    with_hotkey_handle(|handle| handle.is_registered()).unwrap_or(false)
+}
+
+/// 当前设置里的热键组合（早于 attach 时为默认组合）。
+pub fn current_hotkey_setting() -> model::Hotkey {
+    STATE
+        .with(|cell| cell.borrow().as_ref().map(|st| st.settings.hotkey.clone()))
+        .unwrap_or_default()
+}
+
+/// 装好热键句柄并把初始注册状态写进热键行。app::run 里 install 之后调用。
+pub fn install_hotkey(handle: HotkeyHandle) {
+    let status = if handle.is_registered() {
+        ""
+    } else {
+        "热键未注册，可能被其他程序占用"
+    };
+    HOTKEY.with(|cell| *cell.borrow_mut() = Some(handle));
+    dispatch(|st| {
+        st.with_app(|app| app.set_settings_hotkey_status(status.into()));
+    });
+}
+
+/// 录制是否进行中。面板失焦隐藏拿它当豁免条件：按 Win 会把焦点抢给开始菜单。
+pub fn hotkey_recording_active() -> bool {
+    with_hotkey_handle(|handle| handle.is_recording()).unwrap_or(false)
+}
+
+/// 面板显示或隐藏时兜底复位录制态：这些时刻设置气泡一定已经关了。正常关闭
+/// 走取消回调，这条防的是感知不到的关闭路径残留标志，把热键一直吞掉。
+pub fn reset_hotkey_recording() {
+    if !hotkey_recording_active() {
+        return;
+    }
+    with_hotkey_handle(|handle| handle.set_recording(false));
+    dispatch(|st| {
+        st.with_app(|app| app.set_settings_hotkey_recording(false));
+    });
 }
 
 /// 把面板接进 Slint 组件：读配置、初始化状态、设置全部回调、启动首次扫描。
@@ -1651,7 +1919,11 @@ pub fn attach(
 
     // 1. 读设置与布局（core/src/lib.rs 的文档顺序）。损坏时已备份并恢复默认。
     let (settings, layout) = load_or_recover(&config_dir);
+    let mut settings = settings;
     let mut layout = layout;
+    // 载入即收敛图标档位：历史文件里的坏值（四档之外）不收敛的话，排版与设置
+    // 气泡档位芯片的选中态都会落在合法档之外（写路径之外的另一半兜底）
+    settings.icon_size = model::nearest_icon_size(settings.icon_size as i32);
     settings.sync_panel(&mut layout.panel);
 
     let hibernate_ok = platform.hibernate_available();
@@ -1659,9 +1931,11 @@ pub fn attach(
     let tabs_model = Rc::new(VecModel::from(Vec::new()));
     let rows_model = Rc::new(VecModel::from(Vec::new()));
     let hits_model = Rc::new(VecModel::from(Vec::new()));
+    let color_swatches_model = Rc::new(VecModel::from(Vec::new()));
     app.set_tabs(ModelRc::from(tabs_model.clone()));
     app.set_rows(ModelRc::from(rows_model.clone()));
     app.set_search_hits(ModelRc::from(hits_model.clone()));
+    app.set_color_families(ModelRc::from(color_swatches_model.clone()));
 
     // 添加窗口与属性窗口：常驻（hide 只是藏起来），句柄保存在 UiState 里
     let add_win = AddWindow::new()?;
@@ -1692,6 +1966,7 @@ pub fn attach(
         tabs_model,
         rows_model,
         hits_model,
+        color_swatches_model,
         hits_library_index: Vec::new(),
         search_selected: 0,
         icon_cache: IconCache::new(),
@@ -1705,6 +1980,8 @@ pub fn attach(
         menu_ctx: MenuCtx::Blank,
         confirm_ctx: None,
         rename_ctx: None,
+        hotkey_waited_main: false,
+        hotkey_record_timer: slint::Timer::default(),
         last_drop: 0,
         cols: 1,
         add: add_win,
@@ -1722,8 +1999,21 @@ pub fn attach(
         icondock_core::model::Theme::System => 0,
     };
     app.set_settings_theme(theme_index);
+    let family_index = model::ColorFamily::ALL
+        .iter()
+        .position(|family| *family == st.settings.color_family)
+        .unwrap_or(0) as i32;
+    app.set_settings_color_family(family_index);
     app.set_settings_autostart(st.settings.autostart);
     app.set_settings_hide_icons(st.settings.hide_desktop_icons);
+    // 热键行显示实际生效的组合：settings 里的键名解析不了时（install 已按默认
+    // 组合兜底注册），按坏值显示会让用户以为坏组合生效
+    let display = if crate::hotkey::to_global(&st.settings.hotkey).is_some() {
+        st.settings.hotkey.to_display()
+    } else {
+        model::Hotkey::default().to_display()
+    };
+    app.set_settings_hotkey_display(display.into());
     st.refresh_tabs();
     st.refresh_rows();
     st.spawn_scan();
@@ -1818,11 +2108,33 @@ fn install_callbacks(app: &App) {
     app.on_settings_theme_changed(|index| {
         dispatch(|st| st.set_theme_setting(index));
     });
+    app.on_settings_family_changed(|index| {
+        dispatch(|st| st.set_color_family_setting(index));
+    });
     app.on_settings_autostart_changed(|on| {
         dispatch(|st| st.set_autostart_setting(on));
     });
     app.on_settings_hide_icons_changed(|on| {
         dispatch(|st| st.set_hide_icons_setting(on));
+    });
+    app.on_settings_icon_size_changed(|size| {
+        dispatch(|st| st.set_icon_size_setting(size));
+    });
+    // 热键录制：开始与取消在气泡内，按键捕获域把 text 与修饰位交给这里判定
+    app.on_settings_opened(|| {
+        dispatch(|st| st.sync_hotkey_recording_on_open());
+    });
+    app.on_settings_hotkey_start(|| {
+        dispatch(|st| st.start_hotkey_recording());
+    });
+    app.on_settings_hotkey_cancel(|| {
+        dispatch(|st| st.stop_hotkey_recording());
+    });
+    app.on_settings_hotkey_captured(|text, ctrl, alt, shift, win| {
+        dispatch(|st| st.hotkey_captured(&text, ctrl, alt, shift, win));
+    });
+    app.on_settings_hotkey_modifier_released(|text| {
+        dispatch(|st| st.hotkey_released(&text));
     });
     // 搜索
     app.on_search_query_changed(|query| {

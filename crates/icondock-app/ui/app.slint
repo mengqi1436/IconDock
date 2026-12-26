@@ -7,7 +7,7 @@
 
 import { EdgeHotzone } from "edge_zone.slint";
 import {
-    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow,
+    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch,
     ThemedButton, PlusIcon, SearchIcon, CloseIcon, TextInputField, MenuEntry, ContextMenu,
     SystemToolIcon, MenuIcon, SlideSwitch, OptionChip, SegmentedControl,
 } from "common.slint";
@@ -260,16 +260,83 @@ component EntryCell inherits Rectangle {
 // 设置气泡：右上角三横线呼出的小卡片，点外面或点叉收起。
 // 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438）。
 // 几项都改立即生效并保存
+// 家族色卡：一张小预览（卡底=家族当前变体的面板底、居中一颗 accent 圆点）加家族名标签。
+// 交互手法从 OptionChip 派生，选中表达同一签名：中性填充加文字分色，不画描边。
+// 没复用 SegmentedControl：它的注释写明"选项多于三段或文字长时不用它"。
+component FamilyCard inherits Rectangle {
+    in property <color> card;
+    in property <color> dot;
+    in property <string> label;
+    in property <bool> selected;
+    callback picked();
+
+    width: 60px;
+    height: 54px;
+    border-radius: 8px;
+    background: ta.has-hover ? Theme.hover : root.selected ? Theme.selected-bg : transparent;
+    animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        clicked => { root.picked(); }
+        mouse-cursor: pointer;
+    }
+    VerticalLayout {
+        padding-top: 4px;
+        padding-bottom: 2px;
+        spacing: 3px;
+        alignment: center;
+        // 预览卡：近白的浅色底放在白气泡上看不出边界，给一条既有卡片语言的细边
+        Rectangle {
+            width: 52px;
+            height: 30px;
+            border-radius: 6px;
+            background: root.card;
+            border-width: 1px;
+            border-color: Theme.border;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.dot;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 11px;
+            color: root.selected ? Theme.text : Theme.text-dim;
+            horizontal-alignment: center;
+        }
+    }
+}
+
 component SettingsPop inherits PopupWindow {
     in-out property <int> theme;
+    // 配色行：四张家族色卡（0 蓝 1 紫 2 绿 3 橙），预览数据由 Rust 按当前变体写入
+    in property <[FamilySwatch]> families;
+    in-out property <int> color-family;
     in-out property <bool> autostart;
     in-out property <bool> hide-icons;
+    // 图标档位（逻辑像素），选中态直接跟生效值比
+    in property <int> icon-size;
+    // 热键录制中：捕获域持有焦点；点外面直接关掉气泡的路径感知不到关闭，
+    // 复位靠超时与面板显隐兜底（panel_ui::reset_hotkey_recording）
+    in-out property <bool> hotkey-recording;
+    in property <string> hotkey-display;
+    in property <string> hotkey-status;
     callback theme-picked(int);
+    callback family-picked(int);
     callback autostart-toggled(bool);
     callback hide-icons-toggled(bool);
+    callback icon-size-picked(int);
+    callback hotkey-start();
+    callback hotkey-cancel();
+    callback hotkey-captured(string, bool, bool, bool, bool);
+    callback hotkey-modifier-released(string);
 
     width: 320px;
-    height: 200px;
+    height: 370px;
     close-policy: PopupClosePolicy.close-on-click-outside;
 
     Rectangle {
@@ -307,14 +374,20 @@ component SettingsPop inherits PopupWindow {
                     animate background { duration: 150ms; }
                     pop-close := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.close(); }
+                        clicked => {
+                            // 录制中点叉先收掉录制态再关，Rust 侧的标志才有机会清
+                            if (root.hotkey-recording) {
+                                root.hotkey-cancel();
+                            }
+                            root.close();
+                        }
                     }
                     // 只给尺寸不给坐标，界面库把它摆到容器正中
                     CloseIcon {}
                 }
             }
 
-            // 主题：分段控件
+            // 主题：分段控件，只决定所选配色用亮变体还是暗变体
             HorizontalLayout {
                 height: 45px;
                 Text {
@@ -328,6 +401,29 @@ component SettingsPop inherits PopupWindow {
                     current: root.theme;
                     options: ["跟随系统", "浅色", "深色"];
                     picked(index) => { root.theme-picked(index); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // 配色：四张家族色卡，卡的预览跟当前亮暗变体走
+            HorizontalLayout {
+                height: 56px;
+                Text {
+                    text: "配色";
+                    font-size: 14px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    for family[i] in root.families: FamilyCard {
+                        card: family.card;
+                        dot: family.dot;
+                        label: family.label;
+                        selected: i == root.color-family;
+                        picked => { root.family-picked(i); }
+                    }
                 }
             }
             Rectangle { height: 1px; background: Theme.border; }
@@ -362,6 +458,100 @@ component SettingsPop inherits PopupWindow {
                 SlideSwitch {
                     checked: root.hide-icons;
                     toggled(on) => { root.hide-icons-toggled(on); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // 图标大小：固定四档（拍板）
+            HorizontalLayout {
+                height: 45px;
+                Text {
+                    text: "图标大小";
+                    font-size: 14px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    OptionChip {
+                        label: "32";
+                        selected: root.icon-size == 32;
+                        picked => { root.icon-size-picked(32); }
+                    }
+                    OptionChip {
+                        label: "48";
+                        selected: root.icon-size == 48;
+                        picked => { root.icon-size-picked(48); }
+                    }
+                    OptionChip {
+                        label: "64";
+                        selected: root.icon-size == 64;
+                        picked => { root.icon-size-picked(64); }
+                    }
+                    OptionChip {
+                        label: "96";
+                        selected: root.icon-size == 96;
+                        picked => { root.icon-size-picked(96); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // 全局热键：点更改进录制态，录完立即试注册
+            HorizontalLayout {
+                height: 50px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "全局热键"; font-size: 14px; color: Theme.text; }
+                    Text { text: "唤出面板的快捷键"; font-size: 12px; color: Theme.text-dim; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ThemedButton {
+                    label: root.hotkey-recording ? "按下新组合" : root.hotkey-display;
+                    clicked => {
+                        if (root.hotkey-recording) {
+                            root.hotkey-cancel();
+                        } else {
+                            hotkey-scope.focus();
+                            root.hotkey-start();
+                        }
+                    }
+                }
+            }
+            // 注册失败与不可用键的红字；没有内容时不占高
+            Text {
+                height: root.hotkey-status == "" ? 0px : 18px;
+                text: root.hotkey-status;
+                font-size: 12px;
+                color: Theme.danger;
+                vertical-alignment: center;
+            }
+        }
+
+        // 录制态的按键捕获域：ConfirmDialog 同款手法，进录制态时焦点交给它
+        hotkey-scope := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(e) => {
+                if (!root.hotkey-recording) {
+                    reject
+                } else if (e.text == Key.Escape) {
+                    // Esc 取消，旧绑定原样保留
+                    root.hotkey-cancel();
+                    accept
+                } else {
+                    root.hotkey-captured(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+                    accept
+                }
+            }
+            key-released(e) => {
+                if (root.hotkey-recording) {
+                    root.hotkey-modifier-released(e.text);
+                    accept
+                } else {
+                    reject
                 }
             }
         }
@@ -570,11 +760,27 @@ export component App inherits Window {
     // ---- 设置（右上角三横线呼出的小气泡）----
     // 主题值与 Rust 的 Theme 枚举对应：0 跟随系统 1 浅色 2 深色
     in-out property <int> settings-theme;
+    // 配色行：四张家族色卡的预览数据与当前选中家族（0 蓝 1 紫 2 绿 3 橙）
+    in property <[FamilySwatch]> color-families;
+    in-out property <int> settings-color-family;
     in-out property <bool> settings-autostart;
     in-out property <bool> settings-hide-icons;
+    // 热键行的显示组合；默认值与设置的默认组合一致，快照与文档截图不走生产组装也有合理显示
+    in-out property <bool> settings-hotkey-recording;
+    in property <string> settings-hotkey-display: "Ctrl+Alt+Space";
+    // 红字状态（注册失败、不可用键），空串表示没有
+    in property <string> settings-hotkey-status;
     callback settings-theme-changed(int);
+    callback settings-family-changed(int);
     callback settings-autostart-changed(bool);
     callback settings-hide-icons-changed(bool);
+    callback settings-icon-size-changed(int);
+    // 气泡打开时通知 Rust：点外面自动关掉的那条关闭路感知不到，重开即"上次录制已结束"
+    callback settings-opened();
+    callback settings-hotkey-start();
+    callback settings-hotkey-cancel();
+    callback settings-hotkey-captured(string, bool, bool, bool, bool);
+    callback settings-hotkey-modifier-released(string);
 
     // ---- 回调（Rust 侧接线） ----
     callback esc-pressed();
@@ -618,6 +824,9 @@ export component App inherits Window {
     // 设置气泡的打开入口（快照测试用；正常由三横线按钮直接弹出）
     public function open-settings() {
         settings-pop.show();
+        // 打开即同步一次录制态：点外面自动关掉气泡的路感知不到关闭，
+        // 残留的录制标志会一直吞热键，重开就是明确的"上次录制已结束"信号
+        root.settings-opened();
     }
     public function close-rename() {
         rename-pop.close();
@@ -698,7 +907,7 @@ export component App inherits Window {
                     animate background { duration: 150ms; }
                     menu-ta-side := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { settings-pop.show(); }
+                        clicked => { root.open-settings(); }
                     }
                     MenuIcon {}
                 }
@@ -782,7 +991,7 @@ export component App inherits Window {
                     animate background { duration: 150ms; }
                     menu-ta-top := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { settings-pop.show(); }
+                        clicked => { root.open-settings(); }
                     }
                     MenuIcon {}
                 }
@@ -1105,11 +1314,25 @@ export component App inherits Window {
         x: root.tab-bar-left ? 8px : Math.max(8px, root.width - self.width - 8px);
         y: root.tab-bar-left ? 8px : root.tab-bar-h + 6px;
         theme <=> root.settings-theme;
+        families: root.color-families;
+        color-family <=> root.settings-color-family;
         autostart <=> root.settings-autostart;
         hide-icons <=> root.settings-hide-icons;
+        icon-size: root.icon-size;
+        hotkey-recording <=> root.settings-hotkey-recording;
+        hotkey-display <=> root.settings-hotkey-display;
+        hotkey-status <=> root.settings-hotkey-status;
         theme-picked(index) => { root.settings-theme-changed(index); }
+        family-picked(index) => { root.settings-family-changed(index); }
         autostart-toggled(on) => { root.settings-autostart-changed(on); }
         hide-icons-toggled(on) => { root.settings-hide-icons-changed(on); }
+        icon-size-picked(size) => { root.settings-icon-size-changed(size); }
+        hotkey-start => { root.settings-hotkey-start(); }
+        hotkey-cancel => { root.settings-hotkey-cancel(); }
+        hotkey-captured(text, ctrl, alt, shift, win) => {
+            root.settings-hotkey-captured(text, ctrl, alt, shift, win);
+        }
+        hotkey-modifier-released(text) => { root.settings-hotkey-modifier-released(text); }
     }
 
     // 通用确认框（关机、重启、睡眠、休眠、注销与删除分页等）

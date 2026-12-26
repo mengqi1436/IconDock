@@ -61,13 +61,19 @@ impl PopupCounter {
     }
 }
 
-/// 面板收到失焦事件时要不要隐藏（方案 7.2）。两种情况不隐藏：
+/// 面板收到失焦事件时要不要隐藏（方案 7.2）。三种情况不隐藏：
 ///
 /// - 有自己的弹出物开着（文件对话框、添加窗口、属性窗口）；
 /// - 前台窗口仍是本进程的，也就是右键菜单正弹着。用户点去别的程序时前台一定属于
 ///   别的进程，所以这一条不会把"点到了别处"误判成"还在自己人手里"。
-pub fn should_hide_on_focus_loss(popups_open: bool, foreground_is_ours: bool) -> bool {
-    !popups_open && !foreground_is_ours
+/// - 正在录制全局热键：按 Win 这类系统键会把焦点抢走（开始菜单弹出），录制不能被
+///   这样打断（2026-12-25 拍板：录到不可注册的键要停留录制态给提示）。
+pub fn should_hide_on_focus_loss(
+    popups_open: bool,
+    foreground_is_ours: bool,
+    hotkey_recording: bool,
+) -> bool {
+    !popups_open && !foreground_is_ours && !hotkey_recording
 }
 
 /// 全屏暂停判定（方案 7.4 第 3 步）：前台是全屏程序、且它的进程不在用户排除列表里
@@ -119,6 +125,9 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     let window = app.window();
     window.set_position(PhysicalPosition::new(position.x, position.y));
     window.set_size(PhysicalSize::new(phys_w, phys_h));
+    // 显示之前就把属主与工具窗口样式落位（对齐 Rolan 的时序：Shell 从首个可见拍
+    // 看到的就是 owned+TOOLWINDOW，按钮从源头不存在）。实体未建时句柄为 0，空过无害
+    let _ = icondock_platform::set_tool_window(hwnd_of(window));
     if let Err(error) = app.show() {
         eprintln!("[面板] 显示失败：{error}");
         return;
@@ -130,7 +139,8 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     let hwnd = hwnd_of(window);
     // 最小化过的窗口要用还原而不是普通显示，否则还是一条最小化的小条躺在屏幕上
     let _ = icondock_platform::ensure_restored(hwnd);
-    // 不占任务栏按钮（2026-12-24 拍板），Alt+Tab 的图标见 set_window_big_icon 的说明
+    // 不占任务栏按钮（2026-12-24 拍板），Alt+Tab 的图标见 set_window_big_icon 的说明。
+    // 显示前已落位过一次；实体当时还没建好的情况在这里补位，已就位时是幂等空操作
     let tool_ok = icondock_platform::set_tool_window(hwnd);
     let icon_ok = icondock_platform::set_window_big_icon(hwnd);
     let foreground_ok = icondock_platform::set_foreground_window(hwnd);
@@ -140,6 +150,9 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     }
     // 面板界面钩子：清弹出物计数、清搜索、按当前几何刷新（M4 接入）
     crate::app::panel_ui::panel_shown();
+    // 能重新唤出说明设置气泡已经关过了：录制态在这里兜底复位，
+    // 防感知不到的关闭路径（点外面自动收起等）残留标志把热键吞掉
+    crate::app::panel_ui::reset_hotkey_recording();
     eprintln!(
         "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}，工具窗口 {}，Alt+Tab 图标 {}",
         source.name(),
@@ -164,6 +177,8 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
     if !window.is_visible() {
         return;
     }
+    // 面板要藏了，设置气泡一定跟着关：录制态在这里兜底复位
+    crate::app::panel_ui::reset_hotkey_recording();
 
     // 记住这次的位置尺寸：锚定面板中心所在的显示器
     let position = window.position();
@@ -272,12 +287,15 @@ mod tests {
     #[test]
     fn focus_loss_hides_only_when_the_user_went_elsewhere() {
         // 什么都没开着、前台是别的程序：点到了别处，隐藏
-        assert!(should_hide_on_focus_loss(false, false));
+        assert!(should_hide_on_focus_loss(false, false, false));
         // 自己的文件对话框、添加窗口开着：不隐藏
-        assert!(!should_hide_on_focus_loss(true, false));
+        assert!(!should_hide_on_focus_loss(true, false, false));
         // 右键菜单弹着（前台是本进程的菜单窗口）：不隐藏
-        assert!(!should_hide_on_focus_loss(false, true));
-        assert!(!should_hide_on_focus_loss(true, true));
+        assert!(!should_hide_on_focus_loss(false, true, false));
+        assert!(!should_hide_on_focus_loss(true, true, false));
+        // 录制全局热键：按 Win 会把焦点抢给开始菜单，不能算"点到了别处"
+        assert!(!should_hide_on_focus_loss(false, false, true));
+        assert!(!should_hide_on_focus_loss(true, true, true));
     }
 
     #[test]

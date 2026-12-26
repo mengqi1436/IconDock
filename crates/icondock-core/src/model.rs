@@ -467,12 +467,267 @@ pub enum HotzonePosition {
     Off,
 }
 
+/// 图标大小的固定四档（逻辑像素）。设置气泡只允许在这四档里选（2026-12-25 拍板）。
+pub const ICON_SIZE_STEPS: [u32; 4] = [32, 48, 64, 96];
+
+/// 把任意输入收敛到最近的档位。设置里的 `icon_size` 是自由 `u32`，历史文件里
+/// 改坏过的值、界面外传入的值都由这里兜底落回合法档；取整时平手归较小的档。
+pub fn nearest_icon_size(value: i32) -> u32 {
+    let value = value.max(0);
+    ICON_SIZE_STEPS
+        .iter()
+        .copied()
+        .min_by_key(|&step| step.abs_diff(value as u32))
+        .unwrap_or(64)
+}
+
+/// 配色家族（2026-12-25 拍板：单选全局方案）。settings 只存所选家族，
+/// 用亮变体还是暗变体由 `theme` 三值（跟随系统/浅色/深色）决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorFamily {
+    #[default]
+    Blue,
+    Purple,
+    Green,
+    Orange,
+}
+
+impl ColorFamily {
+    /// 全部家族，设置气泡色卡的顺序。
+    pub const ALL: [ColorFamily; 4] = [
+        ColorFamily::Blue,
+        ColorFamily::Purple,
+        ColorFamily::Green,
+        ColorFamily::Orange,
+    ];
+
+    /// 家族显示名（色卡标签）。
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ColorFamily::Blue => "苹果蓝",
+            ColorFamily::Purple => "紫丁香",
+            ColorFamily::Green => "鼠尾草",
+            ColorFamily::Orange => "琥珀橙",
+        }
+    }
+}
+
+/// 一套主题的全部 15 个颜色 token，`#RRGGBB`（不透明）或 `#RRGGBBAA` 字符串。
+/// 八组色值集中在这张表（[`theme_tokens`]），换色值只改这里，不碰界面文件。
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeTokens {
+    pub panel_bg: &'static str,
+    pub window_bg: &'static str,
+    pub menu_bg: &'static str,
+    pub button: &'static str,
+    pub selected_bg: &'static str,
+    pub tile: &'static str,
+    pub hover: &'static str,
+    pub accent: &'static str,
+    pub primary_bg: &'static str,
+    pub on_primary: &'static str,
+    pub text: &'static str,
+    pub text_dim: &'static str,
+    pub border: &'static str,
+    pub danger: &'static str,
+    pub warning: &'static str,
+}
+
+/// 4 家族 × 亮暗 = 8 组色值（2026-12-25 拍板的主题规格）。
+///
+/// 蓝家族就是旧版苹果系的色值原样：老用户升级后外观零变化。其余家族照规格换
+/// accent/primary-bg 与中性色；语义色策略：danger 全家族保持苹果红（红=危险的
+/// 跨家族不变式），warning 仅琥珀橙家族换苹果黄（避让同相的 accent）。
+const THEME_TABLE: [((ColorFamily, bool), ThemeTokens); 8] = [
+    (
+        (ColorFamily::Blue, false),
+        ThemeTokens {
+            panel_bg: "#f5f5f7",
+            window_bg: "#ffffff",
+            menu_bg: "#ffffff",
+            button: "#ffffff",
+            selected_bg: "#0000001f",
+            tile: "#00000012",
+            hover: "#0000000a",
+            accent: "#0066cc",
+            primary_bg: "#0066cc",
+            on_primary: "#ffffff",
+            text: "#1d1d1f",
+            text_dim: "#6e6e73",
+            border: "#00000014",
+            danger: "#d70015",
+            warning: "#ff9500",
+        },
+    ),
+    (
+        (ColorFamily::Blue, true),
+        ThemeTokens {
+            panel_bg: "#272729cc",
+            window_bg: "#323234",
+            menu_bg: "#3a3a3c",
+            button: "#ffffff14",
+            selected_bg: "#ffffff2e",
+            tile: "#ffffff14",
+            hover: "#ffffff1f",
+            accent: "#2997ff",
+            primary_bg: "#0066cc",
+            on_primary: "#ffffff",
+            text: "#f5f5f7",
+            text_dim: "#a1a1a6",
+            border: "#ffffff1f",
+            danger: "#ff453a",
+            warning: "#ff9f0a",
+        },
+    ),
+    (
+        (ColorFamily::Purple, false),
+        ThemeTokens {
+            panel_bg: "#f4f3f7",
+            window_bg: "#fafafc",
+            menu_bg: "#ffffff",
+            button: "#ffffff",
+            selected_bg: "#0000001f",
+            tile: "#00000012",
+            hover: "#0000000a",
+            accent: "#af52de",
+            primary_bg: "#af52de",
+            on_primary: "#ffffff",
+            text: "#1c1b21",
+            text_dim: "#6d6c76",
+            border: "#00000014",
+            danger: "#d70015",
+            warning: "#ff9500",
+        },
+    ),
+    (
+        (ColorFamily::Purple, true),
+        ThemeTokens {
+            panel_bg: "#1d1b22cc",
+            window_bg: "#262329",
+            menu_bg: "#312d36",
+            button: "#ffffff14",
+            selected_bg: "#ffffff2e",
+            tile: "#ffffff14",
+            hover: "#ffffff1f",
+            accent: "#bf5af2",
+            primary_bg: "#af52de",
+            on_primary: "#ffffff",
+            text: "#f5f4f8",
+            text_dim: "#a5a3ae",
+            border: "#ffffff1f",
+            danger: "#ff453a",
+            warning: "#ff9f0a",
+        },
+    ),
+    (
+        (ColorFamily::Green, false),
+        ThemeTokens {
+            panel_bg: "#f3f5f1",
+            window_bg: "#fbfcfa",
+            menu_bg: "#ffffff",
+            button: "#ffffff",
+            selected_bg: "#0000001f",
+            tile: "#00000012",
+            hover: "#0000000a",
+            accent: "#248a3d",
+            primary_bg: "#248a3d",
+            on_primary: "#ffffff",
+            text: "#1d1f1c",
+            text_dim: "#6d716b",
+            border: "#00000014",
+            danger: "#d70015",
+            warning: "#ff9500",
+        },
+    ),
+    (
+        (ColorFamily::Green, true),
+        ThemeTokens {
+            panel_bg: "#1e211ecc",
+            window_bg: "#262a27",
+            menu_bg: "#2e332e",
+            button: "#ffffff14",
+            selected_bg: "#ffffff2e",
+            tile: "#ffffff14",
+            hover: "#ffffff1f",
+            accent: "#2fb457",
+            primary_bg: "#248a3d",
+            on_primary: "#ffffff",
+            text: "#f4f6f2",
+            text_dim: "#a2a7a0",
+            border: "#ffffff1f",
+            danger: "#ff453a",
+            warning: "#ff9f0a",
+        },
+    ),
+    (
+        (ColorFamily::Orange, false),
+        ThemeTokens {
+            panel_bg: "#f5f2ee",
+            window_bg: "#fefdfc",
+            menu_bg: "#ffffff",
+            button: "#ffffff",
+            selected_bg: "#0000001f",
+            tile: "#00000012",
+            hover: "#0000000a",
+            accent: "#c93400",
+            primary_bg: "#c93400",
+            on_primary: "#ffffff",
+            text: "#201d1a",
+            text_dim: "#716c66",
+            border: "#00000014",
+            danger: "#d70015",
+            warning: "#ffcc00",
+        },
+    ),
+    (
+        (ColorFamily::Orange, true),
+        ThemeTokens {
+            panel_bg: "#25211ecc",
+            window_bg: "#302c27",
+            menu_bg: "#3a352f",
+            button: "#ffffff14",
+            selected_bg: "#ffffff2e",
+            tile: "#ffffff14",
+            hover: "#ffffff1f",
+            accent: "#e07f1f",
+            primary_bg: "#c93400",
+            on_primary: "#ffffff",
+            text: "#f5f3f0",
+            text_dim: "#a5a19b",
+            border: "#ffffff1f",
+            danger: "#ff453a",
+            warning: "#ffd60a",
+        },
+    ),
+];
+
+/// 按（配色家族, 亮暗）取一组 token。表是全的，查不到（不可能的组合）时回蓝家族兜底。
+pub fn theme_tokens(family: ColorFamily, dark: bool) -> ThemeTokens {
+    THEME_TABLE
+        .iter()
+        .find(|(key, _)| *key == (family, dark))
+        .map(|(_, tokens)| *tokens)
+        .unwrap_or_else(|| {
+            THEME_TABLE
+                .iter()
+                .find(|(key, _)| *key == (ColorFamily::Blue, dark))
+                .map(|(_, tokens)| *tokens)
+                .expect("蓝家族的两个变体必须常在表里")
+        })
+}
+
 /// 设置数据，对应 `settings.json`。默认值全部来自方案 4.11、4.6 与任务拍板项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub schema_version: u32,
     pub language: Language,
     pub theme: Theme,
+    /// 配色家族：蓝/紫/绿/橙。用亮变体还是暗变体由 `theme` 决定。
+    /// 必须带 default：旧 settings.json 没有这个字段，缺了它 serde 直接拒绝会把
+    /// 整个文件回默认（storage.rs 对缺字段的处理），加了 default 才是无损兼容
+    #[serde(default)]
+    pub color_family: ColorFamily,
     /// 图标档位，逻辑像素
     pub icon_size: u32,
     pub tab_bar: TabBarPos,
@@ -503,6 +758,7 @@ impl Default for Settings {
             schema_version: LATEST_SCHEMA_VERSION,
             language: Language::System,
             theme: Theme::System,
+            color_family: ColorFamily::default(),
             icon_size: 64,
             tab_bar: TabBarPos::Top,
             background: Background::FollowSystem,
@@ -1186,5 +1442,114 @@ mod tests {
         taken.insert(id);
         let next = gen.next_id("t", |id| taken.contains(id));
         assert_eq!(next, "t-0004");
+    }
+
+    #[test]
+    fn icon_size_steps_are_the_agreed_four() {
+        assert_eq!(ICON_SIZE_STEPS, [32, 48, 64, 96]);
+        // 默认档在档位表里
+        assert!(ICON_SIZE_STEPS.contains(&Settings::default().icon_size));
+    }
+
+    #[test]
+    fn nearest_icon_size_snaps_to_a_step() {
+        for step in ICON_SIZE_STEPS {
+            assert_eq!(nearest_icon_size(step as i32), step, "合法档原样返回");
+        }
+        // 靠哪档归哪档，平手归小档（40 距 32 与 48 相等；80 距 64 与 96 相等）
+        assert_eq!(nearest_icon_size(40), 32);
+        assert_eq!(nearest_icon_size(60), 64);
+        assert_eq!(nearest_icon_size(80), 64, "平手归先出现的较小档");
+        assert_eq!(nearest_icon_size(90), 96);
+        // 越界贴边，非法回最小档
+        assert_eq!(nearest_icon_size(0), 32);
+        assert_eq!(nearest_icon_size(-64), 32);
+        assert_eq!(nearest_icon_size(10_000), 96);
+    }
+
+    #[test]
+    fn color_family_defaults_to_blue_when_the_field_is_missing() {
+        // 旧 settings.json 没有 color_family 字段：serde 的 default 让它落蓝家族，
+        // 而不是整文件解析失败触发 .bak 备份加回默认（storage.rs 的缺字段处理）
+        let mut value = serde_json::to_value(Settings::default()).expect("序列化不应失败");
+        value
+            .as_object_mut()
+            .expect("Settings 应当序列化为对象")
+            .remove("color_family");
+        let settings: Settings = serde_json::from_value(value).expect("缺 color_family 也能解析");
+        assert_eq!(settings.color_family, ColorFamily::Blue);
+        // snake_case 往返
+        assert_eq!(
+            serde_json::to_string(&ColorFamily::Purple).unwrap(),
+            "\"purple\""
+        );
+    }
+
+    #[test]
+    fn theme_table_covers_every_family_in_both_variants() {
+        fn is_hex_color(hex: &str) -> bool {
+            let body = hex.strip_prefix('#').unwrap_or("");
+            (body.len() == 6 || body.len() == 8) && body.chars().all(|c| c.is_ascii_hexdigit())
+        }
+        for family in ColorFamily::ALL {
+            for dark in [false, true] {
+                let t = theme_tokens(family, dark);
+                for hex in [
+                    t.panel_bg,
+                    t.window_bg,
+                    t.menu_bg,
+                    t.button,
+                    t.selected_bg,
+                    t.tile,
+                    t.hover,
+                    t.accent,
+                    t.primary_bg,
+                    t.on_primary,
+                    t.text,
+                    t.text_dim,
+                    t.border,
+                    t.danger,
+                    t.warning,
+                ] {
+                    assert!(
+                        is_hex_color(hex),
+                        "{family:?} dark={dark} 的 {hex} 不是合法 #RRGGBB[AA]"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blue_family_keeps_the_previous_builtin_colors() {
+        // 蓝家族 = 旧版内置色值原样，这是"老用户升级外观零变化"的锚点
+        let light = theme_tokens(ColorFamily::Blue, false);
+        assert_eq!(light.panel_bg, "#f5f5f7");
+        assert_eq!(light.window_bg, "#ffffff");
+        assert_eq!(light.accent, "#0066cc");
+        assert_eq!(light.primary_bg, "#0066cc");
+        assert_eq!(light.on_primary, "#ffffff");
+        assert_eq!(light.text, "#1d1d1f");
+        assert_eq!(light.text_dim, "#6e6e73");
+        let dark = theme_tokens(ColorFamily::Blue, true);
+        assert_eq!(dark.panel_bg, "#272729cc", "深色面板底保持 80% 透明铺 Mica");
+        assert_eq!(dark.accent, "#2997ff");
+        assert_eq!(dark.text_dim, "#a1a1a6");
+    }
+
+    #[test]
+    fn semantic_colors_follow_the_agreed_strategy() {
+        // danger 跨家族恒为苹果红（红=危险的不变式）
+        for family in ColorFamily::ALL {
+            assert_eq!(theme_tokens(family, false).danger, "#d70015");
+            assert_eq!(theme_tokens(family, true).danger, "#ff453a");
+        }
+        // warning 仅琥珀橙家族换苹果黄（避让同相的 accent），其余保持苹果橙
+        assert_eq!(theme_tokens(ColorFamily::Orange, false).warning, "#ffcc00");
+        assert_eq!(theme_tokens(ColorFamily::Orange, true).warning, "#ffd60a");
+        for family in [ColorFamily::Blue, ColorFamily::Purple, ColorFamily::Green] {
+            assert_eq!(theme_tokens(family, false).warning, "#ff9500");
+            assert_eq!(theme_tokens(family, true).warning, "#ff9f0a");
+        }
     }
 }

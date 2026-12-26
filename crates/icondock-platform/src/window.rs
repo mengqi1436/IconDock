@@ -3,11 +3,13 @@
 //!
 //! 窗口句柄用 `isize` 传，这样 `windows` crate 的类型不会进入应用层。
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::core::{w, BOOL};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LRESULT, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
@@ -17,12 +19,13 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+    CreateWindowExW, EnumWindows, GetClassNameW, GetForegroundWindow, GetPropW, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, ICON_BIG,
-    SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_SETICON, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    SetForegroundWindow, SetPropW, SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE,
+    ICON_BIG, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, STYLESTRUCT, WINDOW_EX_STYLE,
+    WM_SETICON, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::sysinfo;
@@ -210,6 +213,33 @@ pub fn ensure_restored(hwnd: isize) -> bool {
 /// 每个窗口的属主。
 static DEFAULT_OWNER: AtomicIsize = AtomicIsize::new(0);
 
+/// 藏显重估抑制期的截止时刻（unix 毫秒）。藏显那一拍界面库会异步收到 `Focused(false)`，
+/// 应用层用 [`tool_window_reshow_active`] 把它和"用户点到了别处"区分开，防止面板刚唤出
+/// 就因为这一下失焦被自动藏掉。
+static RESHOW_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 抑制期长度：从藏显到失焦事件派发的富余时间
+const RESHOW_SUPPRESSION_MS: u64 = 200;
+
+/// 现在的 unix 毫秒。系统时钟倒退等拿不到时按 0 算，抑制期最多少生效一次
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 记下抑制期：接下来 [`RESHOW_SUPPRESSION_MS`] 毫秒内的失焦事件是藏显自己造成的
+fn arm_reshow_suppression() {
+    RESHOW_UNTIL_MS.store(now_unix_ms() + RESHOW_SUPPRESSION_MS, Ordering::SeqCst);
+}
+
+/// 藏显重估造成的失焦抑制期是否还在生效。应用层在窗口事件回调里先问这一句，
+/// 再决定要不要把失焦当成"用户点到了别处"。
+pub fn tool_window_reshow_active() -> bool {
+    now_unix_ms() < RESHOW_UNTIL_MS.load(Ordering::SeqCst)
+}
+
 /// 建一个永不显示的顶层窗口作为默认属主。返回是否建成了。
 ///
 /// 微软任务栏文档：可见窗口以隐藏窗口为属主时不占任务栏按钮、也不进 Alt+Tab。
@@ -242,6 +272,68 @@ pub fn install_default_owner() -> bool {
         }
     }
 }
+
+/// 样式守卫的窗口属性名与 subclass 编号：装没装过的标记
+const STYLE_GUARD_PROP: windows::core::PCWSTR = w!("IconDockStyleGuard");
+const STYLE_GUARD_SUBCLASS_ID: usize = 0x4943_4453;
+
+/// 给窗口装上工具窗口样式守卫，返回是否就位。装过是幂等的成功。
+///
+/// 界面库（winit）的窗口状态是缓存驱动的：显隐、焦点、激活、最小化等每一次状态刷新
+/// 都会按缓存整体重写扩展样式（`SetWindowLongW(GWL_EXSTYLE, …)`），把 `WS_EX_APPWINDOW`
+/// 带回来、把 `WS_EX_TOOLWINDOW` 抹掉。手工补写永远追不上重写，面板一被激活（比如
+/// Alt+Tab 切过来）按钮就闪现。守卫按官方 `WM_STYLECHANGING` 机制挂 subclass：凡是
+/// 即将落盘的扩展样式一律当场纠正，Shell 从任何时点评估看到的都是工具窗口语义。
+pub fn install_style_guard(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // 安全性：SetWindowSubclass 只挂本进程窗口的回调；属性只存一个非零标记
+    unsafe {
+        let h = HWND(hwnd as _);
+        if !GetPropW(h, STYLE_GUARD_PROP).0.is_null() {
+            return true;
+        }
+        let installed = SetWindowSubclass(h, Some(style_guard_proc), STYLE_GUARD_SUBCLASS_ID, 0)
+            .as_bool();
+        if installed {
+            let _ = SetPropW(h, STYLE_GUARD_PROP, Some(HANDLE(1 as *mut core::ffi::c_void)));
+        }
+        installed
+    }
+}
+
+/// 守卫回调：扩展样式即将改变时清掉 APPWINDOW、补上 TOOLWINDOW，其余消息照旧下发
+///
+/// 安全性：lParam 按 WM_STYLECHANGING 文档指向 STYLESTRUCT，只改 styleNew 的两个位
+unsafe extern "system" fn style_guard_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uidsubclass: usize,
+    _dwrefdata: usize,
+) -> LRESULT {
+    if umsg == WM_STYLECHANGING && wparam.0 == GWL_EXSTYLE.0 as usize {
+        let styles = lparam.0 as *mut STYLESTRUCT;
+        if !styles.is_null() {
+            let new = ((*styles).styleNew & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0;
+            // 取证：界面库重写把 APPWINDOW 带回来的每一拍都留痕（调试版控制台可见）
+            if (*styles).styleNew & WS_EX_APPWINDOW.0 != 0 {
+                eprintln!(
+                    "[守卫] 0x{:X} 拦下重写 0x{:X}→0x{:X}",
+                    hwnd.0 as usize, (*styles).styleOld, (*styles).styleNew
+                );
+            }
+            (*styles).styleNew = new;
+        }
+        return LRESULT(0);
+    }
+    DefSubclassProc(hwnd, umsg, wparam, lparam)
+}
+
+/// 兜底枚举见过的窗口句柄：新出现的实体取证打点（调试版控制台可见）
+static SEEN_WINDOWS: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 
 /// 对本进程所有顶层窗口补上属主与工具窗口样式。返回处理了几个窗口。
 ///
@@ -280,6 +372,18 @@ unsafe extern "system" fn visit_window_for_tool_window(hwnd: HWND, lparam: LPARA
         let class = String::from_utf16_lossy(&buf[..len]);
         if class != "SlintSystemTrayWindow" && set_tool_window(hwnd.0 as isize) {
             ctx.count += 1;
+            // 新出现的实体打点：热区 rebuild 之类销毁重建的窗口从这里现形
+            if let Ok(mut seen) = SEEN_WINDOWS.lock() {
+                if seen
+                    .get_or_insert_with(HashSet::new)
+                    .insert(hwnd.0 as isize)
+                {
+                    eprintln!(
+                        "[窗口] 新实体 0x{:X} cls={}",
+                        hwnd.0 as usize, class
+                    );
+                }
+            }
         }
     }
     BOOL(1)
@@ -288,28 +392,33 @@ unsafe extern "system" fn visit_window_for_tool_window(hwnd: HWND, lparam: LPARA
 /// 把窗口设成工具窗口：不在任务栏占按钮，也不进 Alt+Tab。返回是否设上了。
 ///
 /// 2026-12-24 拍板：程序的常驻标志是托盘图标，四个窗口（面板、顶边热区、添加、属性）
-/// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，做法按微软任务栏文档的两种之一：
-/// 1. 属主（根修）：每次调用把 [`install_default_owner`] 建好的隐藏窗口设为本窗口的属主。
-///    Shell 不给带属主的可见窗口安排按钮、也不把它列进 Alt+Tab；属主关系不属于扩展
-///    样式，界面库重写样式抹不掉它，设一次永久有效；
-/// 2. 工具窗口样式（辅助）：界面库每次显隐与最小化都会按缓存整体重写扩展样式，而
-///    Shell 只在窗口隐藏时才重新评估按钮，所以运行期补写样式要配合隐藏再显示
-///    （见函数末尾）。属主一旦设好，这两条都只是双保险。
+/// 都不占任务栏按钮。界面库没有"跳过任务栏"的属性，做法按微软任务栏文档的几条并用：
+/// 1. 样式守卫（根修）：[`install_style_guard`] 按 `WM_STYLECHANGING` 挡住界面库的
+///    样式重写，落盘的扩展样式永远是工具窗口语义，Shell 在显隐、激活、Alt+Tab 等
+///    任何时点评估都不会安排按钮；
+/// 2. 属主：把 [`install_default_owner`] 建好的隐藏窗口设为本窗口的属主，重写抹不掉
+///    的属主关系，双保险；
+/// 3. 藏显重估（兜底）：Shell 只在窗口隐藏时才重新评估按钮，守卫装上之前窗口已经
+///    可见过的（比如守卫装好的同一拍里面板正显示着），要藏一下再不激活地显示回来，
+///    已经发出去的按钮与 Alt+Tab 条目才会撤掉（见函数末尾）。
 ///
 /// 时机：窗口实体是界面库在事件循环回调里惰性创建的，登记显示（show）时实体还不存在，
-/// 此时取到的句柄是 0，这里直接返回 false。启动后的第一拍在实体刚创建、还隐藏着时
-/// 调用，属主就在隐藏态设好了，之后每次显示都无需再重估。
+/// 此时取到的句柄是 0，这里直接返回 false。之后每次显示后调用都按需重估，已就位时
+/// 是幂等的空操作。
 pub fn set_tool_window(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
+    // 守卫先装上：这之后的样式写入与界面库的重写都逃不出纠正
+    install_style_guard(hwnd);
     let owner = DEFAULT_OWNER.load(Ordering::SeqCst);
     // 安全性：读写这一个窗口的扩展样式与属主，必要时隐藏再显示一次
     unsafe {
         let h = HWND(hwnd as _);
         let had_owner = owner != 0 && GetWindowLongPtrW(h, GWLP_HWNDPARENT) == owner;
         // GWLP_HWNDPARENT 设的是属主而不是父子关系；不能把窗口设成自己的属主
-        if owner != 0 && owner != hwnd && !had_owner {
+        let setting_owner = owner != 0 && owner != hwnd && !had_owner;
+        if setting_owner {
             SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner);
         }
         let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -318,11 +427,16 @@ pub fn set_tool_window(hwnd: isize) -> bool {
         if style == 0 {
             return false;
         }
+        // 被界面库抹过的样式：缺工具窗口位或带回了 APPWINDOW，都要靠重估救回来
+        let lost_tool = style & WS_EX_TOOLWINDOW.0 as isize == 0;
+        let has_appwindow = style & WS_EX_APPWINDOW.0 as isize != 0;
         let updated = (style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
         // 写回结果不核对，与 set_window_big_icon 同理
         SetWindowLongPtrW(h, GWL_EXSTYLE, updated);
-        // 刚在可见状态下补上属主：Shell 只在窗口隐藏时重新评估，藏一下再不激活地显示回来
-        if owner != 0 && owner != hwnd && !had_owner && IsWindowVisible(h).as_bool() {
+        // Shell 只在窗口隐藏时重新评估按钮：可见窗口这拍补了属主或样式，藏一下再
+        // 不激活地显示回来，Shell 才会撤掉已经发出去的任务栏按钮与 Alt+Tab 条目
+        if IsWindowVisible(h).as_bool() && (setting_owner || lost_tool || has_appwindow) {
+            arm_reshow_suppression();
             let _ = ShowWindow(h, SW_HIDE);
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
@@ -332,7 +446,25 @@ pub fn set_tool_window(hwnd: isize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_restored, set_tool_window, set_window_big_icon};
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW,
+        GWLP_HWNDPARENT, GWL_EXSTYLE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+
+    use super::{
+        arm_reshow_suppression, ensure_restored, install_default_owner, now_unix_ms,
+        set_tool_window, set_window_big_icon, tool_window_reshow_active, DEFAULT_OWNER,
+        RESHOW_UNTIL_MS,
+    };
+
+    /// 会写全局抑制期与属主句柄的测试都要拿这把锁，防止并行测试互相踩
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// 窗口还没显示时取到的句柄是 0。这时不该去加载图标，也不能当成设成功了
     #[test]
@@ -350,5 +482,118 @@ mod tests {
     #[test]
     fn 窗口句柄无效时视作无需还原() {
         assert!(ensure_restored(0));
+    }
+
+    /// 抑制期只在截止时刻前生效：置一个未来时刻算生效，过点或清零都算失效
+    #[test]
+    fn 藏显抑制期过截止时刻后失效() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        RESHOW_UNTIL_MS.store(now_unix_ms() + 10_000, Ordering::SeqCst);
+        assert!(tool_window_reshow_active());
+        RESHOW_UNTIL_MS.store(now_unix_ms().saturating_sub(1), Ordering::SeqCst);
+        assert!(!tool_window_reshow_active());
+        RESHOW_UNTIL_MS.store(0, Ordering::SeqCst);
+    }
+
+    /// 记抑制期会把截止时刻推到 200 毫秒后，随后回落到失效
+    #[test]
+    fn 记抑制期后立刻生效() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        RESHOW_UNTIL_MS.store(0, Ordering::SeqCst);
+        assert!(!tool_window_reshow_active());
+        arm_reshow_suppression();
+        assert!(tool_window_reshow_active());
+        RESHOW_UNTIL_MS.store(0, Ordering::SeqCst);
+    }
+
+    /// 可见窗口补完工具窗口后：样式就位、属主就位、窗口还在显示，抑制期已生效
+    #[test]
+    fn 可见窗口补工具窗口后样式属主就位且仍可见() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        if DEFAULT_OWNER.load(Ordering::SeqCst) == 0 && !install_default_owner() {
+            panic!("建属主窗口失败");
+        }
+        // 安全性：测试自建自销一个顶层窗口，不碰别的窗口
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("IconDockToolWindowTest"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("测试窗口创建失败");
+            let id = hwnd.0 as isize;
+            assert!(set_tool_window(id));
+            let h = HWND(id as _);
+            let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            assert_ne!(style & WS_EX_TOOLWINDOW.0 as isize, 0, "工具窗口位要在");
+            assert_eq!(style & WS_EX_APPWINDOW.0 as isize, 0, "APPWINDOW 位要清掉");
+            assert_eq!(
+                GetWindowLongPtrW(h, GWLP_HWNDPARENT),
+                DEFAULT_OWNER.load(Ordering::SeqCst),
+                "属主要设上"
+            );
+            assert!(IsWindowVisible(h).as_bool(), "藏显重估后窗口还在显示");
+            assert!(
+                tool_window_reshow_active(),
+                "可见窗口被藏显重估过，抑制期要生效"
+            );
+            let _ = DestroyWindow(hwnd);
+            RESHOW_UNTIL_MS.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// 模拟界面库的整体重写：直接写 APPWINDOW、抹掉 TOOLWINDOW，落盘值要被守卫当场纠正
+    #[test]
+    fn 界面库重写样式后守卫当场纠正() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        // 安全性：测试自建自销一个顶层窗口，不碰别的窗口
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("IconDockStyleGuardTest"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("测试窗口创建失败");
+            let id = hwnd.0 as isize;
+            assert!(super::install_style_guard(id), "守卫要装上");
+            // 重复装是幂等成功
+            assert!(super::install_style_guard(id));
+            let h = HWND(id as _);
+            // 界面库重写就是这个动作：按缓存整体覆盖扩展样式
+            let rewritten = (GetWindowLongPtrW(h, GWL_EXSTYLE)
+                & !(super::WS_EX_TOOLWINDOW.0 as isize))
+                | super::WS_EX_APPWINDOW.0 as isize;
+            SetWindowLongPtrW(h, GWL_EXSTYLE, rewritten);
+            let landed = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            assert_eq!(
+                landed & super::WS_EX_APPWINDOW.0 as isize,
+                0,
+                "APPWINDOW 要被守卫拦下"
+            );
+            assert_ne!(
+                landed & super::WS_EX_TOOLWINDOW.0 as isize,
+                0,
+                "TOOLWINDOW 要被守卫补回"
+            );
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

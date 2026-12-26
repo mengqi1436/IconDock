@@ -153,14 +153,26 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         let platform = Arc::clone(&platform);
         let store = store.clone();
         let popups = Rc::clone(&popups);
-        app.window().on_winit_window_event(move |_window, event| {
+        app.window().on_winit_window_event(move |slint_window, event| {
+            // 窗口实体一出现就把样式守卫装上，赶在界面库第一次重写扩展样式之前（幂等）
+            slint_window.with_winit_window(|winit_window| {
+                use raw_window_handle::HasWindowHandle as _;
+                if let Ok(handle) = winit_window.window_handle() {
+                    if let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() {
+                        icondock_platform::install_style_guard(win32.hwnd.get());
+                    }
+                }
+            });
             if let winit::event::WindowEvent::DroppedFile(path) = event {
                 panel_ui::dropped_file(path.clone());
             }
             if matches!(event, winit::event::WindowEvent::Focused(false))
+                // 藏显重估那一拍的失焦是 set_tool_window 自己造成的，不算点到别处
+                && !icondock_platform::tool_window_reshow_active()
                 && panel::should_hide_on_focus_loss(
                     popups.has_popup_open(),
                     platform.foreground_is_ours(),
+                    panel_ui::hotkey_recording_active(),
                 )
             {
                 if let Some(app) = app_weak.upgrade() {
@@ -171,16 +183,20 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         });
     }
 
-    // 全局热键。注册失败不致命：托盘与热区照常（方案 4.1）
-    let _hotkey = hotkey::install(Arc::clone(&requests), Arc::clone(&paused));
+    // 全局热键。组合从设置读取（attach 已载入），注册失败不致命：托盘与热区照常（方案 4.1）
+    let hotkey_setting = panel_ui::current_hotkey_setting();
+    let handle = hotkey::install(Arc::clone(&requests), Arc::clone(&paused), &hotkey_setting);
     eprintln!(
-        "[热键] Ctrl+Alt+Space {}",
-        if _hotkey.is_registered() {
+        "[热键] {} {}",
+        hotkey_setting.to_display(),
+        if handle.is_registered() {
             "注册成功"
         } else {
             "未注册（唤出仍可走热区与托盘）"
         }
     );
+    // 句柄移交面板状态保管，热键行的初始注册状态也在这里写进界面
+    panel_ui::install_hotkey(handle);
 
     // 顶边热区：每块显示器一个
     let zones = Rc::new(RefCell::new(EdgeZoneSet::new(Arc::clone(&requests))));

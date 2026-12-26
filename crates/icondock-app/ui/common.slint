@@ -3,46 +3,54 @@
 // 供 app.slint / add_window.slint / props_window.slint 引用。
 // 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
 
-// 主题：深浅两套颜色都写出来。dark 由 Rust 侧按设置设置（跟随系统由后续里程碑接入）。
-// 两套的色值取自苹果官网的设计规范：只有一种强调色（操作蓝），其余是白、羊皮纸灰与近黑；
-// 靠表面的明暗和留白分层，不用阴影与渐变。规范文档以浅色为主、没有给出深色下的
-// 毛玻璃条与次要文字，这两处的深色值取官网深色模式自己的那一套。
-// 颜色字面量是 #RRGGBBAA，透明度在最后两位。
+// 主题：dark 是唯一的亮暗开关（分段控件选中块等个别组件还依赖它），15 个颜色
+// token 由 Rust 按（配色家族, 亮暗）从 core 的常量表写入——蓝/紫/绿/橙四家族
+// ×亮暗共八组色值集中在一处（icondock-core model.rs 的 THEME_TABLE），换色只改表。
+// 下面的默认值是蓝家族深色，只兜"写入前"的空档；正常启动 attach 一进来就会写入。
+// 色值取自苹果官网的设计规范：只有一种强调色，其余是白、羊皮纸灰与近黑；
+// 靠表面的明暗和留白分层，不用阴影与渐变。颜色字面量是 #RRGGBBAA，透明度在最后两位。
 export global Theme {
     in-out property <bool> dark: true;
 
-    // 面板底：深色下羊皮纸灰的对应深色按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的
-    // 毛玻璃；浅色下用实底，白卡片浮在羊皮纸灰上层次才干净（官网 body 与卡片的层次）
-    in property <color> panel-bg: dark ? #272729cc : #f5f5f7;
+    // 面板底：深色下按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的毛玻璃；
+    // 浅色下用实底，白卡片浮在羊皮纸灰上层次才干净（官网 body 与卡片的层次）
+    in property <color> panel-bg: #272729cc;
     // 独立窗口（添加、属性）与对话框的实底：比面板亮一级，盖在面板上才分得出层
-    in property <color> window-bg: dark ? #323234 : #ffffff;
+    in property <color> window-bg: #323234;
     // 盖在面板上的菜单：比独立窗口再亮一级，深色下才和半透明的面板底分得开
-    in property <color> menu-bg: dark ? #3a3a3c : #ffffff;
+    in property <color> menu-bg: #3a3a3c;
     // 浮起一层的控件底（芯片、搜索框、键帽、次按钮）。深色下不写死一个灰，而是叠一层 8% 的白，
     // 这样它在半透明的面板上和更亮的窗口实底上都是"比所在底面亮一级"；浅色下是纯白
-    in property <color> button: dark ? #ffffff14 : #ffffff;
+    in property <color> button: #ffffff14;
     // 选中态的底：比所在表面深/亮一级的中性填充。选中靠这层填充加主色文字表达，不画描边
-    in property <color> selected-bg: dark ? #ffffff2e : #0000001f;
+    in property <color> selected-bg: #ffffff2e;
     // 没有图标时的占位底：比底面深一级的中性灰，失效条目的格子与图标占位用它
-    in property <color> tile: dark ? #ffffff14 : #00000012;
+    in property <color> tile: #ffffff14;
     // 悬停：叠在素底之上再亮一级
-    in property <color> hover: dark ? #ffffff1f : #0000000a;
-    // 操作蓝：深色表面上要亮一档才看得清。只用在主按钮、开关打开态、勾选框、文字链接与聚焦边框
-    in property <color> accent: dark ? #2997ff : #0066cc;
-    // 主按钮：蓝底白字，深浅两套一样
+    in property <color> hover: #ffffff1f;
+    // 强调色：只用在主按钮、开关打开态、勾选框、文字链接与聚焦边框
+    in property <color> accent: #2997ff;
+    // 主按钮底：配 on-primary 白字
     in property <color> primary-bg: #0066cc;
     in property <color> on-primary: #ffffff;
     // 主要文字
-    in property <color> text: dark ? #f5f5f7 : #1d1d1f;
-    // 次要文字：取官网的次要文字色。规范文档里的 #7a7a7a 是给禁用文字和法律小字用的，
-    // 在羊皮纸灰上只有 4.3:1，够不到正文要求的 4.5:1
-    in property <color> text-dim: dark ? #a1a1a6 : #6e6e73;
+    in property <color> text: #f5f5f7;
+    // 次要文字
+    in property <color> text-dim: #a1a1a6;
     // 细线：分隔线与描边
-    in property <color> border: dark ? #ffffff1f : #00000014;
-    // 危险动作（删除分页等）：红字。规范里没有语义色，取官网的错误红，保证在白底上够 4.5:1
-    in property <color> danger: dark ? #ff453a : #d70015;
-    // 失效角标的底。同样不在规范里，取苹果系统色的橙
-    in property <color> warning: dark ? #ff9f0a : #ff9500;
+    in property <color> border: #ffffff1f;
+    // 危险动作（删除分页等）：红字，跨配色家族不变
+    in property <color> danger: #ff453a;
+    // 失效角标的底
+    in property <color> warning: #ff9f0a;
+}
+
+// 配色家族的色卡数据：四张卡（苹果蓝/紫丁香/鼠尾草/琥珀橙）的预览色由 Rust
+// 按（家族, 当前亮暗变体）从 core 常量表写入，切亮暗时整批重建
+export struct FamilySwatch {
+    card: color,
+    dot: color,
+    label: string,
 }
 
 // 按钮：胶囊形。主按钮蓝底白字；次按钮白浮起底、主色文字、细线边；危险按钮同次按钮但用红字红边。

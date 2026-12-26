@@ -122,12 +122,31 @@ impl EdgeZoneSet {
         &mut self,
         platform: &dyn Platform,
     ) -> Result<usize, Box<dyn std::error::Error>> {
+        let monitors = platform.monitors()?;
+
+        // 显示器数量没变时窗口实体都还活着（全屏暂停只是隐藏过）：更新位置并重新
+        // 显示即可，绝不销毁重建——新建实体的首拍扩展样式带着 APPWINDOW 且登记即可见，
+        // 落位永远慢 show 一拍，Shell 评估的那一下就是任务栏按钮闪现（魔兽世界
+        // Alt+Tab 切出的场景，explorer 正在重绘任务栏时窗口期更长）
+        if !self.zones.is_empty() && self.zones.len() == monitors.len() {
+            for (zone, monitor) in self.zones.iter().zip(monitors.iter()) {
+                let slint_window = zone.window();
+                let (x, y, width) = zone_geometry(monitor);
+                slint_window.set_position(PhysicalPosition::new(x, y));
+                slint_window.set_size(PhysicalSize::new(width, ZONE_HEIGHT));
+                let _ = slint_window.show();
+                // 幂等兜底：样式与属主早已就位，这里只是防某一路被界面库重写过
+                icondock_platform::set_tool_window(crate::panel::hwnd_of(slint_window));
+            }
+            return Ok(self.zones.len());
+        }
+
         // 先 drop 旧窗口再建新的：同位置重复显示两次会闪
         self.zones.clear();
         self.trackers.borrow_mut().clear();
 
         let origin = self.clock_origin;
-        for monitor in platform.monitors()? {
+        for monitor in monitors {
             let index = self.trackers.borrow().len();
             self.trackers.borrow_mut().push(DwellTracker::default());
 
@@ -155,6 +174,10 @@ impl EdgeZoneSet {
             }
 
             window.show()?;
+            // 界面库建实体时的初始扩展样式带着 APPWINDOW（内部标志写死），登记即可见：
+            // 立刻落位属主与工具窗口样式并装上守卫，赶在 Shell 评估这一拍之前；
+            // 兜底枚举最长要等一秒才追上，那一秒的按钮就是任务栏上的闪现
+            icondock_platform::set_tool_window(crate::panel::hwnd_of(window.window()));
             self.zones.push(window);
             eprintln!(
                 "[热区] 显示器 ({},{}) {}x{} 顶边中央 {}x{}",

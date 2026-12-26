@@ -25,7 +25,7 @@ use icondock_core::fake::{FakePlatform, FakeState};
 use icondock_core::layout_ops;
 use icondock_core::library::TypeFilter;
 use icondock_core::model::{
-    Display, IdGenerator, Layout, Panel, Settings, TabBarPos, Target, Theme,
+    ColorFamily, Display, IdGenerator, Layout, Panel, Settings, TabBarPos, Target, Theme,
 };
 use icondock_core::platform::{DataDirs, LaunchRequest, LibrarySource, RgbaIcon, ScannedTarget};
 use icondock_core::storage;
@@ -796,6 +796,31 @@ fn render_panel_snapshots() {
             below.r,
             below.g,
             below.b
+        );
+    }
+
+    // 场景三D：紫色家族深色。多家族查表的代表场景：色值正确性由 core 的
+    // 常量表单测把守，这里只确认查表后的深色外观真的出了图
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: Theme::Dark,
+            color_family: ColorFamily::Purple,
+            ..Settings::default()
+        };
+        let (_app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &settings,
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        snapshot(
+            &windows.main,
+            "16-purple-family-dark",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
         );
     }
 
