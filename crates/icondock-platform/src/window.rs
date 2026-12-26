@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::core::{w, BOOL};
-use windows::Win32::Foundation::{HANDLE, HWND, LRESULT, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWINDOWATTRIBUTE,
@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, GetClassNameW, GetForegroundWindow, GetPropW, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, SendMessageW,
     SetForegroundWindow, SetPropW, SetWindowLongPtrW, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE,
-    ICON_BIG, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, STYLESTRUCT, WINDOW_EX_STYLE,
-    WM_SETICON, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
+    ICON_BIG, STYLESTRUCT, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_SETICON,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::sysinfo;
@@ -294,10 +294,14 @@ pub fn install_style_guard(hwnd: isize) -> bool {
         if !GetPropW(h, STYLE_GUARD_PROP).0.is_null() {
             return true;
         }
-        let installed = SetWindowSubclass(h, Some(style_guard_proc), STYLE_GUARD_SUBCLASS_ID, 0)
-            .as_bool();
+        let installed =
+            SetWindowSubclass(h, Some(style_guard_proc), STYLE_GUARD_SUBCLASS_ID, 0).as_bool();
         if installed {
-            let _ = SetPropW(h, STYLE_GUARD_PROP, Some(HANDLE(1 as *mut core::ffi::c_void)));
+            let _ = SetPropW(
+                h,
+                STYLE_GUARD_PROP,
+                Some(HANDLE(1 as *mut core::ffi::c_void)),
+            );
         }
         installed
     }
@@ -322,7 +326,9 @@ unsafe extern "system" fn style_guard_proc(
             if (*styles).styleNew & WS_EX_APPWINDOW.0 != 0 {
                 eprintln!(
                     "[守卫] 0x{:X} 拦下重写 0x{:X}→0x{:X}",
-                    hwnd.0 as usize, (*styles).styleOld, (*styles).styleNew
+                    hwnd.0 as usize,
+                    (*styles).styleOld,
+                    (*styles).styleNew
                 );
             }
             (*styles).styleNew = new;
@@ -378,10 +384,7 @@ unsafe extern "system" fn visit_window_for_tool_window(hwnd: HWND, lparam: LPARA
                     .get_or_insert_with(HashSet::new)
                     .insert(hwnd.0 as isize)
                 {
-                    eprintln!(
-                        "[窗口] 新实体 0x{:X} cls={}",
-                        hwnd.0 as usize, class
-                    );
+                    eprintln!("[窗口] 新实体 0x{:X} cls={}", hwnd.0 as usize, class);
                 }
             }
         }
