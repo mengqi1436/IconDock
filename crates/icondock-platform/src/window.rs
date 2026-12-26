@@ -297,10 +297,11 @@ pub fn install_style_guard(hwnd: isize) -> bool {
         let installed =
             SetWindowSubclass(h, Some(style_guard_proc), STYLE_GUARD_SUBCLASS_ID, 0).as_bool();
         if installed {
+            // 非零指针当标记用，从不解引用；without_provenance_mut 是 clippy 认可的写法
             let _ = SetPropW(
                 h,
                 STYLE_GUARD_PROP,
-                Some(HANDLE(1 as *mut core::ffi::c_void)),
+                Some(HANDLE(std::ptr::without_provenance_mut(1))),
             );
         }
         installed
