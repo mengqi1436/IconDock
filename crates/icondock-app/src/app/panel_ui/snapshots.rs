@@ -780,8 +780,9 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
-        // 气泡是右上角一张 320 宽的白卡片：右上方取到卡片底，左下方仍是面板底（没盖全窗）
-        let in_pop = pixel_at(&shot, 560, 70);
+        // 气泡是右上角一张 320 宽的白卡片（加高后从标签栏下缘一直延伸到面板下部）：
+        // 主题行上方的卡片空白取到卡片底，左下方仍是面板底（没盖全窗）
+        let in_pop = pixel_at(&shot, 650, 140);
         assert!(
             in_pop.r >= 252 && in_pop.g >= 252 && in_pop.b >= 252,
             "设置气泡的卡片底应当出现在右上角，实际 ({},{},{})",

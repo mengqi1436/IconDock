@@ -47,9 +47,9 @@ use crate::geometry::JsonGeometryStore;
 use crate::hotkey::{self, CaptureOutcome, HotkeyHandle};
 use crate::panel::PopupCounter;
 use crate::App;
-use crate::FamilySwatch;
 use crate::Theme;
 use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
+use crate::{FamilySwatch, ToolOption};
 
 use actions::{tool_slug, SYSTEM_ENTRY_PREFIX};
 use icons::{IconCache, IconKey};
@@ -126,6 +126,7 @@ struct UiState {
     hits_model: Rc<VecModel<SearchHit>>,
     /// 配色行的四张家族色卡（apply_look 按当前亮暗变体重建预览色）
     color_swatches_model: Rc<VecModel<FamilySwatch>>,
+    settings_tools_model: Rc<VecModel<ToolOption>>,
     /// 覆盖层命中项对应的 `library` 下标
     hits_library_index: Vec<usize>,
     search_selected: usize,
@@ -231,6 +232,8 @@ impl UiState {
         self.with_app(|app| {
             set_colors(&app.global::<Theme>());
             app.set_icon_size(icon as i32);
+            // 格子宽有最小保底（小图标档标签放得下），与列数、落点换算共用一个来源
+            app.set_cell_w(grid::cell_size(icon).0);
             app.set_tab_bar_left(left);
             app.set_grid_pad(grid::GRID_PAD);
             app.set_grid_gap(grid::GRID_SP);
@@ -1245,6 +1248,34 @@ impl UiState {
         self.persist_settings();
     }
 
+    /// 设置气泡的系统工具勾选组：按设置里的勾选状态重建 15 项模型。
+    /// 打开气泡与切换勾选时各调一次。
+    fn sync_tools_setting_model(&self) {
+        let rows: Vec<ToolOption> = SystemTool::ALL
+            .iter()
+            .map(|tool| ToolOption {
+                key: tool.as_key().into(),
+                name: tool.display_name().into(),
+                enabled: self.settings.is_tool_enabled(*tool),
+            })
+            .collect();
+        self.settings_tools_model.set_vec(rows);
+    }
+
+    /// 勾选/取消一个系统工具：立即保存并刷新网格（系统工具分页的内容就是勾选集）。
+    fn set_tool_enabled_setting(&mut self, key: &str, on: bool) {
+        let Some(tool) = SystemTool::ALL.iter().copied().find(|t| t.as_key() == key) else {
+            return;
+        };
+        if self.settings.is_tool_enabled(tool) == on {
+            return;
+        }
+        self.settings.set_tool_enabled(tool, on);
+        self.persist_settings();
+        self.refresh_rows();
+        self.sync_tools_setting_model();
+    }
+
     // ---- 设置项：全局热键（2026-12-25 拍板）----
 
     /// 点"更改"进录制态：屏蔽当前热键的唤出，按键交给气泡里的捕获域。
@@ -1932,10 +1963,12 @@ pub fn attach(
     let rows_model = Rc::new(VecModel::from(Vec::new()));
     let hits_model = Rc::new(VecModel::from(Vec::new()));
     let color_swatches_model = Rc::new(VecModel::from(Vec::new()));
+    let settings_tools_model = Rc::new(VecModel::from(Vec::new()));
     app.set_tabs(ModelRc::from(tabs_model.clone()));
     app.set_rows(ModelRc::from(rows_model.clone()));
     app.set_search_hits(ModelRc::from(hits_model.clone()));
     app.set_color_families(ModelRc::from(color_swatches_model.clone()));
+    app.set_settings_tools(ModelRc::from(settings_tools_model.clone()));
 
     // 添加窗口与属性窗口：常驻（hide 只是藏起来），句柄保存在 UiState 里
     let add_win = AddWindow::new()?;
@@ -1967,6 +2000,7 @@ pub fn attach(
         rows_model,
         hits_model,
         color_swatches_model,
+        settings_tools_model,
         hits_library_index: Vec::new(),
         search_selected: 0,
         icon_cache: IconCache::new(),
@@ -1993,6 +2027,7 @@ pub fn attach(
         props_ctx: None,
     };
     st.apply_look();
+    st.sync_tools_setting_model();
     let theme_index = match st.settings.theme {
         icondock_core::model::Theme::Light => 1,
         icondock_core::model::Theme::Dark => 2,
@@ -2120,9 +2155,15 @@ fn install_callbacks(app: &App) {
     app.on_settings_icon_size_changed(|size| {
         dispatch(|st| st.set_icon_size_setting(size));
     });
+    app.on_settings_tool_toggled(|key, on| {
+        dispatch(move |st| st.set_tool_enabled_setting(&key, on));
+    });
     // 热键录制：开始与取消在气泡内，按键捕获域把 text 与修饰位交给这里判定
     app.on_settings_opened(|| {
-        dispatch(|st| st.sync_hotkey_recording_on_open());
+        dispatch(|st| {
+            st.sync_hotkey_recording_on_open();
+            st.sync_tools_setting_model();
+        });
     });
     app.on_settings_hotkey_start(|| {
         dispatch(|st| st.start_hotkey_recording());

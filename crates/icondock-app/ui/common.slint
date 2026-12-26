@@ -364,127 +364,100 @@ export component MenuIcon inherits Rectangle {
 }
 
 // ---- 动作类系统工具的矢量图标 ----
-// 这些工具没有可取图标的 shell 对象（锁定、睡眠、关机、重启、休眠、注销），
-// 由界面画线条图标；颜色跟 Theme.text-dim，随深浅主题变化，任意尺寸都清晰。
-// 统一 24×24 视窗，入口是 SystemToolIcon，按 tool 标识分发。
-
+// 这些工具没有可取图标的 shell 对象（锁定、睡眠、关机、重启、休眠、注销）。
+// 图形数据取自 Remix Icon 开源系列（iconfont 有同款收录）的 line 线性版，
+// 24×24 视窗统一风格；着色统一走 tint，由 SystemToolIcon 分发。
 component LockGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
     background: transparent;
-    Rectangle {
-        x: 5px;
-        y: 10px;
-        width: 14px;
-        height: 10px;
-        border-radius: 2.5px;
-        background: transparent;
-        border-width: 1.7px;
-        border-color: Theme.text-dim;
-    }
     Path {
-        x: 7px;
-        y: 3px;
-        width: 10px;
-        height: 8px;
-        viewbox-width: 10;
-        viewbox-height: 8;
-        stroke: Theme.text-dim;
-        stroke-width: 1.7px;
-        commands: "M 0 8 L 0 3.6 C 0 1.6 1.6 0 3.6 0 C 5.6 0 7.2 1.6 7.2 3.6 L 7.2 8";
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M19 10H20C20.5523 10 21 10.4477 21 11V21C21 21.5523 20.5523 22 20 22H4C3.44772 22 3 21.5523 3 21V11C3 10.4477 3.44772 10 4 10H5V9C5 5.13401 8.13401 2 12 2C15.866 2 19 5.13401 19 9V10ZM5 12V20H19V12H5ZM11 14H13V18H11V14ZM17 10V9C17 6.23858 14.7614 4 12 4C9.23858 4 7 6.23858 7 9V10H17Z";
     }
 }
-
 component SleepGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
     background: transparent;
     Path {
-        width: 22px;
-        height: 22px;
-        viewbox-width: 22;
-        viewbox-height: 22;
-        fill: Theme.text-dim;
-        commands: "M 12.4 1.8 C 7.2 2.3 3.2 6.6 3.2 11.8 C 3.2 17.1 7.5 21.4 12.8 21.4 C 16.3 21.4 19.4 19.5 21 16.7 C 20.5 16.8 20 16.8 19.5 16.8 C 13.9 16.8 9.4 12.3 9.4 6.7 C 9.4 4.9 9.9 3.2 10.7 1.7 Z";
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M10 7C10 10.866 13.134 14 17 14C18.9584 14 20.729 13.1957 21.9995 11.8995C22 11.933 22 11.9665 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C12.0335 2 12.067 2 12.1005 2.00049C10.8043 3.27098 10 5.04157 10 7ZM4 12C4 16.4183 7.58172 20 12 20C15.0583 20 17.7158 18.2839 19.062 15.7621C18.3945 15.9187 17.7035 16 17 16C12.0294 16 8 11.9706 8 7C8 6.29648 8.08133 5.60547 8.2379 4.938C5.71611 6.28423 4 8.9417 4 12Z";
     }
 }
-
 component PowerGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
     background: transparent;
-    Rectangle {
-        x: 11px;
-        y: 2px;
-        width: 2px;
-        height: 8.5px;
-        border-radius: 1px;
-        background: Theme.text-dim;
-    }
     Path {
-        width: 22px;
-        height: 22px;
-        viewbox-width: 22;
-        viewbox-height: 22;
-        stroke: Theme.text-dim;
-        stroke-width: 1.7px;
-        // 从右上起，顺时针画一圈缺了上方的圆弧
-        commands: "M 18.2 4.4 C 20.6 6.6 22 9.6 22 12.9 C 22 17.9 17.9 22 12.9 22 C 7.9 22 3.8 17.9 3.8 12.9 C 3.8 9.6 5.2 6.6 7.6 4.4";
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M6.26489 3.80698L7.41191 5.44558C5.34875 6.89247 4 9.28873 4 12C4 16.4183 7.58172 20 12 20C16.4183 20 20 16.4183 20 12C20 9.28873 18.6512 6.89247 16.5881 5.44558L17.7351 3.80698C20.3141 5.61559 22 8.61091 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 8.61091 3.68594 5.61559 6.26489 3.80698ZM11 12V2H13V12H11Z";
     }
 }
-
 component RestartGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
     background: transparent;
     Path {
-        width: 22px;
-        height: 22px;
-        viewbox-width: 22;
-        viewbox-height: 22;
-        stroke: Theme.text-dim;
-        stroke-width: 1.7px;
-        // 从左上起，顺时针画一圈缺了右上方的圆弧，箭头补在缺口
-        commands: "M 3.6 6.6 C 2.5 8.5 1.9 10.6 1.9 12.9 C 1.9 17.9 6 22 11 22 C 16 22 20.1 17.9 20.1 12.9 C 20.1 10.6 19.5 8.5 18.4 6.6";
-    }
-    Path {
-        x: 14px;
-        y: 1.5px;
-        width: 8px;
-        height: 7px;
-        viewbox-width: 8;
-        viewbox-height: 7;
-        fill: Theme.text-dim;
-        commands: "M 0 0 L 8 0 L 4 7 Z";
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M18.5374 19.5674C16.7844 21.0831 14.4993 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 14.1361 21.3302 16.1158 20.1892 17.7406L17 12H20C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20C14.1502 20 16.1022 19.1517 17.5398 17.7716L18.5374 19.5674Z";
     }
 }
-
-// 休眠：月牙加两颗星
 component HibernateGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
     background: transparent;
     Path {
-        width: 22px;
-        height: 22px;
-        viewbox-width: 22;
-        viewbox-height: 22;
-        fill: Theme.text-dim;
-        commands: "M 12.4 1.8 C 7.2 2.3 3.2 6.6 3.2 11.8 C 3.2 17.1 7.5 21.4 12.8 21.4 C 16.3 21.4 19.4 19.5 21 16.7 C 20.5 16.8 20 16.8 19.5 16.8 C 13.9 16.8 9.4 12.3 9.4 6.7 C 9.4 4.9 9.9 3.2 10.7 1.7 Z";
-    }
-    Path {
-        x: 17px;
-        y: 2px;
-        width: 5px;
-        height: 5px;
-        viewbox-width: 5;
-        viewbox-height: 5;
-        fill: Theme.text-dim;
-        commands: "M 2.5 0 L 2.9 2.1 L 5 2.5 L 2.9 2.9 L 2.5 5 L 2.1 2.9 L 0 2.5 L 2.1 2.1 Z";
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M11 11V13L5.67257 19H11V21H3V19L8.32557 13H3V11H11ZM21 3V5L15.6726 11H21V13H13V11L18.3256 5H13V3H21Z";
     }
 }
-
+component LogoffGlyph inherits Rectangle {
+    in property <color> tint: Theme.text-dim;
+    background: transparent;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M5 11H13V13H5V16L0 12L5 8V11ZM3.99927 18H6.70835C8.11862 19.2447 9.97111 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C9.97111 4 8.11862 4.75527 6.70835 6H3.99927C5.82368 3.57111 8.72836 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C8.72836 22 5.82368 20.4289 3.99927 18Z";
+    }
+}
 // 按动作类系统工具的标识分发图标。kinds 见 SystemTool::slug。
 // 其余标识（此电脑、回收站等）系统里有真图标，不会走到这里；真走到了就画一个点占位
 export component SystemToolIcon inherits Rectangle {
     in property <string> kind;
     background: transparent;
-    if root.kind == "lock": LockGlyph {}
-    if root.kind == "sleep": SleepGlyph {}
-    if root.kind == "shutdown": PowerGlyph {}
-    if root.kind == "reboot": RestartGlyph {}
-    if root.kind == "hibernate": HibernateGlyph {}
-    if root.kind == "logoff": PowerGlyph {}
+    // 统一操作蓝：同一系列线性图形配同一颜色，避免杂色显得混乱
+    if root.kind == "lock": LockGlyph { tint: Theme.accent; }
+    if root.kind == "sleep": SleepGlyph { tint: Theme.accent; }
+    if root.kind == "shutdown": PowerGlyph { tint: Theme.accent; }
+    if root.kind == "reboot": RestartGlyph { tint: Theme.accent; }
+    if root.kind == "hibernate": HibernateGlyph { tint: Theme.accent; }
+    if root.kind == "logoff": LogoffGlyph { tint: Theme.accent; }
+}
+
+// 设置页系统工具组的一项：key 与 SystemTool::as_key 一致
+export struct ToolOption {
+    key: string,
+    name: string,
+    enabled: bool,
 }
 
 // 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。

@@ -7,9 +7,9 @@
 
 import { EdgeHotzone } from "edge_zone.slint";
 import {
-    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch,
+    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch, ToolOption,
     ThemedButton, PlusIcon, SearchIcon, CloseIcon, TextInputField, MenuEntry, ContextMenu,
-    SystemToolIcon, MenuIcon, SlideSwitch, OptionChip, SegmentedControl,
+    SystemToolIcon, MenuIcon, SlideSwitch, OptionChip, SegmentedControl, CheckBox,
 } from "common.slint";
 import { AddWindow } from "add_window.slint";
 import { PropsWindow } from "props_window.slint";
@@ -132,11 +132,13 @@ component TabButton inherits Rectangle {
     }
 }
 
-// 网格里的一个条目。宽 cell-w（图标边长），高 cell-w 加名称区。
+// 网格里的一个条目。格子宽 cell-w（不小于标签的最小阅读宽度），高是图标加名称区；
+// 图标绘制尺寸 icon-w 跟随图标档位，小图标档格子比图标宽（间距拉开、标签放得下）。
 // 格子的内边距、间距都由调用处给，这里不写数值
 component EntryCell inherits Rectangle {
     in property <UiEntry> entry;
     in property <length> cell-w;
+    in property <length> icon-w;
     in property <length> name-area;
     callback activated(string);
     callback menu-requested(string, length, length);
@@ -144,7 +146,7 @@ component EntryCell inherits Rectangle {
     callback drag-start(string, length, length);
 
     width: root.cell-w;
-    height: root.cell-w + root.name-area;
+    height: root.icon-w + root.name-area;
     background: transparent;
 
     property <length> press-x: 0px;
@@ -184,8 +186,8 @@ component EntryCell inherits Rectangle {
     // 失效/置灰只让图标本身变淡，名称变次要色，角标保持醒目
     icon-box := Rectangle {
         y: 0;
-        width: root.cell-w;
-        height: root.cell-w;
+        width: root.icon-w;
+        height: root.icon-w;
         border-radius: 18px;
         background: ta.has-hover ? Theme.hover
             : (root.entry.has-icon ? transparent : Theme.tile);
@@ -244,7 +246,7 @@ component EntryCell inherits Rectangle {
         }
     }
     Text {
-        y: root.cell-w + 4px;
+        y: root.icon-w + 4px;
         width: parent.width;
         height: 18px;
         text: root.entry.name;
@@ -325,18 +327,21 @@ component SettingsPop inherits PopupWindow {
     in-out property <bool> hotkey-recording;
     in property <string> hotkey-display;
     in property <string> hotkey-status;
+    // 系统工具组：15 项的勾选状态由 Rust 在打开气泡与切换时写入
+    in property <[ToolOption]> tools;
     callback theme-picked(int);
     callback family-picked(int);
     callback autostart-toggled(bool);
     callback hide-icons-toggled(bool);
     callback icon-size-picked(int);
+    callback tool-toggled(string, bool);
     callback hotkey-start();
     callback hotkey-cancel();
     callback hotkey-captured(string, bool, bool, bool, bool);
     callback hotkey-modifier-released(string);
 
     width: 320px;
-    height: 370px;
+    height: 540px;
     close-policy: PopupClosePolicy.close-on-click-outside;
 
     Rectangle {
@@ -347,6 +352,11 @@ component SettingsPop inherits PopupWindow {
         border-width: 1px;
         border-color: Theme.border;
         clip: true;
+
+        // 内容超过气泡高度时纵向滚动：系统工具组加入后内容明显变长
+        Flickable {
+            width: 100%;
+            height: 100%;
 
         VerticalLayout {
             padding-left: 16px;
@@ -528,7 +538,48 @@ component SettingsPop inherits PopupWindow {
                 color: Theme.danger;
                 vertical-alignment: center;
             }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // 系统工具：两列勾选。勾掉的不再出现在系统工具分页（方案 4.6），
+            // 切换立即保存并刷新面板。两列的行列坐标手算，不走布局容器
+            Text {
+                height: 26px;
+                text: "系统工具";
+                font-size: 14px;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            tools-grid := Rectangle {
+                height: Math.ceil(root.tools.length / 2) * 30px;
+                for tool[i] in root.tools: Rectangle {
+                    x: (Math.mod(i, 2) == 0) ? 0px : 148px;
+                    y: Math.floor(i / 2) * 30px;
+                    width: 144px;
+                    height: 28px;
+                    background: row-ta.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 150ms; }
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tool-toggled(tool.key, !tool.enabled); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        spacing: 8px;
+                        alignment: center;
+                        CheckBox { checked: tool.enabled; }
+                        Text {
+                            text: tool.name;
+                            font-size: 12px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: TextOverflow.elide;
+                        }
+                    }
+                }
+            }
         }
+        }
+
 
         // 录制态的按键捕获域：ConfirmDialog 同款手法，进录制态时焦点交给它
         hotkey-scope := FocusScope {
@@ -708,6 +759,8 @@ export component App inherits Window {
     // 标签栏的高（顶部模式）或宽（左侧模式）
     in property <length> tab-bar-h;
     in property <length> tab-bar-w;
+    // 网格格子的宽（Rust 侧按 max(图标尺寸, CELL_MIN_W) 写入；小图标档格子比图标宽）
+    in property <length> cell-w;
     // 标签芯片的宽与高、芯片间距、标签栏首端留白
     in property <length> tab-w;
     in property <length> tab-h;
@@ -777,6 +830,9 @@ export component App inherits Window {
     callback settings-icon-size-changed(int);
     // 气泡打开时通知 Rust：点外面自动关掉的那条关闭路感知不到，重开即"上次录制已结束"
     callback settings-opened();
+    // 系统工具组的模型与切换（Rust 在打开气泡与切换时同步）
+    in property <[ToolOption]> settings-tools;
+    callback settings-tool-toggled(string, bool);
     callback settings-hotkey-start();
     callback settings-hotkey-cancel();
     callback settings-hotkey-captured(string, bool, bool, bool, bool);
@@ -980,9 +1036,19 @@ export component App inherits Window {
                     }
                     PlusIcon {}
                 }
-                // 弹性空白：把设置入口推到栏底
+                // 弹性空白：把搜索栏与设置入口推到栏右
                 Rectangle { vertical-stretch: 1; }
-                // 设置入口（左栏底端）
+                // 常驻搜索栏（仅顶部栏模式）：单击即聚焦输入，与"打字即搜索"并存；
+                // 文本与 root.search-query 双向绑定，两条输入路汇聚到同一个搜索状态
+                TextInputField {
+                    width: 240px;
+                    height: root.tab-bar-h - 12px;
+                    pill: true;
+                    placeholder: "搜工具、条目、网址";
+                    text <=> root.search-query;
+                    edited(t) => { root.search-query-changed(t); }
+                }
+                // 设置入口（栏右端）
                 Rectangle {
                     width: root.tab-h;
                     height: root.tab-h;
@@ -1133,7 +1199,8 @@ export component App inherits Window {
                         spacing: root.grid-gap;
                         for cell in row.cells: cell-item := EntryCell {
                             entry: cell;
-                            cell-w: root.icon-size * 1px;
+                            cell-w: root.cell-w;
+                            icon-w: root.icon-size * 1px;
                             name-area: root.cell-name-area;
                             activated(id) => {
                                 if (root.drag-active) {
@@ -1319,6 +1386,7 @@ export component App inherits Window {
         autostart <=> root.settings-autostart;
         hide-icons <=> root.settings-hide-icons;
         icon-size: root.icon-size;
+        tools: root.settings-tools;
         hotkey-recording <=> root.settings-hotkey-recording;
         hotkey-display <=> root.settings-hotkey-display;
         hotkey-status <=> root.settings-hotkey-status;
@@ -1327,6 +1395,7 @@ export component App inherits Window {
         autostart-toggled(on) => { root.settings-autostart-changed(on); }
         hide-icons-toggled(on) => { root.settings-hide-icons-changed(on); }
         icon-size-picked(size) => { root.settings-icon-size-changed(size); }
+        tool-toggled(key, on) => { root.settings-tool-toggled(key, on); }
         hotkey-start => { root.settings-hotkey-start(); }
         hotkey-cancel => { root.settings-hotkey-cancel(); }
         hotkey-captured(text, ctrl, alt, shift, win) => {
@@ -1376,7 +1445,9 @@ export component App inherits Window {
             } else if (e.text == Key.Return) {
                 root.search-confirm();
                 accept
-            } else if (e.text != "") {
+            } else if (e.text != "" && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta) {
+                // 带修饰键的按键（Alt/Ctrl/Win）不是打字：单击 Alt 也会带着字符走到这里，
+                // 进搜索路由会把搜索栏凭空弹出来
                 root.search-query = root.search-query + e.text;
                 root.search-query-changed(root.search-query);
                 accept

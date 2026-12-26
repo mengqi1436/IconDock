@@ -11,6 +11,9 @@ pub const GRID_PAD: f32 = 20.0;
 pub const GRID_SP: f32 = 16.0;
 /// 图标下方的名称区高度（18 文字 + 4 间距）
 pub const CELL_NAME_AREA: f32 = 22.0;
+/// 格子宽度的下限：小图标档（如 32px）格子若跟着图标缩，标签只剩两字的空间，
+/// 三字以上的名称全部截断；保底到默认档的 64px，让标签至少放四个字
+pub const CELL_MIN_W: f32 = 64.0;
 
 /// 顶部标签栏的高度
 pub const TAB_BAR_H: f32 = 52.0;
@@ -30,9 +33,11 @@ pub const TAB_PAD: f32 = 12.0;
 /// 放到这里每个条目只剩几十像素
 pub const ADD_ROW_CELLS: usize = 3;
 
-/// 单个条目的 (宽, 高)，逻辑像素。
+/// 单个条目的 (宽, 高)，逻辑像素。宽度不小于 [`CELL_MIN_W`]：图标可以小，
+/// 标签的阅读宽度不能跟着缩
 pub fn cell_size(icon_size: u32) -> (f32, f32) {
-    (icon_size as f32, icon_size as f32 + CELL_NAME_AREA)
+    let w = (icon_size as f32).max(CELL_MIN_W);
+    (w, icon_size as f32 + CELL_NAME_AREA)
 }
 
 /// 内容区能放几列。列数随宽度自适应，最窄 1 列；非法输入（宽度为负、图标为 0）回退 1 列。
@@ -104,14 +109,15 @@ mod tests {
 
     #[test]
     fn 列数随宽度与图标档位自适应() {
-        // 720 宽内容区（净宽 680）：48 档 → (680+16)/64 = 10.9 → 10 列
-        assert_eq!(cols(720.0, 48), 10);
-        // 64 档 → (680+16)/80 = 8.7 → 8 列
+        // 格子宽有 64 的保底：48 及以下的档位都按 64 宽算列数。
+        // 720 宽内容区（净宽 680）：48/64 档 → (680+16)/80 = 8.7 → 8 列
+        assert_eq!(cols(720.0, 32), 8);
+        assert_eq!(cols(720.0, 48), 8);
         assert_eq!(cols(720.0, 64), 8);
         // 96 档 → (680+16)/112 = 6.2 → 6 列
         assert_eq!(cols(720.0, 96), 6);
         // 最小面板 480 宽（净宽 440）
-        assert_eq!(cols(480.0, 48), 7);
+        assert_eq!(cols(480.0, 48), 5);
         assert_eq!(cols(480.0, 64), 5);
         assert_eq!(cols(480.0, 96), 4);
     }
@@ -133,19 +139,32 @@ mod tests {
     }
 
     #[test]
+    fn 小图标档格子宽度有标签保底() {
+        // 64 以下的图标档格子宽保底到 CELL_MIN_W：标签至少放四个字
+        assert_eq!(cell_size(32).0, CELL_MIN_W);
+        assert_eq!(cell_size(48).0, CELL_MIN_W);
+        // 64 起格子宽等于图标
+        assert_eq!(cell_size(64).0, 64.0);
+        assert_eq!(cell_size(96).0, 96.0);
+        // 高度始终是图标加名称区，不随宽度保底变
+        assert_eq!(cell_size(32).1, 32.0 + CELL_NAME_AREA);
+    }
+
+    #[test]
     fn 网格画得下算出来的列数() {
         // 界面按"n 个格子加 n-1 个间距"排一行。常量怎么改，这一行都不该超出内容区
         for width in [480.0, 588.0, 720.0] {
             for icon in [32u32, 48, 64, 96] {
+                let cell_w = cell_size(icon).0;
                 let n = cols(width, icon) as f32;
-                let used = n * icon as f32 + (n - 1.0) * GRID_SP;
+                let used = n * cell_w + (n - 1.0) * GRID_SP;
                 assert!(
                     used <= width - 2.0 * GRID_PAD,
                     "宽 {width}、图标 {icon}：{n} 列占 {used}，超出净宽 {}",
                     width - 2.0 * GRID_PAD
                 );
                 // 再多一列就一定放不下，否则列数算少了
-                let more = used + GRID_SP + icon as f32;
+                let more = used + GRID_SP + cell_w;
                 assert!(
                     more > width - 2.0 * GRID_PAD,
                     "宽 {width}、图标 {icon}：还能再放一列"
