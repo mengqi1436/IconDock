@@ -3,7 +3,8 @@
 用法（在仓库根目录）：python scripts/make-icons.py
 依赖 Pillow，只在换图标时用，构建不需要它。
 
-- 源图：assets/IconDock.jpeg
+- 源图：assets/IconDock.jpeg（2026-12-27 已移出仓库；重新生成前先从 git 历史取回：
+  `git show 0ae6796:assets/IconDock.jpeg > assets/IconDock.jpeg`）
 - 输出：crates/icondock-app/resources/IconDock.ico（编进 exe：资源管理器里显示的文件图标）
         crates/icondock-app/ui/icon.png（托盘图标，也是各窗口 icon 属性用的图。界面库把托盘图
         原样交给系统、由系统缩放到显示尺寸，所以这里直接给显示尺寸的图，而不是让系统去缩一张大图）

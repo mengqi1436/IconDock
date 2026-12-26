@@ -20,7 +20,8 @@ pub fn create(
 
 #[cfg(test)]
 mod tests {
-    //! 图标资源的检查。两张图都由 `scripts/make-icons.py` 从 `assets/IconDock.jpeg` 生成，换图后要重跑它。
+    //! 图标资源的检查。两张图都由 `scripts/make-icons.py` 生成（源图已移出仓库、在 git 历史里），
+    //! 换图后要重跑它。
 
     use std::path::Path;
 
