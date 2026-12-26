@@ -1,4 +1,4 @@
-<p align="center"><img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/assets/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="180"></p>
+<p align="center"><img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/assets/IconDock-logo.png" alt="IconDock" width="140"></p>
 
 # IconDock
 
@@ -84,3 +84,5 @@ Copyright (C) 2026 mengqi1436
 本程序不含任何担保；界面使用 [Slint](https://slint.dev)，按 Slint Royalty-free 2.0 许可使用。
 
 界面使用 [Slint](https://slint.dev)，按 Slint Royalty-free 2.0 许可使用。
+
+<p align="center"><img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/assets/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="140"></p>
