@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="180"></p>
+<p align="center"><img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/assets/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="180"></p>
 
 # IconDock
 
@@ -13,36 +13,36 @@ IconDock 只保存指向程序的引用，不移动也不删除你的文件。
 鼠标碰到屏幕顶边或按下热键，面板弹出。第一项固定是"系统工具"，其余分页自己整理，同一个程序可以放进多个分页。
 
 <p>
-  <img src="docs/screenshots/panel-user-tab.png" alt="常用分页" width="49%" align="top">
-  <img src="docs/screenshots/panel-system-tools.png" alt="系统工具分页" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/panel-user-tab.png" alt="常用分页" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/panel-system-tools.png" alt="系统工具分页" width="49%" align="top">
 </p>
 
 面板打开后直接打字就是搜索，中文可以用拼音全拼或首字母。右上角的三横线打开设置。
 
 <p>
-  <img src="docs/screenshots/search.png" alt="搜索" width="49%" align="top">
-  <img src="docs/screenshots/settings.png" alt="设置" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/search.png" alt="搜索" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/settings.png" alt="设置" width="49%" align="top">
 </p>
 
 左侧标签栏，以及深色主题。主题默认跟随系统。
 
 <p>
-  <img src="docs/screenshots/tab-bar-left.png" alt="标签栏在左侧" width="49%" align="top">
-  <img src="docs/screenshots/dark.png" alt="深色主题" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/tab-bar-left.png" alt="标签栏在左侧" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/dark.png" alt="深色主题" width="49%" align="top">
 </p>
 
 在条目上点右键可以打开、改名、换图标。关机、重启这类动作会先确认。
 
 <p>
-  <img src="docs/screenshots/context-menu.png" alt="条目的右键菜单" width="49%" align="top">
-  <img src="docs/screenshots/confirm-shutdown.png" alt="关机前确认" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/context-menu.png" alt="条目的右键菜单" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/confirm-shutdown.png" alt="关机前确认" width="49%" align="top">
 </p>
 
 点标签栏的加号，把程序、文件、文件夹或网址加进当前分页。
 
 <p>
-  <img src="docs/screenshots/add-window.png" alt="添加到分页" width="49%" align="top">
-  <img src="docs/screenshots/props-window.png" alt="条目属性" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/add-window.png" alt="添加到分页" width="49%" align="top">
+  <img src="https://cdn.jsdelivr.net/gh/mengqi1436/IconDock@main/docs/screenshots/props-window.png" alt="条目属性" width="49%" align="top">
 </p>
 
 截图由程序在内存里渲染生成，条目图标是示意，实际显示的是各程序自己的图标。重新生成的命令写在 `crates/icondock-app/src/app/panel_ui/doc_shots.rs` 的文件头。
