@@ -1,16 +1,14 @@
 //! 自动更新模块（DESIGN.md 9.3 与 3.4）。
 //!
 //! 流程：每 15 分钟（首轮在启动 1 分钟后）拉取仓库 `update/latest.json` 与
-//! `latest.sig`，对原始字节验签通过后才解析；版本更新才后台下载，SHA-256
-//! 校验一致后，等面板处于隐藏状态时以更新器模式启动新 exe 并退出，替换工作
-//! 由新 exe 完成（五步见 [`apply`]）。任何一步失败都放弃本轮并给界面层发
-//! [`UpdateEvent::Failed`]（带发布页链接）。
+//! `latest.sig`，对原始字节验签通过后才解析；版本更新才后台下载安装包，SHA-256
+//! 校验一致后，等面板处于隐藏状态时静默运行安装包并退出。安装器经 Restart
+//! Manager 关闭仍在运行的旧实例、覆盖安装并启动新版本（2026-12-28 起分发只有
+//! 安装包，原来的"下载裸 exe 五步自替换"已随产品决定移除）。任何一步失败都放弃
+//! 本轮并给界面层发 [`UpdateEvent::Failed`]（带发布页链接）。
 //!
-//! 对外接口：
-//! - [`spawn`]：后台线程常驻检查（尊重设置的 auto_update 开关）；
-//! - [`ApplyArgs::parse`] + [`run_apply_update`]：main.rs 最开头的更新器模式分支。
+//! 对外接口：[`spawn`] 启动后台线程常驻检查（尊重设置的 auto_update 开关）。
 
-mod apply;
 mod b64;
 mod client;
 mod manifest;
@@ -18,7 +16,6 @@ mod public_key;
 mod updater;
 mod version;
 
-pub use apply::{run_apply_update, ApplyArgs, EXIT_BAD_ARGS};
 pub use updater::RoundOutcome;
 
 use std::path::PathBuf;
@@ -57,7 +54,7 @@ pub enum UpdateEvent {
     Downloading { version: String },
     /// 有新版本但自动更新失败，界面层提示并给发布页链接
     Failed { release_page: String },
-    /// 新版本已就位，即将以更新器模式重启替换
+    /// 新版本已就位，即将静默运行安装包并退出
     Ready { version: String },
 }
 
@@ -68,16 +65,12 @@ pub struct UpdateConfig {
     pub signature_url: String,
     /// 当前程序版本，与清单版本比较（一般取 `env!("CARGO_PKG_VERSION")`）
     pub current_version: String,
-    /// 新版本下载目录（`%LOCALAPPDATA%\IconDock\update`）
+    /// 安装包下载目录（`%LOCALAPPDATA%\IconDock\update`）
     pub download_dir: PathBuf,
-    /// 当前运行的 exe 路径（更新器的替换目标）
-    pub target_exe: PathBuf,
     /// 首次检查前的延迟
     pub first_delay: Duration,
     /// 检查间隔
     pub interval: Duration,
-    /// 更新器等待旧进程退出的超时（秒），透传给 `--apply-update`
-    pub updater_timeout_secs: u64,
     /// 设置里的"自动更新"开关（`Settings::auto_update`）
     pub auto_update: bool,
 }
@@ -89,16 +82,13 @@ impl Default for UpdateConfig {
         let download_dir = std::env::var("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join("IconDock").join("update"))
             .unwrap_or_default();
-        let target_exe = std::env::current_exe().unwrap_or_default();
         Self {
             manifest_url: MANIFEST_URL.to_string(),
             signature_url: SIGNATURE_URL.to_string(),
             current_version: env!("CARGO_PKG_VERSION").to_string(),
             download_dir,
-            target_exe,
             first_delay: FIRST_DELAY,
             interval: CHECK_INTERVAL,
-            updater_timeout_secs: apply::DEFAULT_WAIT_TIMEOUT_SECS,
             auto_update: true,
         }
     }
@@ -109,9 +99,9 @@ impl Default for UpdateConfig {
 /// `on_event` 在这个后台线程上被调用；`panel_hidden` 由主代理接主线程的面板状态。
 /// 设置里关闭了自动更新时，本函数直接返回、不启动任何东西。
 ///
-/// 新版本就绪时先发 [`UpdateEvent::Ready`]，然后启动更新器并结束本线程。更新器只等
-/// `updater_timeout_secs` 这么久，所以调用方收到 Ready 之后必须让主线程在这个时间内
-/// 有序退出，否则更新器放弃、本轮更新落空（文件不会动）。
+/// 新版本就绪时先发 [`UpdateEvent::Ready`]，然后静默启动安装包并结束本线程。
+/// 调用方收到 Ready 之后必须让主线程尽快有序退出，安装器经 Restart Manager
+/// 关闭仍在运行的旧实例；退得慢也只是被安装器等一下，不会让更新落空。
 pub fn spawn(
     config: UpdateConfig,
     on_event: EventHandler,
@@ -138,7 +128,7 @@ pub fn spawn(
                     &on_event,
                 ) {
                     RoundOutcome::Restarting => {
-                        // 更新器已经在等旧进程退出。这里不能 exit：那样主线程来不及做
+                        // 安装包已在后台启动。这里不能 exit：那样主线程来不及做
                         // 有序退出（删运行中标记、释放单实例锁），新进程会误报"上次异常退出"。
                         // Ready 事件已交给界面层，由主线程退出事件循环让位，线程到这里结束
                         return;
@@ -184,12 +174,6 @@ mod tests {
         assert_eq!(config.first_delay, Duration::from_secs(60));
         assert_eq!(config.interval, Duration::from_secs(900));
         assert_eq!(config.current_version, env!("CARGO_PKG_VERSION"));
-    }
-
-    #[test]
-    fn apply_参数解析转发正常路径() {
-        let none = ApplyArgs::parse(["IconDock.exe".to_string()]);
-        assert!(none.is_ok() && none.unwrap().is_none());
     }
 
     #[test]

@@ -99,15 +99,18 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; \
     WorkingDir: "{app}"
 
 [Run]
-; 装完自动启动；静默安装（/SILENT /VERYSILENT）时不启动（skipifsilent 文档：
-; "Instructs Setup to skip this entry if Setup is running silently"）。
-; 开机自启不由安装包写：程序首次启动时自己写 HKCU Run（DESIGN.md 9.1）。
+; 装完自动启动，静默安装也一样（自动更新靠它：客户端静默运行安装包后退出，
+; 新版本由这里拉起）。开机自启不由安装包写：程序首次启动时自己写 HKCU Run
+; （DESIGN.md 9.1）。
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; \
-    Flags: nowait postinstall skipifsilent
+    Flags: nowait postinstall
 
 ; 静默参数（setupcmdline 文档确认全部可用且无冲突设置）：
 ;   IconDock-Setup-<版本>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ; /SUPPRESSMSGBOXES 只与 /SILENT、/VERYSILENT 组合生效（文档原文）。
+; 升级覆盖正在运行的旧版时（CloseApplications 默认 yes）：交互式安装会在
+; Preparing to Install 页询问；静默安装直接自动关闭（2026-12-28 起客户端
+; 的自动更新就是静默安装，靠这一条完成升级）。
 
 [Code]
 // ============ 卸载（DESIGN.md 9.2）============

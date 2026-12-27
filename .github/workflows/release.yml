@@ -1,8 +1,12 @@
 name: Release
 
 # 推送 v* 标签时的完整发布流程（DESIGN.md 9.4）：
-# 构建 -> （可选）代码签名 -> 编译安装包 -> SHA256SUMS -> 给 latest.json 签名并自检
-# -> 创建 Release 上传 -> 把 update/ 清单提交回 main（客户端读 main 的 raw 链接）。
+# 构建 -> 核对导入表 -> （可选）代码签名 -> 编译安装包 -> 给安装包签名
+# -> SHA256SUMS -> 给 latest.json 签名并自检 -> 创建 Release 上传四件套
+# -> 把 update/ 清单提交回 main（客户端读 main 的 raw 链接）。
+#
+# 2026-12-28 起分发只有安装包（产品决定）：不再上传裸 IconDock.exe，
+# 清单 url 指向安装包，客户端更新即静默重装。
 #
 # 需要配置的仓库 Secrets：
 #   ICONDOCK_SIGNING_KEY   （必需）base64 ed25519 私钥，cargo xtask keygen 生成；
@@ -105,18 +109,6 @@ jobs:
           "SIGNTOOL=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "signtool：$signtool"
 
-      - name: 签名 IconDock.exe
-        if: env.ICONDOCK_PFX_BASE64 != ''
-        shell: pwsh
-        run: |
-          $certPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:ICONDOCK_PFX_BASE64))
-          & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-            /f $certPath /p "$env:ICONDOCK_PFX_PASSWORD" target\release\IconDock.exe
-          if ($LASTEXITCODE -ne 0) { throw "signtool 对 IconDock.exe 签名失败（退出码 $LASTEXITCODE）" }
-          Remove-Item $certPath
-          & $env:SIGNTOOL verify /pa target\release\IconDock.exe
-
       # ---- 编译安装包。Inno Setup 无需安装：windows-2022 镜像预装
       # InnoSetup 6.7.1（Windows2022-Readme.md；由镜像构建的 toolset-2022.json
       # 经 Chocolatey 安装）。ISCC 默认路径 C:\Program Files (x86)\Inno Setup 6\。
@@ -150,7 +142,7 @@ jobs:
       - name: 生成 SHA256SUMS
         shell: pwsh
         run: |
-          $files = 'target\release\IconDock.exe', "artifacts\IconDock-Setup-$env:APP_VERSION.exe"
+          $files = "artifacts\IconDock-Setup-$env:APP_VERSION.exe"
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path $f -Leaf)"
@@ -163,13 +155,14 @@ jobs:
           Get-Content artifacts\SHA256SUMS
 
       # ---- 更新清单：生成 -> 签名 -> 脚本内自动 cargo xtask verify 自检。
+      # 清单的 url 与 sha256 都指向安装包（分发只有安装包，客户端更新即静默重装）。
       # 脚本会打印 verify 的四个字段；OutDir 指向仓库 update/，这两个文件
       # 稍后提交回 main（客户端读 raw.githubusercontent.com/main/update/latest.json）。
       - name: 生成并签名更新清单
         shell: pwsh
         run: |
           ./scripts/release-manifest.ps1 `
-            -ExePath 'target\release\IconDock.exe' `
+            -PackagePath "artifacts\IconDock-Setup-$env:APP_VERSION.exe" `
             -Version $env:APP_VERSION `
             -OutDir 'update'
           if ($LASTEXITCODE -ne 0) { throw "release-manifest.ps1 失败（退出码 $LASTEXITCODE）" }
@@ -179,20 +172,17 @@ jobs:
         with:
           name: IconDock-release
           path: |
-            target/release/IconDock.exe
             artifacts/IconDock-Setup-*.exe
             artifacts/SHA256SUMS
             update/latest.json
             update/latest.sig
           if-no-files-found: error
 
-      # ---- 创建 Release：自动生成的发布说明；上传五件套。
-      # 裸 IconDock.exe 供客户端静默自动更新下载（清单 url 指向它）。
+      # ---- 创建 Release：自动生成的发布说明；上传四件套（安装包、校验和、清单、签名）。
       - name: 创建 Release 并上传
         shell: pwsh
         run: |
           $files = @(
-            'target\release\IconDock.exe',
             "artifacts\IconDock-Setup-$env:APP_VERSION.exe",
             'artifacts\SHA256SUMS',
             'update\latest.json',

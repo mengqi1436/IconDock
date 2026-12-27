@@ -1,7 +1,6 @@
 //! IconDock 入口。
 //!
-//! 启动顺序：更新器分支（新版本以 `--apply-update` 启动时在这里处理完直接退出）
-//! → 卸载清理分支（`--uninstall-cleanup`）→ 软件渲染器环境变量（必须先于一切
+//! 启动顺序：卸载清理分支（`--uninstall-cleanup`）→ 软件渲染器环境变量（必须先于一切
 //! Slint 调用）→ 平台初始化 → 数据目录 → panic 钩子 → 单实例 → 运行中标记
 //! （上次异常退出检测）→ [`app::run`] 常驻。
 
@@ -26,21 +25,8 @@ use icondock_core::platform::{Platform, PlatformResult};
 use icondock_platform::RealPlatform;
 
 fn main() -> ExitCode {
-    // 更新器模式：新版本 exe 以 --apply-update 启动时没有界面，处理完五步替换
-    // 直接退出。必须放在设置 Slint 环境变量之前（不进 Slint 路径）
-    match update::ApplyArgs::parse(std::env::args().skip(1)) {
-        Ok(Some(apply_args)) => {
-            return ExitCode::from(update::run_apply_update(&apply_args));
-        }
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!("[更新器] {message}");
-            return ExitCode::from(update::EXIT_BAD_ARGS);
-        }
-    }
-
     // 卸载清理：卸载程序在删除文件之前以 --uninstall-cleanup 调用，没有界面，做完直接退出。
-    // 同样要放在 Slint 路径之前
+    // 要放在 Slint 路径之前
     if std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--uninstall-cleanup")

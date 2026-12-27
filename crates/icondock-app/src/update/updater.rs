@@ -1,5 +1,6 @@
-//! 把"拉清单 → 验签 → 解析 → 比版本 → 下载 → 校验 → 重启替换"编排成一轮检查
-//! （方案 9.3 的流程图）。网络与文件操作全部收在 [`UpdateIo`] trait 后面，
+//! 把"拉清单 → 验签 → 解析 → 比版本 → 下载 → 校验 → 静默安装"编排成一轮检查
+//! （方案 9.3 的流程图；2026-12-28 起分发只有安装包，更新即静默重装）。
+//! 网络与文件操作全部收在 [`UpdateIo`] trait 后面，
 //! 用假实现即可测试整条流程，不联网、不启动真实进程。
 
 use std::io::Read as _;
@@ -24,6 +25,14 @@ pub const RETRY_POLICY: RetryPolicy = RetryPolicy {
     factor: 2,
 };
 
+/// 下载的安装包在本地暂存的名字。
+pub const INSTALLER_NAME: &str = "IconDock-Setup.new.exe";
+
+/// 静默安装安装器的命令行参数（installer/IconDock.iss 的 setupcmdline 注释同款）：
+/// 不弹向导、不弹消息框、不重启；升级覆盖正在运行的旧实例时由安装器经
+/// Restart Manager 自动关闭（iss 里 CloseApplications 默认 yes，静默下直接关闭）。
+pub const SILENT_INSTALL_ARGS: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+
 /// 一轮检查需要的全部外部能力。生产实现是 [`DefaultUpdateIo`]，测试用假实现替换。
 pub trait UpdateIo {
     /// 拉取 latest.json 的原始字节（实现内部自带重试）
@@ -32,20 +41,15 @@ pub trait UpdateIo {
     /// 拉取 latest.sig 的文本字节（实现内部自带重试）
     fn fetch_signature(&mut self) -> Result<Vec<u8>, String>;
 
-    /// 从 url 下载新版本 exe 到 dest，返回写入字节数
+    /// 从 url 下载新版本的安装包到 dest，返回写入字节数
     fn download(&mut self, url: &str, dest: &Path) -> Result<u64, String>;
 
-    /// 面板当前是否处于隐藏状态（只有隐藏时才允许重启替换）
+    /// 面板当前是否处于隐藏状态（只有隐藏时才允许更新）
     fn panel_hidden(&self) -> bool;
 
-    /// 以更新器模式启动新 exe。真实实现会 spawn 子进程，之后调用方必须尽快退出。
-    fn launch_updater(
-        &mut self,
-        new_exe: &Path,
-        target: &Path,
-        old_pid: u32,
-        timeout_secs: u64,
-    ) -> Result<(), String>;
+    /// 以静默参数启动安装包。启动后调用方必须尽快退出，安装器会经
+    /// Restart Manager 关闭仍在运行的旧实例、覆盖安装并启动新版本。
+    fn launch_installer(&mut self, installer: &Path) -> Result<(), String>;
 }
 
 /// 一轮检查的结局。失败时 [`UpdateEvent::Failed`] 事件已经发出，界面层负责提示。
@@ -137,25 +141,15 @@ impl UpdateIo for DefaultUpdateIo {
         (self.panel_hidden)()
     }
 
-    fn launch_updater(
-        &mut self,
-        new_exe: &Path,
-        target: &Path,
-        old_pid: u32,
-        timeout_secs: u64,
-    ) -> Result<(), String> {
-        std::process::Command::new(new_exe)
-            .arg("--apply-update")
-            .arg(target)
-            .arg("--wait-pid")
-            .arg(old_pid.to_string())
-            .arg("--new-exe")
-            .arg(new_exe)
-            .arg("--timeout")
-            .arg(timeout_secs.to_string())
+    fn launch_installer(&mut self, installer: &Path) -> Result<(), String> {
+        let mut command = std::process::Command::new(installer);
+        for arg in SILENT_INSTALL_ARGS {
+            command.arg(arg);
+        }
+        command
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("启动更新器进程失败：{error}"))
+            .map_err(|error| format!("启动安装包失败：{error}"))
     }
 }
 
@@ -219,11 +213,11 @@ pub fn run_once_with_key(
         return RoundOutcome::UpToDate;
     }
 
-    // 第 5 步：后台下载 + SHA-256 校验
+    // 第 5 步：后台下载安装包 + SHA-256 校验
     on_event(UpdateEvent::Downloading {
         version: info.version.clone(),
     });
-    let dest: PathBuf = config.download_dir.join("IconDock.new.exe");
+    let dest: PathBuf = config.download_dir.join(INSTALLER_NAME);
     if let Err(error) = io.download(&info.url, &dest) {
         return fail_round(&error, on_event, &info.release_page);
     }
@@ -244,18 +238,16 @@ pub fn run_once_with_key(
         return fail_round(&error, on_event, &info.release_page);
     }
 
-    // 第 6 步：面板隐藏时才替换；正显示就推迟到下一轮（不打断用户操作）
+    // 第 6 步：面板隐藏时才更新；正显示就推迟到下一轮（不打断用户操作）
     if !io.panel_hidden() {
-        eprintln!("[更新] 新版本已就绪，面板正在显示，推迟重启替换到下一轮");
+        eprintln!("[更新] 新版本安装包已就绪，面板正在显示，推迟到下一轮");
         return RoundOutcome::Postponed;
     }
 
-    // 第 7 步：以更新器模式启动新 exe，把替换交给它。
-    // 先发 Ready（版本号只有这里拿得到），调用方收到 Restarting 后尽快退出
-    let pid = std::process::id();
-    if let Err(error) =
-        io.launch_updater(&dest, &config.target_exe, pid, config.updater_timeout_secs)
-    {
+    // 第 7 步：静默运行安装包，覆盖安装交给安装器（它会经 Restart Manager 关闭
+    // 仍在运行的旧实例，装完启动新版本）。先发 Ready（版本号只有这里拿得到），
+    // 调用方收到 Restarting 后尽快退出
+    if let Err(error) = io.launch_installer(&dest) {
         return fail_round(&error, on_event, &info.release_page);
     }
     on_event(UpdateEvent::Ready {
@@ -335,7 +327,7 @@ mod tests {
         download_payload: Vec<u8>,
         download_fails: bool,
         hidden: bool,
-        launch_calls: RefCell<Vec<(PathBuf, PathBuf, u32, u64)>>,
+        launch_calls: RefCell<Vec<PathBuf>>,
         downloaded_path: RefCell<Option<PathBuf>>,
     }
 
@@ -397,19 +389,8 @@ mod tests {
             self.hidden
         }
 
-        fn launch_updater(
-            &mut self,
-            new_exe: &Path,
-            target: &Path,
-            old_pid: u32,
-            timeout_secs: u64,
-        ) -> Result<(), String> {
-            self.launch_calls.borrow_mut().push((
-                new_exe.to_path_buf(),
-                target.to_path_buf(),
-                old_pid,
-                timeout_secs,
-            ));
+        fn launch_installer(&mut self, installer: &Path) -> Result<(), String> {
+            self.launch_calls.borrow_mut().push(installer.to_path_buf());
             Ok(())
         }
     }
@@ -420,10 +401,8 @@ mod tests {
             signature_url: "https://example.com/latest.sig".to_string(),
             current_version: "1.0.0".to_string(),
             download_dir: download_dir.to_path_buf(),
-            target_exe: PathBuf::from("C:/fake/IconDock.exe"),
             first_delay: Duration::from_secs(60),
             interval: Duration::from_secs(900),
-            updater_timeout_secs: 10,
             auto_update: true,
         }
     }
@@ -452,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn 有新版本且全部成功_启动更新器() {
+    fn 有新版本且全部成功_静默启动安装包() {
         let mut io = FakeIo::new();
         let dir = tempfile::tempdir().expect("建临时目录失败");
         let config = test_config(dir.path());
@@ -460,13 +439,9 @@ mod tests {
         let outcome = run_test_round(&config, &mut io, &on_event);
         assert_eq!(outcome, RoundOutcome::Restarting);
         let calls = io.launch_calls.borrow();
-        assert_eq!(calls.len(), 1, "应恰好启动一次更新器");
-        let (new_exe, target, pid, timeout) = &calls[0];
-        assert_eq!(new_exe.file_name().unwrap(), "IconDock.new.exe");
-        assert_eq!(target, &config.target_exe);
-        assert_eq!(*timeout, 10);
-        assert!(*pid > 0);
-        // 事件顺序：Downloading（开始下载）→ Ready（即将重启）
+        assert_eq!(calls.len(), 1, "应恰好启动一次安装包");
+        assert_eq!(calls[0].file_name().unwrap(), INSTALLER_NAME);
+        // 事件顺序：Downloading（开始下载）→ Ready（即将退出让位给安装器）
         let events = events.lock().expect("事件锁被毒化");
         assert_eq!(events.len(), 2);
         assert!(matches!(&events[0], UpdateEvent::Downloading { version } if version == "9.9.9"));
@@ -474,6 +449,7 @@ mod tests {
         // 下载目标落在配置的目录
         let dest = io.downloaded_path.borrow().clone().unwrap();
         assert_eq!(dest.parent().unwrap(), config.download_dir);
+        assert_eq!(dest.file_name().unwrap(), INSTALLER_NAME);
     }
 
     #[test]
@@ -622,15 +598,24 @@ mod tests {
         let (on_event, events) = collect_events();
         let outcome = run_test_round(&config, &mut io, &on_event);
         assert_eq!(outcome, RoundOutcome::Postponed);
-        assert_eq!(io.launch_calls.borrow().len(), 0, "推迟不应启动更新器");
+        assert_eq!(io.launch_calls.borrow().len(), 0, "推迟不应启动安装包");
         // 推迟不算失败：只有 Downloading，没有 Failed 与 Ready
         let events = events.lock().expect("事件锁被毒化");
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], UpdateEvent::Downloading { .. }));
     }
 
+    /// 静默参数必须齐全：少了任何一个，更新时用户都会看到安装向导或消息框。
     #[test]
-    fn 启动更新器失败_发失败事件() {
+    fn 静默安装参数齐全() {
+        assert_eq!(
+            SILENT_INSTALL_ARGS,
+            ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+        );
+    }
+
+    #[test]
+    fn 启动安装包失败_发失败事件() {
         struct LaunchFails {
             inner: FakeIo,
         }
@@ -647,8 +632,8 @@ mod tests {
             fn panel_hidden(&self) -> bool {
                 true
             }
-            fn launch_updater(&mut self, _: &Path, _: &Path, _: u32, _: u64) -> Result<(), String> {
-                Err("启动更新器进程失败：模拟的 spawn 错误".to_string())
+            fn launch_installer(&mut self, _: &Path) -> Result<(), String> {
+                Err("启动安装包失败：模拟的 spawn 错误".to_string())
             }
         }
         let mut io = LaunchFails {

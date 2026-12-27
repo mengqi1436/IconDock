@@ -9,7 +9,7 @@
 #
 # 用法（在仓库根目录）：
 #   powershell -ExecutionPolicy Bypass -File scripts\release-manifest.ps1 ^
-#     -ExePath target\release\IconDock.exe -Version 1.2.0 [-OutDir update]
+#     -PackagePath artifacts\IconDock-Setup-1.2.0.exe -Version 1.2.0 [-OutDir update]
 #
 # 前置条件：
 #   1. 环境变量 ICONDOCK_SIGNING_KEY 已设为 base64 私钥（cargo xtask keygen 生成，
@@ -17,12 +17,13 @@
 #   2. 仓库里的 crates/icondock-app/src/update/public_key.txt 已替换为与该私钥
 #      配对的公钥（应用与 xtask verify 共用这份公钥）。
 #
-# 做的事：算 exe 的 SHA-256 -> 写 latest.json（UTF-8 无 BOM、字段顺序固定
-# version/url/sha256/release_page、末尾一个 LF）-> cargo xtask sign 签名 ->
-# cargo xtask verify 自检。任何一步失败都以非零退出码结束。
+# 做的事：算安装包的 SHA-256 -> 写 latest.json（UTF-8 无 BOM、字段顺序固定
+# version/url/sha256/release_page、末尾一个 LF；url 指向 Release 附件的安装包，
+# 2026-12-28 起分发只有安装包）-> cargo xtask sign 签名 -> cargo xtask verify 自检。
+# 任何一步失败都以非零退出码结束。
 param(
     [Parameter(Mandatory = $true)]
-    [string]$ExePath,
+    [string]$PackagePath,
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [string]$OutDir
@@ -34,8 +35,8 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 # ---- 参数校验 ------------------------------------------------------------
-if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
-    Write-Error "找不到 exe：$ExePath"
+if (-not (Test-Path -LiteralPath $PackagePath -PathType Leaf)) {
+    Write-Error "找不到安装包：$PackagePath"
     exit 1
 }
 # 版本号必须形如 1.2.0（可带 -beta.1 之类的预发布段）：它会被拼进 URL 与 JSON，
@@ -59,13 +60,13 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $ManifestPath = Join-Path (Resolve-Path $OutDir) 'latest.json'
 
 # ---- 计算 SHA-256（小写十六进制） ------------------------------------------
-$Hash = (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$Hash = (Get-FileHash -LiteralPath $PackagePath -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # ---- 拼 JSON：字段顺序固定 version -> url -> sha256 -> release_page，紧凑格式 ----
 # 末尾恰好一个 LF（\n，不是 CRLF）：签名与客户端验的都是原始字节，仓库 .gitattributes
 # 规定文本一律 LF，CRLF 会在入库时被转换、导致签名对不上。
 # 不用 ConvertTo-Json：5.1 的输出格式（缩进、空格）不可控，固定字节必须手工拼。
-$Url = "https://github.com/mengqi1436/IconDock/releases/download/v$Version/IconDock.exe"
+$Url = "https://github.com/mengqi1436/IconDock/releases/download/v$Version/IconDock-Setup-$Version.exe"
 $ReleasePage = "https://github.com/mengqi1436/IconDock/releases/tag/v$Version"
 $Lf = [char]10
 $Json = '{"version":"' + $Version + '","url":"' + $Url + '","sha256":"' + $Hash + `

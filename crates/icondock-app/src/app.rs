@@ -368,16 +368,8 @@ fn start_update_checker(platform: &Arc<dyn Platform>) {
         );
         return;
     }
-    let target_exe = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("[更新] 拿不到程序自身路径：{error}；自动更新不启动");
-            return;
-        }
-    };
     let config = crate::update::UpdateConfig {
         download_dir,
-        target_exe,
         auto_update: settings.auto_update,
         ..crate::update::UpdateConfig::default()
     };
