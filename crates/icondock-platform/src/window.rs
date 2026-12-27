@@ -89,14 +89,14 @@ unsafe fn try_set_foreground(hwnd: HWND) -> bool {
 
 /// 设置系统背景材质。系统版本不支持时返回错误，调用方改用自绘的半透明底色。
 pub fn set_backdrop(hwnd: isize, backdrop: Backdrop) -> PlatformResult<()> {
+    if hwnd == 0 {
+        return Err(PlatformError::System("窗口句柄无效".to_owned()));
+    }
     // Mica / Acrylic 需要 Windows 11 22H2（内部版本 22621）及以上，见方案第 5 节
     if sysinfo::os_build_number() < 22621 {
         return Err(PlatformError::Unsupported(
             "系统背景需要 Windows 11 22H2（内部版本 22621）及以上".to_owned(),
         ));
-    }
-    if hwnd == 0 {
-        return Err(PlatformError::System("窗口句柄无效".to_owned()));
     }
     // DWMSBT 值：1 无背景，2 Mica，3 Acrylic（g2 探针验证过）
     let value: u32 = match backdrop {
@@ -463,7 +463,8 @@ mod tests {
         assert!(!set_foreground_window(0));
     }
 
-    /// 同上：句柄无效时不设系统背景，返回 System 错误
+    /// 同上：句柄无效时不设系统背景，返回 System 错误。句柄检查排在系统版本检查之前，
+    /// 这条测试在版本低于 22621 的机器上（比如持续集成的 Server 2022）才照样成立
     #[test]
     fn 窗口句柄无效时设背景返回错误() {
         let error = set_backdrop(0, Backdrop::Mica).expect_err("句柄为 0 应当返回错误");
