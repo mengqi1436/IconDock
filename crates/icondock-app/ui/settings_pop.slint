@@ -20,6 +20,7 @@ export component SettingsPop inherits PopupWindow {
     in property <[FamilySwatch]> families;
     in-out property <int> color-family;
     in-out property <bool> autostart;
+    in-out property <bool> tray-icon;
     in-out property <bool> hide-icons;
     // 图标档位（逻辑像素），选中态直接跟生效值比
     in property <int> icon-size;
@@ -37,11 +38,12 @@ export component SettingsPop inherits PopupWindow {
     // 标题行与分区导航合占的高（上留白 8 + 标题 40 + 间距 4 + 导航 32 + 间距 16）
     property <length> head-h: 100px;
     // 内容区的高，按最高的一页定：配色页 = 标签 20 + 间距 8 + 四行卡 236 = 264
-    // （主题页 113、通用页 194、工具页 188）。余下的落在页底，各页底部留白才均匀
+    // （主题页 113、通用页 259、工具页 188）。余下的落在页底，各页底部留白才均匀
     property <length> body-h: 264px;
     callback theme-picked(int);
     callback family-picked(int);
     callback autostart-toggled(bool);
+    callback tray-icon-toggled(bool);
     callback hide-icons-toggled(bool);
     callback icon-size-picked(int);
     callback tool-toggled(string, bool);
@@ -156,11 +158,13 @@ export component SettingsPop inherits PopupWindow {
                     width: parent.width - 32px;
                     visible: root.page == 2;
                     autostart <=> root.autostart;
+                    tray-icon <=> root.tray-icon;
                     hide-icons <=> root.hide-icons;
                     hotkey-recording <=> root.hotkey-recording;
                     hotkey-display: root.hotkey-display;
                     hotkey-status: root.hotkey-status;
                     autostart-toggled(on) => { root.autostart-toggled(on); }
+                    tray-icon-toggled(on) => { root.tray-icon-toggled(on); }
                     hide-icons-toggled(on) => { root.hide-icons-toggled(on); }
                     hotkey-start => { root.hotkey-start(); }
                     hotkey-cancel => { root.hotkey-cancel(); }

@@ -39,7 +39,8 @@ pub enum ShowSource {
     EdgeZone,
     /// 第二个实例转发来的显示请求
     SecondInstance,
-    /// 双击启动后的首次显示（2026-12-24 拍板：启动后直接显示面板，常驻标志是托盘图标）
+    /// 双击启动后的首次显示（2026-12-24 拍板：启动后直接显示面板；常驻标志默认是托盘图标，
+    /// 设置里可以关掉，窗口不占任务栏按钮）
     Startup,
 }
 
@@ -192,7 +193,7 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         if handle.is_registered() {
             "注册成功"
         } else {
-            "未注册（唤出仍可走热区与托盘）"
+            "未注册（唤出仍可走热区与托盘图标；托盘图标可以在设置里关掉）"
         }
     );
     // 句柄移交面板状态保管，热键行的初始注册状态也在这里写进界面
@@ -231,13 +232,14 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         );
     }
 
-    // 托盘：左键唤出面板，右键菜单的"退出"结束事件循环。组件句柄必须持有到事件循环结束，
-    // 放下它托盘图标就没了；托盘图标活着，run_event_loop 也不会因为面板隐藏而退出
-    let _tray = {
+    // 托盘：左键唤出面板，右键菜单的"退出"结束事件循环。设置里可以关掉图标：关掉时组件
+    // 被放掉，图标随之从通知区域移除，退出改走面板空白处的右键菜单。
+    // 程序常驻不靠托盘图标：下面进事件循环用的是 run_event_loop_until_quit
+    let mut tray = {
         let app_weak = app.as_weak();
         let platform = Arc::clone(&platform);
         let store = store.clone();
-        tray::create(
+        tray::TrayIcon::new(
             move || {
                 if let Some(app) = app_weak.upgrade() {
                     panel::show(&app, platform.as_ref(), &store, ShowSource::Tray);
@@ -247,9 +249,16 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
             || {
                 let _ = slint::quit_event_loop();
             },
-        )?
+        )
     };
-    eprintln!("[托盘] 图标已就绪");
+    if panel_ui::tray_icon_setting() {
+        tray.set_shown(true)?;
+        eprintln!("[托盘] 图标已就绪");
+    } else {
+        eprintln!("[托盘] 按设置不显示图标，退出走面板空白处的右键菜单");
+    }
+    // 移交面板状态保管：设置里拨开关时作用在它上面
+    panel_ui::install_tray(tray);
 
     // 自动更新（方案 9.3）：启动 1 分钟后第一次检查，之后每 15 分钟，设置里关了就不启动。
     // 放在托盘之后：检查器就绪时会退出事件循环，那时托盘、热区都已经建好，不会半途而废
@@ -318,12 +327,15 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
         });
     }
 
-    // 双击启动后面板直接显示（2026-12-24 拍板：常驻标志是托盘图标，窗口不占任务栏）。
+    // 双击启动后面板直接显示（2026-12-24 拍板：启动后直接显示面板，窗口不占任务栏；
+    // 常驻标志默认是托盘图标，设置里可以关掉）。
     // 请求放进槽里，事件循环开始后由 50 毫秒轮询消费，与热键、第二实例走同一条显示路径
     requests.request(ShowSource::Startup);
 
     eprintln!("[启动] 进入事件循环（常驻开始）");
-    slint::run_event_loop()?;
+    // 常驻程序：没有任何窗口可见、托盘图标也被设置关掉时，事件循环照样运行，
+    // 只在 quit_event_loop 被调用时退出（托盘菜单、面板右键菜单的"退出"，或更新就绪）
+    slint::run_event_loop_until_quit()?;
     eprintln!("[退出] 事件循环结束");
     Ok(())
 }

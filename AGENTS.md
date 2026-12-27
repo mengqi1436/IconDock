@@ -37,12 +37,16 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - `%` 不是取模运算符（Parse error），用 `Math.mod(x, y)`；回调参数不支持下划线占位（`edited(_)` 语法错）。
 - key-pressed 的 `e.text` 在 Alt/Ctrl/Win 按下时也带字符：字符分支必须过滤 `e.modifiers.alt/control/meta`（Shift 放行给大写），否则单击 Alt 凭空触发搜索。
 - Flickable/固定高度的网格行（如工具页的 `system_tools_setting.slint` 勾选网格）用手算坐标（`Math.mod(i,3)` 选列、`Math.floor(i/3)` 选行），不走布局容器。
+- 可滚动的 `Flickable` 若视口是手算坐标的 `Rectangle`（面板网格、添加窗口列表），必须在 Flickable 上显式写 `content-height`，视口的 `height` 引用它：Slint 1.19 不写时自动算，只合并布局类型的子元素，`Rectangle` 不算，结果等于自身高度，滚轮与拖动全被丢弃（两处曾因此从未能滚动，2026-12-27）。只把高度写在视口上没用。验证要派发 `WindowEvent::PointerScrolled` 比较前后画面，只看首行位置抓不到。
+- 能滚的地方要让人看得出能滚：面板网格与添加窗口列表都在 Flickable 旁边放一根 `ScrollBar`（`common.slint`，常显，内容超过一屏才画；滑块与轨道按颜色数像素，见 `scrollbar_tests.rs`）。滑块画在列表右缘之外的内边距空白里，不收窄条目；面板那处的 `visible` 写在外层包装容器上，跟网格一起让位给搜索覆盖层，不能写在实例上（会盖掉组件内「不足一屏不画」的条件）。滚动条修好却没加这根线时，用户看着静止画面以为列表只有眼前几条、报「没扫描出所有应用」（2026-12-28）。
 - 新增组件/struct 记得加进 `ui/app.slint` 头部的 import 列表。
+- 手算坐标的容器里，高度会变的子元素也要显式写 `y`：只给尺寸的元素会被摆到父元素正中，高度随滚动变化的轨道段就曾因此滑进滑块底下（2026-12-28 滚动条）。
 - 网格格子宽 `CELL_MIN_W=64` 保底：EntryCell 分离 `icon-w`（图标绘制）与 `cell-w`（格子宽），行高与名称区跟 `icon-w`——小图标档标签才截不断。
 - 改界面后用内存快照测试出图检查（不弹窗，可模拟按键与鼠标；模拟不了缩放与悬停）；像素断言探针避开彩色控件，气泡/布局尺寸变化后要同步更新探针坐标（`pixel_at` 收的是面板坐标，边距由它自己加）。
 - 盒式布局里固定高度的控件（开关、芯片、按钮）默认贴交叉轴起点，在行里会偏上：要垂直居中就用一层 `VerticalLayout { alignment: center }` 包住（设置页的 `SettingRow` 把它做成了 `@children` 插槽）。
 - 别拿字体字形当图标（勾选框、右键菜单勾选列、添加窗口选中记号曾用 `"✓"`，已全部换成 `Path`）：快照环境不渲染字形，勾号落点无从验证；小图标一律用 `Path` 画。
 - 快照必须是确定性的：假图标的颜色按条目在待填清单里的序号决定，清单要按格子位置排序（`fill_icons_with`），不能直接迭代哈希表（迭代顺序每个进程不同，同一份代码两次出图会不一样）。改界面前后各出一次快照，除有意改动的位置外应逐字节相同；新增可见元素时给它加像素断言，并用「临时藏起来确认断言会红」验证断言有效。
+- 回调里先收自己的状态，再调会重建 `for` 模型的 Rust 回调（`entry-dropped`、刷新行模型之类），顺序不能反（拖动松手的 `activated` 是样板）。Slint 生成的回调里每条访问根属性的语句都从当前格子经弱引用上溯到根，行模型一重建格子就被释放，上溯失败整条语句被跳过：复位写在后面会留在画面上（指示线）或停在真（`drag-active`，下一次单击被当成拖动放手）。快照里用 `PointerPressed`、`PointerMoved`（挪出 6 像素阈值）、`PointerReleased` 能走完整的拖动手势，这类复位只有走手势才测得到，直接调 `entry_drag_move` 加 `entry_drop` 测不到。
 
 ## 面板状态（panel_ui）要点
 
@@ -51,13 +55,17 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - 改设置的函数改完要把选中态回写界面属性（主题、配色按 `attach` 同一套算法算规范索引）：芯片的选中态是只读比较，不回写就停在旧选择上。
 - 图标提取名额满时请求进 `icon_queue`，到达后 `refill_icons` 补发并丢弃过期档位的键；别改回名额满直接返回占位。
 - 行为回归测试放 `*_tests.rs` 子模块，样板（最小布局、假平台显示器）在 `test_support.rs`；先写出失败的复现测试再修，修复后做变异验证。
+- 托盘图标是设置项（`tray_icon`，默认开、缺字段按开），`tray::TrayIcon::set_shown` 放下或重建组件。程序常驻靠 `run_event_loop_until_quit`，不靠托盘图标，别改回 `run_event_loop`（它在窗口全关、托盘隐藏时会自己结束）。退出入口有两个：托盘菜单与面板空白处右键菜单的动作 24，编号在 `app.slint` 与 `panel_ui/menus.rs` 各写一遍。测试平台造不出托盘，图标的真实显隐只能真机验证（`tray.rs` 的图标在快照里也画不出来）。
+- 「打开所在位置」（动作 6）要选中的路径由 core 的 `library::location_to_reveal` 决定，app 只接线：快捷方式穿透到解析出的目标（定位到应用本体），解析失败、目标为空、目标不存在时退回 `.lnk` 自己；文件与文件夹是自身。解析要碰 COM 与磁盘，放进启动请求所在的那个后台线程，别在 `dispatch` 持借用的界面线程里做（2026-12-28）。行为测试在 `open_location_tests.rs`，靠假平台的 `launches` 记录断言 `/select,` 参数。
 
 ## 平台层（Win32）要点
 
 - 窗口不占任务栏/Alt+Tab 的现行方案：`WM_STYLECHANGING`+`SetWindowSubclass` 样式守卫 + "创建即落位"时序（winit 会按缓存整体重写 EXSTYLE，补写追不上；热区恢复复用存活窗口，不销毁重建）。取证日志 `[守卫]`/`[窗口] 新实体`。这类时序问题单测锁不住（快照环境没有 Shell 与事件循环）：改窗口样式、属主、显隐之后必须真机验证任务栏按钮与 Alt+Tab。
 - clippy `manual_dangling_ptr`：指针标记用 `std::ptr::without_provenance_mut(1)`，不许 `1 as *mut c_void`。
+- 应用库的扫描来源是开始菜单两级（递归收 `.lnk`）、桌面两级（只收顶层 `.lnk`）和 `shell:AppsFolder`；桌面快捷方式与开始菜单指向同一程序时在扫描层去重（开始菜单优先）。扫描主体 `scan_dirs` 的目录与解析器都是参数，测试用临时目录驱动，不在测试里取 known folder。新增来源要同步三处：`LibrarySource`、`scan_dirs`、面板侧的来源计数日志（`summarize_sources`）。
+- `IShellLinkW::GetPath` 取快捷方式目标要用默认标志（让 shell 展开环境变量），别用 `SLGP_RAWPATH`：Windows 自带程序的快捷方式目标写成 `%windir%\system32\cmd.exe`、`%comspec%`，原始写法拿去判断存在性永远是不存在，本机 42 条系统程序（命令提示符、PowerShell、任务管理器、各种管理工具）被整批判成失效，在添加窗口里既不显示也搜不到（2026-12-28）。验证 W3 当初数的「43 个失效」就是它，曾当成与本机吻合写进设计文档。失效条目在添加窗口里默认整条隐藏，"某个系统程序搜不到"先查失效判定。测试里用 `SetPath("%ComSpec%")` 加 `IPersistFile::Save` 就能造出目标带环境变量的真实 `.lnk`。
 - `GetWindowSubclass` 的静态导入在无 manifest 的测试二进制里报 `STATUS_ENTRYPOINT_NOT_FOUND`（SetWindowSubclass/DefSubclassProc 没问题）；守卫幂等标记用 SetPropW/GetPropW。
-- 动作类系统工具图标：Remix Icon line 版矢量数据（24×24）写在 common.slint，统一 `Theme.accent`；`SystemTool::ALL` 15 个工具执行层齐全，勾选集在设置 `enabled_tools`（设置页"系统工具"组）。
+- 动作类系统工具图标：Remix Icon line 版矢量数据（24×24）写在 common.slint，统一 `Theme.accent`；`SystemTool::ALL` 15 个工具执行层齐全，勾选集在设置 `enabled_tools`（设置页"系统工具"组）。这个向量的顺序就是系统工具分页里的显示顺序（拖动改它，`Settings::move_tool`），新勾选的排在末尾；工具页的勾选列表仍按 `SystemTool::ALL` 排。
 
 ## 提交
 

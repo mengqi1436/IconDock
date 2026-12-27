@@ -174,7 +174,7 @@ fn sample_layout(tab_bar: TabBarPos, icon_size: u32) -> Layout {
 
 /// 样例布局的"常用"分页换成 40 个条目：64 像素档、720 宽时是 5 行，多到网格要滚动。
 /// 条目少的分页看不出滚动区的容器有没有被居中（内容不超过视口时偏移恰好是 0）
-fn sample_layout_many(tab_bar: TabBarPos, icon_size: u32) -> Layout {
+pub(super) fn sample_layout_many(tab_bar: TabBarPos, icon_size: u32) -> Layout {
     let mut layout = sample_layout(tab_bar, icon_size);
     let mut ids = IdGenerator::new();
     let tab = layout.tabs[0].id.clone();
@@ -187,7 +187,7 @@ fn sample_layout_many(tab_bar: TabBarPos, icon_size: u32) -> Layout {
 }
 
 /// 样例扫描结果：几条还没加入任何分页的应用库条目，搜索时才会出现。
-fn sample_scan() -> Vec<ScannedTarget> {
+pub(super) fn sample_scan() -> Vec<ScannedTarget> {
     let url = |name: &str, url: &str| ScannedTarget {
         target: Target::Url {
             url: url.to_owned(),
@@ -367,7 +367,7 @@ pub(super) fn fill_icons_with(
 }
 
 /// 切到某个标签。切分页会重新发起图标提取，结果回不来，所以要补填。
-fn select_tab(app: &App, index: i32, skip: &[&str]) {
+pub(super) fn select_tab(app: &App, index: i32, skip: &[&str]) {
     app.invoke_tab_selected(index);
     fill_icons(skip);
 }
@@ -456,7 +456,7 @@ pub(super) const PROPS_HEIGHT: u32 = 396;
 ///
 /// 渲染用的是带透明通道的画布，画完再合成到一层背景上。背景取 Mica 的大致亮度
 /// （真实颜色随壁纸变化，这里只求观感接近），四周再留一圈桌面色，圆角和边框才看得出。
-fn snapshot(
+pub(super) fn snapshot(
     window: &MinimalSoftwareWindow,
     name: &str,
     light: bool,
@@ -547,12 +547,12 @@ pub(super) fn write_png(
 }
 
 /// 一块区域里给定位置的那个像素（坐标是面板内的，不含边距）。
-fn pixel_at(buffer: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32) -> Rgb8Pixel {
+pub(super) fn pixel_at(buffer: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32) -> Rgb8Pixel {
     buffer.as_slice()[((y + MARGIN) * buffer.width() + x + MARGIN) as usize]
 }
 
 /// 一块区域里满足条件的像素数（坐标是面板内的，不含边距）。
-fn count_pixels(
+pub(super) fn count_pixels(
     buffer: &SharedPixelBuffer<Rgb8Pixel>,
     x0: u32,
     y0: u32,
@@ -909,7 +909,7 @@ fn render_panel_snapshots() {
         );
         // 另外三页各出一张：页码由 Rust 写入，四页叠在内容区的同一位置。
         // 气泡里只有勾选框、开关打开态与色卡的强调色点用到蓝，数蓝像素就能分清停在哪一页：
-        // 主题页没有蓝，配色页十二张卡各一个强调色点，通用页一个开关，工具页九个勾选框
+        // 主题页没有蓝，配色页十二张卡各一个强调色点，通用页两个开关，工具页九个勾选框
         let accent =
             |shot: &SharedPixelBuffer<Rgb8Pixel>| count_pixels(shot, 376, 60, 712, 436, is_accent);
         let theme_page = accent(&shot);
@@ -940,12 +940,35 @@ fn render_panel_snapshots() {
             PANEL_HEIGHT,
         );
         let general_accent = accent(&general);
-        // 一个打开的开关：一块蓝加一个白圆点。配色页的蓝像素数与这里挨得很近（三百多对五百），
-        // 所以再看蓝底上有没有白点把它分开
+        // 两个打开的开关（开机自启、托盘图标）：各一块蓝加一个白圆点，各约五百蓝、二百三十白。
+        // 配色页的蓝像素数与一个开关挨得很近（三百多对五百），所以再看蓝底上有没有白点把它分开
         let general_white = count_white_in_accent(&general, 376, 60, 712, 436);
         assert!(
-            (300..1500).contains(&general_accent) && general_white >= 50,
-            "通用页应当只有一个打开的开关，实际 {general_accent} 蓝、{general_white} 蓝底白点"
+            (800..1500).contains(&general_accent) && general_white >= 400,
+            "通用页应当有两个打开的开关，实际 {general_accent} 蓝、{general_white} 蓝底白点"
+        );
+        // 托盘图标在第二行：轨道在面板坐标 x 660..697、y 246..267，默认开着
+        let tray_switch = count_pixels(&general, 650, 236, 706, 276, is_accent);
+        assert!(
+            tray_switch >= 450,
+            "通用页第二行应当是打开的托盘图标开关，实际 {tray_switch} 个蓝像素"
+        );
+        // 关掉托盘图标：这一行的开关熄灭，开机自启那一行不受影响
+        app.invoke_settings_tray_icon_changed(false);
+        advance_clock();
+        let tray_off = snapshot(
+            &windows.main,
+            "18b-settings-general-tray-off-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        let off_switch = count_pixels(&tray_off, 650, 236, 706, 276, is_accent);
+        assert_eq!(off_switch, 0, "关掉托盘图标后第二行的开关不该再有蓝");
+        let autostart_switch = count_pixels(&tray_off, 650, 170, 706, 212, is_accent);
+        assert!(
+            autostart_switch >= 450,
+            "关掉托盘图标不该影响开机自启的开关，实际 {autostart_switch} 个蓝像素"
         );
         app.set_settings_page(3);
         let tools = snapshot(
@@ -1227,6 +1250,49 @@ fn render_panel_snapshots() {
         );
     }
 
+    // 场景五之二：分页空白处的右键菜单，末尾是一条分隔线和"退出 IconDock"。
+    // 托盘图标可以在设置里关掉，关掉之后这里是唯一的退出入口。菜单底断言是深色值，主题显式深色
+    {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let settings = Settings {
+            theme: icondock_core::model::Theme::Dark,
+            ..Settings::default()
+        };
+        let (_app, windows, _) = build_panel(
+            dir.path(),
+            &sample_layout(TabBarPos::Top, 64),
+            &settings,
+            &sample_scan(),
+        );
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        fill_icons(&[]);
+        // 右键按在网格下方的空白处，菜单的左上角就落在这里
+        let pos = slint::LogicalPosition::new(100.0, 400.0);
+        let button = slint::platform::PointerEventButton::Right;
+        for pressed in [true, false] {
+            let event = if pressed {
+                slint::platform::WindowEvent::PointerPressed {
+                    position: pos,
+                    button,
+                }
+            } else {
+                slint::platform::WindowEvent::PointerReleased {
+                    position: pos,
+                    button,
+                }
+            };
+            windows.main.dispatch_event(event);
+        }
+        let shot = snapshot(
+            &windows.main,
+            "13-blank-context-menu",
+            false,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        assert_blank_menu_at(&shot);
+    }
+
     // 场景六：关机前的确认框，应当在面板正中。确认框的边线断言是深色值，
     // 主题显式深色
     {
@@ -1402,6 +1468,46 @@ fn assert_context_menu_at(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     is_panel(left + 202, top + 4, "菜单右缘之外");
     // 十行加两条分隔线，上下各留 4：菜单高 278
     is_panel(left + 100, top + 284, "菜单下缘之外");
+}
+
+/// 分页空白处的右键菜单：左缘落在右键按下的 x 上，末尾是一条分隔线和"退出 IconDock"。
+/// 托盘图标在设置里关掉之后这里是唯一的退出入口，所以退出项在不在要锁住。
+/// 取样点避开行里的文字，也避开四个圆角
+fn assert_blank_menu_at(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
+    // 右键按在面板 (100, 400)。菜单高 129，从这里起放不下，贴着面板下缘：
+    // 外框落在 x 100..295、y 391..519，分隔线在 y 483
+    let near = |x: u32, y: u32, want: [u8; 3], what: &str| {
+        let p = pixel_at(buffer, x, y);
+        assert!(
+            p.r.abs_diff(want[0]) <= 3 && p.g.abs_diff(want[1]) <= 3 && p.b.abs_diff(want[2]) <= 3,
+            "({x},{y}) 处应当是{what}，实际 ({},{},{})",
+            p.r,
+            p.g,
+            p.b
+        );
+    };
+    const MENU: [u8; 3] = [0x3a, 0x3a, 0x3c];
+    const LINE: [u8; 3] = [0x51, 0x51, 0x55];
+    // 沿菜单靠右的一列从上往下：边框、三行的底、分隔线、退出一行的底、边框
+    near(100, 500, LINE, "空白菜单的左边框");
+    near(295, 500, LINE, "空白菜单的右边框");
+    near(270, 391, LINE, "空白菜单的上边框");
+    near(270, 420, MENU, "空白菜单的底");
+    near(270, 483, LINE, "退出 IconDock 上方的分隔线");
+    near(270, 500, MENU, "退出 IconDock 那一行的底");
+    near(270, 519, LINE, "空白菜单的下边框");
+    // 面板底的亮度是 40：右缘之外应当回到它
+    let outside = pixel_at(buffer, 300, 500);
+    assert!(
+        (36..44).contains(&outside.r),
+        "菜单右缘之外 (300,500) 应当是面板底，实际 ({},{},{})",
+        outside.r,
+        outside.g,
+        outside.b
+    );
+    // 退出是普通项，不是蓝色的强调项
+    let blue = count_pixels(buffer, 100, 391, 296, 520, is_accent);
+    assert_eq!(blue, 0, "空白菜单里不该有强调色，实际 {blue} 个蓝像素");
 }
 
 /// 独立窗口的"窗框"：底色跟得上主题，标题文字在顶部那一条里。
@@ -1605,6 +1711,104 @@ fn 拖动第二行的条目时落点按真实位置算() {
     expected.extend_from_slice(&before[9..]);
     expected.push(before[8].clone());
     assert_eq!(order(), expected, "原来在下标 8 的条目应当被挪到末尾");
+}
+
+/// 系统分页按真实手势拖动（按下、越过阈值、挪到第一格、松手）之后：第 0 格换成"重启"的
+/// 矢量图标，拖动状态也收干净。动作类工具的图标是 Theme.accent 画的线条，快照里数强调蓝像素；
+/// 拖动前第 0 格是"此电脑"的假图标色块，没有蓝。锁住"松手后条目真的停在新位置"，不只是数据改了。
+///
+/// 复位的断言走真实手势才成立：界面在松手回调里复位 `drag-active` 与指示线，而回调里调用的
+/// `entry-dropped` 会重建行模型，发出回调的那一行随之被释放，之后再回头给根属性赋值会被整条
+/// 跳过。所以复位必须写在调用 `entry-dropped` 之前
+#[test]
+fn 系统分页拖动后第0格显示重启的矢量图标() {
+    use super::grid::{CELL_NAME_AREA, GRID_PAD, GRID_SP, TAB_BAR_H};
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows, _) = build_panel(
+        dir.path(),
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings::default(),
+        &sample_scan(),
+    );
+    show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+    let before = snapshot(
+        &windows.main,
+        "28-system-tab-before-tool-drag",
+        false,
+        PANEL_WIDTH,
+        PANEL_HEIGHT,
+    );
+    // 第 0 格图标区域：图标 64px 从 (GRID_PAD, TAB_BAR_H + GRID_PAD) 起，
+    // 探针取内缩后的中心区域 (28,80)..(76,128)，避开边缘抗锯齿与下方的名称文字
+    let blue_before = count_pixels(&before, 28, 80, 76, 128, is_accent);
+    assert_eq!(
+        blue_before, 0,
+        "拖动前第 0 格是\"此电脑\"的假图标色块，不该有强调蓝，实际 {blue_before} 个"
+    );
+    // 落在第 0 格的指示线：竖线 3 像素宽，画在第 0 格左边界上（x 12..15），高度到名称区上沿
+    let indicator =
+        |shot: &SharedPixelBuffer<Rgb8Pixel>| count_pixels(shot, 11, 76, 17, 144, is_accent);
+    assert_eq!(indicator(&before), 0, "拖动前不该有指示线");
+
+    // 按真实手势把"重启"（默认末位，第二行第一格）拖到第 0 格
+    let icon = 64.0f32;
+    let step = icon + GRID_SP;
+    let at = |col: f32, row: f32| {
+        slint::LogicalPosition::new(
+            GRID_PAD + col * step + icon / 2.0,
+            TAB_BAR_H + GRID_PAD + row * (icon + CELL_NAME_AREA + GRID_SP) + icon / 2.0,
+        )
+    };
+    let left = slint::platform::PointerEventButton::Left;
+    let send = |event: slint::platform::WindowEvent| windows.main.dispatch_event(event);
+    let start = at(0.0, 1.0);
+    let target = at(0.0, 0.0);
+    send(slint::platform::WindowEvent::PointerPressed {
+        position: start,
+        button: left,
+    });
+    // 挪出 6 像素的拖动阈值，才算开始拖动
+    send(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(start.x + 10.0, start.y),
+    });
+    send(slint::platform::WindowEvent::PointerMoved { position: target });
+    assert!(
+        app.get_drag_active(),
+        "拖着的时候 drag-active 应当为真，否则后面的复位断言什么也证明不了"
+    );
+    assert!(app.get_drag_indicator_visible(), "拖着的时候指示线应当可见");
+
+    send(slint::platform::WindowEvent::PointerReleased {
+        position: target,
+        button: left,
+    });
+
+    let after = snapshot(
+        &windows.main,
+        "29-system-tab-after-tool-drag",
+        false,
+        PANEL_WIDTH,
+        PANEL_HEIGHT,
+    );
+    let blue_after = count_pixels(&after, 28, 80, 76, 128, is_accent);
+    assert!(
+        blue_after >= 30,
+        "第 0 格应当显示\"重启\"的强调色矢量图标，实际 {blue_after} 个蓝像素"
+    );
+    // 笔画上的一个纯色点（圆环顶部横笔的中心，坐标由出图后按 PNG 实测）
+    assert!(
+        is_accent(pixel_at(&after, 52, 96)),
+        "重启图标笔画上 (52,96) 应当是强调色，实际 {:?}",
+        pixel_at(&after, 52, 96)
+    );
+    // 松手后拖动状态收干净：指示线撤掉，drag-active 复位（不复位的话下一次单击会被当成拖动放手）
+    assert!(!app.get_drag_indicator_visible(), "松手后指示线应当撤掉");
+    assert_eq!(indicator(&after), 0, "松手后面板上不该再留着指示线");
+    assert!(
+        !app.get_drag_active(),
+        "松手后 drag-active 应当复位，否则下一次单击会被当成拖动放手"
+    );
 }
 
 /// 添加窗口里每一项的序号是它在筛选结果里的位置：点击时逻辑侧拿它去查筛选结果。

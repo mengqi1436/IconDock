@@ -923,6 +923,10 @@ pub struct Settings {
     /// 全屏例外名单：这些前台进程即使全屏也不暂停热区与热键
     pub fullscreen_exclusions: Vec<String>,
     pub autostart: bool,
+    /// 是否在通知区域显示托盘图标。必须带默认值而且默认是开：0.1.1 及更早的
+    /// settings.json 没有这个字段，那时托盘图标总是显示的
+    #[serde(default = "tray_icon_by_default")]
+    pub tray_icon: bool,
     pub auto_update: bool,
     /// 退出时是否恢复桌面图标（开关本身是"隐藏桌面图标"）
     pub hide_desktop_icons: bool,
@@ -949,6 +953,7 @@ impl Default for Settings {
             hotzone_primary_only: false,
             fullscreen_exclusions: Vec::new(),
             autostart: true,
+            tray_icon: true,
             auto_update: true,
             hide_desktop_icons: false,
             library_filter_enabled: true,
@@ -959,6 +964,11 @@ impl Default for Settings {
                 .collect(),
         }
     }
+}
+
+/// `Settings::tray_icon` 在文件里缺这个字段时的取值。
+fn tray_icon_by_default() -> bool {
+    true
 }
 
 impl Settings {
@@ -974,34 +984,34 @@ impl Settings {
         self.enabled_tools.contains(&tool)
     }
 
-    /// 勾选或取消一项系统工具。列表始终保持与 [`SystemTool::ALL`] 相同的顺序，
-    /// 这样序列化结果稳定，diff 干净。
+    /// 勾选或取消一项系统工具。`enabled_tools` 向量本身就是系统工具分页里
+    /// 从左到右、从上到下的显示顺序：新勾选的工具追加到末尾，取消勾选移除后
+    /// 其余工具的相对顺序不动。
+    /// 0.1.1 及更早保存的列表是枚举顺序的子集，原样显示即为兼容。
     pub fn set_tool_enabled(&mut self, tool: SystemTool, enabled: bool) {
         if enabled {
-            if self.enabled_tools.contains(&tool) {
-                return;
-            }
-            // 插到 ALL 顺序里下一个已启用工具之前，保持整体有序。
-            // 列表里没有重复项（上面已经排除了"已启用"），所以这里写 `>` 与写 `>=` 效果相同，
-            // 变异测试里这两个的互换杀不死
-            let tool_index = SystemTool::ALL
-                .iter()
-                .position(|t| *t == tool)
-                .expect("工具必在 ALL 里");
-            let position = self.enabled_tools.iter().position(|t| {
-                SystemTool::ALL
-                    .iter()
-                    .position(|x| *x == *t)
-                    .expect("启用列表里的工具必在 ALL 里")
-                    > tool_index
-            });
-            match position {
-                Some(index) => self.enabled_tools.insert(index, tool),
-                None => self.enabled_tools.push(tool),
+            // 已启用时不动，避免重复项
+            if !self.enabled_tools.contains(&tool) {
+                self.enabled_tools.push(tool);
             }
         } else {
             self.enabled_tools.retain(|t| *t != tool);
         }
+    }
+
+    /// 拖动排序：把一项已勾选的工具移到 `to_index`。语义与
+    /// [`icondock_core::layout_ops::move_entry`](crate::layout_ops::move_entry) 完全相同：
+    /// 先把该项从向量里移除，再 `insert(min(to_index, 移除后的长度))`，越界贴着末尾。
+    /// 工具没勾选时什么都不做返回 `false`；顺序没变（落回原位）也返回 `false`，
+    /// 变了返回 `true`（调用方只在 `true` 时保存设置）。
+    pub fn move_tool(&mut self, tool: SystemTool, to_index: usize) -> bool {
+        let Some(from) = self.enabled_tools.iter().position(|t| *t == tool) else {
+            return false;
+        };
+        self.enabled_tools.remove(from);
+        let to = to_index.min(self.enabled_tools.len());
+        self.enabled_tools.insert(to, tool);
+        from != to
     }
 }
 
@@ -1226,23 +1236,32 @@ mod tests {
     }
 
     #[test]
-    fn settings_tool_toggle_keeps_all_order() {
+    fn settings_tool_toggle_appends_new_tool_at_the_end() {
         let mut settings = Settings::default();
         assert!(!settings.is_tool_enabled(SystemTool::Logoff));
         settings.set_tool_enabled(SystemTool::Logoff, true);
         assert!(settings.is_tool_enabled(SystemTool::Logoff));
-        // 插入后仍然按 ALL 的顺序排列
-        let in_all_order = settings.enabled_tools.windows(2).all(|pair| {
-            SystemTool::ALL.iter().position(|t| *t == pair[0])
-                < SystemTool::ALL.iter().position(|t| *t == pair[1])
-        });
-        assert!(
-            in_all_order,
-            "启用列表要保持 ALL 的顺序：{:?}",
-            settings.enabled_tools
+        // 新勾选的工具追加到末尾：enabled_tools 就是分页里的显示顺序，
+        // 顺序跟着用户勾选的先后走，不再回 ALL 的位置
+        let as_keys: Vec<&'static str> =
+            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
+        assert_eq!(
+            as_keys,
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "task_manager",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+                "logoff",
+            ]
         );
 
-        // 再启用一项排在更后面的工具：按 ALL 顺序插到末尾
+        // 再启用一项 ALL 里排在更前面的工具：仍然追加到末尾
         settings.set_tool_enabled(SystemTool::Hibernate, true);
         let as_keys: Vec<&'static str> =
             settings.enabled_tools.iter().map(|t| t.as_key()).collect();
@@ -1274,24 +1293,38 @@ mod tests {
             1
         );
 
-        // 取消
+        // 取消勾选：其余工具的相对顺序不动
         settings.set_tool_enabled(SystemTool::Logoff, false);
         settings.set_tool_enabled(SystemTool::Hibernate, false);
-        assert!(!settings.is_tool_enabled(SystemTool::Logoff));
-        assert!(!settings.is_tool_enabled(SystemTool::Hibernate));
+        let as_keys: Vec<&'static str> =
+            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
+        assert_eq!(
+            as_keys,
+            vec![
+                "this_pc",
+                "recycle_bin",
+                "settings",
+                "control_panel",
+                "task_manager",
+                "lock",
+                "sleep",
+                "shutdown",
+                "reboot",
+            ]
+        );
         // 取消一个本来就没启用的也不出错
         settings.set_tool_enabled(SystemTool::Run, false);
         assert!(!settings.is_tool_enabled(SystemTool::Run));
     }
 
     #[test]
-    fn settings_tool_toggle_reinserts_in_all_order() {
+    fn settings_tool_reenable_appends_to_the_end() {
         let keys = |settings: &Settings| -> Vec<&'static str> {
             settings.enabled_tools.iter().map(|t| t.as_key()).collect()
         };
         let mut settings = Settings::default();
 
-        // 取消一个排在中间的工具再勾回来：要插回原来的位置，不能追加到末尾
+        // 取消一个排在中间的工具再勾回来：追加到末尾，不插回原位置
         settings.set_tool_enabled(SystemTool::TaskManager, false);
         settings.set_tool_enabled(SystemTool::TaskManager, true);
         assert_eq!(
@@ -1301,33 +1334,112 @@ mod tests {
                 "recycle_bin",
                 "settings",
                 "control_panel",
-                "task_manager",
                 "lock",
                 "sleep",
                 "shutdown",
                 "reboot",
+                "task_manager",
             ]
         );
 
-        // 勾选一个排在所有已启用工具之前的：插到最前面
+        // 再勾一个 ALL 里排在最前面的：还是追加到末尾
         settings.set_tool_enabled(SystemTool::ThisPc, false);
         settings.set_tool_enabled(SystemTool::Logoff, true);
         settings.set_tool_enabled(SystemTool::ThisPc, true);
         assert_eq!(
             keys(&settings),
             vec![
-                "this_pc",
                 "recycle_bin",
                 "settings",
                 "control_panel",
-                "task_manager",
                 "lock",
                 "sleep",
                 "shutdown",
                 "reboot",
+                "task_manager",
                 "logoff",
+                "this_pc",
             ]
         );
+    }
+
+    #[test]
+    fn move_tool_reorders_with_move_entry_semantics() {
+        let keys = |settings: &Settings| -> Vec<&'static str> {
+            settings.enabled_tools.iter().map(|t| t.as_key()).collect()
+        };
+        // 造一份指定顺序的设置：列表顺序即分页显示顺序
+        let with_order = |order: &[SystemTool]| Settings {
+            enabled_tools: order.to_vec(),
+            ..Settings::default()
+        };
+        let four = [
+            SystemTool::ThisPc,
+            SystemTool::TaskManager,
+            SystemTool::Shutdown,
+            SystemTool::Reboot,
+        ];
+
+        // 向前移：reboot 挪到最前
+        let mut settings = with_order(&four);
+        assert!(settings.move_tool(SystemTool::Reboot, 0));
+        assert_eq!(
+            keys(&settings),
+            vec!["reboot", "this_pc", "task_manager", "shutdown"]
+        );
+
+        // 向后移：与 move_entry 同语义（先移除再插入），a 移到下标 3 → [b,c,d,a]
+        let mut settings = with_order(&four);
+        assert!(settings.move_tool(SystemTool::ThisPc, 3));
+        assert_eq!(
+            keys(&settings),
+            vec!["task_manager", "shutdown", "reboot", "this_pc"]
+        );
+
+        // 越界贴着末尾
+        let mut settings = with_order(&four);
+        assert!(settings.move_tool(SystemTool::ThisPc, 99));
+        assert_eq!(
+            keys(&settings),
+            vec!["task_manager", "shutdown", "reboot", "this_pc"]
+        );
+
+        // 移动没勾选的工具：什么都不改，返回 false
+        let mut settings = with_order(&four);
+        assert!(!settings.move_tool(SystemTool::Hibernate, 0));
+        assert_eq!(
+            keys(&settings),
+            vec!["this_pc", "task_manager", "shutdown", "reboot"]
+        );
+
+        // 落回原位：顺序没变，返回 false
+        let mut settings = with_order(&four);
+        assert!(!settings.move_tool(SystemTool::Shutdown, 2));
+        assert_eq!(
+            keys(&settings),
+            vec!["this_pc", "task_manager", "shutdown", "reboot"]
+        );
+
+        // 只有一项时怎么移都不变
+        let mut settings = with_order(&[SystemTool::ThisPc]);
+        assert!(!settings.move_tool(SystemTool::ThisPc, 0));
+        assert!(!settings.move_tool(SystemTool::ThisPc, 5));
+        assert_eq!(keys(&settings), vec!["this_pc"]);
+    }
+
+    #[test]
+    fn settings_round_trip_keeps_tool_order() {
+        let mut settings = Settings::default();
+        // 拖出一个与枚举顺序不同的顺序：reboot 挪到最前、task_manager 挪到末尾
+        assert!(settings.move_tool(SystemTool::Reboot, 0));
+        assert!(settings.move_tool(SystemTool::TaskManager, 99));
+        let json = serde_json::to_string(&settings).expect("序列化不应失败");
+        let again: Settings = serde_json::from_str(&json).expect("往返应当能解析");
+        assert_eq!(
+            again.enabled_tools, settings.enabled_tools,
+            "顺序应当原样往返"
+        );
+        assert_eq!(again, settings);
     }
 
     #[test]
@@ -1831,6 +1943,29 @@ mod tests {
             serde_json::to_string(&ColorFamily::Purple).unwrap(),
             "\"purple\""
         );
+    }
+
+    #[test]
+    fn tray_icon_is_shown_by_default_and_when_the_field_is_missing() {
+        // 0.1.1 及更早的 settings.json 没有 tray_icon 字段：缺了它按"显示"处理，
+        // 老用户升级后托盘图标不会凭空消失，其余设置也不受影响
+        let defaults = Settings::default();
+        assert!(defaults.tray_icon, "默认显示托盘图标");
+        let mut value = serde_json::to_value(&defaults).expect("序列化不应失败");
+        value
+            .as_object_mut()
+            .expect("Settings 应当序列化为对象")
+            .remove("tray_icon");
+        let settings: Settings = serde_json::from_value(value).expect("缺 tray_icon 也能解析");
+        assert!(settings.tray_icon, "缺字段时应当按显示处理");
+        assert_eq!(settings, defaults, "缺字段时其余设置不变");
+        // 关掉之后能原样存取
+        let mut hidden = defaults;
+        hidden.tray_icon = false;
+        let text = serde_json::to_string(&hidden).expect("序列化不应失败");
+        assert!(text.contains("\"tray_icon\":false"), "{text}");
+        let loaded: Settings = serde_json::from_str(&text).expect("往返不应失败");
+        assert!(!loaded.tray_icon);
     }
 
     #[test]

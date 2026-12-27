@@ -144,3 +144,31 @@ fn 扫描线程带回的表覆盖全部扫描条目且与现算一致() {
     assert!(table[&dead], "指向不存在路径的快捷方式应判失效");
     assert!(!table[&appx], "扫描里有的商店应用应判有效");
 }
+
+/// 扫描日志里的来源分布：两级开始菜单合并计数，商店应用与桌面各算各的，顺序固定。
+#[test]
+fn 扫描日志按来源计数() {
+    let entry = |name: &str, source| ScannedTarget {
+        target: Target::Url {
+            url: format!("https://example.com/{name}"),
+            display: Display::default(),
+        },
+        name: name.to_owned(),
+        source,
+    };
+    assert_eq!(
+        super::summarize_sources(&[]),
+        "开始菜单 0、商店应用 0、桌面 0"
+    );
+    let scan = vec![
+        entry("a", LibrarySource::UserStartMenu),
+        entry("b", LibrarySource::CommonStartMenu),
+        entry("c", LibrarySource::CommonStartMenu),
+        entry("d", LibrarySource::AppsFolder),
+        entry("e", LibrarySource::Desktop),
+    ];
+    assert_eq!(
+        super::summarize_sources(&scan),
+        "开始菜单 3、商店应用 1、桌面 1"
+    );
+}

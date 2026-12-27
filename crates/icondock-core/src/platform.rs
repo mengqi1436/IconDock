@@ -47,6 +47,8 @@ pub enum LibrarySource {
     UserStartMenu,
     /// 所有用户共用的开始菜单
     CommonStartMenu,
+    /// 用户桌面与公共桌面顶层的快捷方式（不递归：桌面文件夹里的东西不是桌面图标）
+    Desktop,
     /// `shell:AppsFolder` 里的打包应用
     AppsFolder,
 }
@@ -124,11 +126,12 @@ pub struct DataDirs {
 pub trait Platform: Send + Sync {
     // ---- 应用库 ----
 
-    /// 扫描开始菜单的用户级与系统级目录，再加 `shell:AppsFolder`。耗时有几百毫秒，
-    /// 调用方放到后台线程。
+    /// 扫描开始菜单的用户级与系统级目录、用户桌面与公共桌面顶层的快捷方式，
+    /// 再加 `shell:AppsFolder`。桌面快捷方式与开始菜单快捷方式指向同一程序时只留
+    /// 开始菜单那份。耗时有几百毫秒，调用方放到后台线程。
     fn scan_library(&self) -> PlatformResult<Vec<ScannedTarget>>;
 
-    /// 解析快捷方式的目标路径。
+    /// 解析快捷方式的目标路径，目标里的环境变量按当前进程的环境展开。
     ///
     /// 返回 `Ok(None)` 表示这个快捷方式的目标为空，例如 MSI 广告快捷方式，它们不判失效。
     /// 快捷方式文件本身不存在时返回 [`PlatformError::NotFound`]。

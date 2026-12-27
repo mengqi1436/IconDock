@@ -9,7 +9,7 @@ import { EdgeHotzone } from "edge_zone.slint";
 import {
     Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch, ToolOption,
     ThemedButton, PlusIcon, SearchIcon, TextInputField, MenuEntry, ContextMenu,
-    SystemToolIcon, MenuIcon,
+    SystemToolIcon, MenuIcon, ScrollBar,
 } from "common.slint";
 import { AddWindow } from "add_window.slint";
 import { PropsWindow } from "props_window.slint";
@@ -472,6 +472,7 @@ export component App inherits Window {
     in property <[FamilySwatch]> color-families;
     in-out property <int> settings-color-family;
     in-out property <bool> settings-autostart;
+    in-out property <bool> settings-tray-icon;
     in-out property <bool> settings-hide-icons;
     // 热键行的显示组合；默认值与设置的默认组合一致，快照与文档截图不走生产组装也有合理显示
     in-out property <bool> settings-hotkey-recording;
@@ -481,6 +482,7 @@ export component App inherits Window {
     callback settings-theme-changed(int);
     callback settings-family-changed(int);
     callback settings-autostart-changed(bool);
+    callback settings-tray-icon-changed(bool);
     callback settings-hide-icons-changed(bool);
     callback settings-icon-size-changed(int);
     // 气泡打开时通知 Rust：点外面自动关掉的那条关闭路感知不到，重开即"上次录制已结束"
@@ -742,9 +744,10 @@ export component App inherits Window {
 
             // 三个右键菜单都是自绘的弹出卡片：界面库自带的菜单不跟随主题。
             // 放不下时贴着内容区的边
-            // 分页空白处（添加 / 按名称排序 / 新建分页）。
-            // 动作编号 21–23 是这个菜单专用的：它不经 Rust 就弹出，分派时不能依赖
-            // "上次右键的是谁"（编号定义在 panel_ui/menus.rs）
+            // 分页空白处（添加 / 按名称排序 / 新建分页 / 退出）。
+            // 动作编号 21–24 是这个菜单专用的：它不经 Rust 就弹出，分派时不能依赖
+            // "上次右键的是谁"（编号定义在 panel_ui/menus.rs）。
+            // 退出不只在托盘菜单：设置里可以把托盘图标关掉，关掉之后从这里退出
             blank-menu := ContextMenu {
                 x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
                 y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
@@ -752,6 +755,8 @@ export component App inherits Window {
                     { title: "添加", action: 21, enabled: true, checked: false, line: false },
                     { title: "按名称排序", action: 22, enabled: true, checked: false, line: false },
                     { title: "新建分页", action: 23, enabled: true, checked: false, line: false },
+                    { title: "", action: 0, enabled: false, checked: false, line: true },
+                    { title: "退出 IconDock", action: 24, enabled: true, checked: false, line: false },
                 ];
                 picked(act) => { root.menu-action(act); }
             }
@@ -814,17 +819,23 @@ export component App inherits Window {
                 height: 100%;
                 visible: root.search-query == "";
 
+                // 内容高度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
+                // 下面这个视口是手算坐标的 Rectangle，不算数。不写的话 content-height
+                // 恒等于自身高度，滚轮与拖动都被当成无事可做。
+                // 取值是"行总高"与视口高的较大者：内容不满一屏时不该滚
+                content-height: Math.max(flick.height,
+                    2 * root.grid-pad + root.rows.length
+                        * (root.icon-size * 1px + root.cell-name-area + root.grid-gap));
+
                 // viewport 容器：拖动浮层、指示线与网格同一坐标系，换算只在此一处。
-                // 高度取"行总高"与视口高的较大者；行坐标手写（显式 y/height），避免布局循环。
+                // 高度跟着 content-height 走；行坐标手写（显式 y/height），避免布局循环。
                 // x、y 必须写：只给尺寸的容器会被摆在视口正中，条目多到要滚动时上下各溢出一半，
                 // 第一行就被标签栏挡住了
                 viewport := Rectangle {
                     x: 0;
                     y: 0;
                     width: flick.width;
-                    height: Math.max(flick.height,
-                        2 * root.grid-pad + root.rows.length
-                            * (root.icon-size * 1px + root.cell-name-area + root.grid-gap));
+                    height: flick.content-height;
 
                     // 空白区域（行之外）：右键弹空白菜单
                     blank-touch := TouchArea {
@@ -862,10 +873,12 @@ export component App inherits Window {
                             name-area: root.cell-name-area;
                             activated(id) => {
                                 if (root.drag-active) {
-                                    // 拖动放手：提交落点（Rust 侧按记录的指示下标执行移动）
-                                    root.entry-dropped(id);
+                                    // 拖动放手：提交落点（Rust 侧按记录的指示下标执行移动）。
+                                    // 先收拖动状态再提交：提交会重建行模型，发出这个回调的格子
+                                    // 随之被释放，之后再回头给根属性赋值会被整条跳过
                                     root.drag-active = false;
                                     root.drag-indicator-visible = false;
+                                    root.entry-dropped(id);
                                 } else {
                                     root.entry-activated(id);
                                 }
@@ -909,6 +922,25 @@ export component App inherits Window {
                             opacity: 0.9;
                         }
                     }
+                }
+            }
+
+            // 常显滚动条：叠在网格右侧的内边距空白里（条目右缘之外），纵向与
+            // Flickable 对齐。网格几何常量不动，滚动条落进右边距的留白。
+            // visible 写在外层容器上与网格一起让位给搜索覆盖层；不写实例上——
+            // 实例上的 visible 会覆盖组件内"不足一屏整根不画"的条件
+            Rectangle {
+                visible: root.search-query == "";
+                x: parent.width - root.grid-pad;
+                y: 0;
+                width: 6px;
+                height: 100%;
+                ScrollBar {
+                    width: 100%;
+                    height: 100%;
+                    viewport-height: flick.height;
+                    content-height: flick.content-height;
+                    content-y: flick.content-y;
                 }
             }
 
@@ -1044,6 +1076,7 @@ export component App inherits Window {
         families: root.color-families;
         color-family <=> root.settings-color-family;
         autostart <=> root.settings-autostart;
+        tray-icon <=> root.settings-tray-icon;
         hide-icons <=> root.settings-hide-icons;
         icon-size: root.icon-size;
         tools: root.settings-tools;
@@ -1053,6 +1086,7 @@ export component App inherits Window {
         theme-picked(index) => { root.settings-theme-changed(index); }
         family-picked(index) => { root.settings-family-changed(index); }
         autostart-toggled(on) => { root.settings-autostart-changed(on); }
+        tray-icon-toggled(on) => { root.settings-tray-icon-changed(on); }
         hide-icons-toggled(on) => { root.settings-hide-icons-changed(on); }
         icon-size-picked(size) => { root.settings-icon-size-changed(size); }
         tool-toggled(key, on) => { root.settings-tool-toggled(key, on); }
@@ -1130,7 +1164,7 @@ export component DockTray inherits SystemTrayIcon {
     callback quit-requested();
     clicked => { root.tray-clicked(); }
 
-    // 常驻程序唯一的退出入口，所以试用版就要有
+    // 退出入口之一：托盘图标可以在设置里关掉，关掉之后从面板空白处的右键菜单退出
     Menu {
         MenuItem {
             title: "退出 IconDock";

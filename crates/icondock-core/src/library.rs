@@ -4,7 +4,7 @@
 //! 输出"应用库视图"。视图是纯数据：界面层拿它渲染"添加"窗口和搜索列表。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::model::{Layout, Target};
 use crate::platform::{LibrarySource, Platform, PlatformError, ScannedTarget};
@@ -227,6 +227,25 @@ pub fn is_target_invalid(
         Target::Appx { aumid, .. } => !known_aumids.contains(aumid.trim().to_lowercase().as_str()),
         Target::File { path, .. } | Target::Folder { path, .. } => !Path::new(path).exists(),
         Target::Url { .. } | Target::System { .. } => false,
+    }
+}
+
+/// "打开所在位置"要在资源管理器里选中的路径。
+///
+/// 快捷方式穿透到解析出的目标（定位到应用本体而不是 `.lnk` 自己）；
+/// 解析失败、目标为空、目标不存在时退回快捷方式自己。文件与文件夹就是自身。
+/// 商店应用、网址、系统工具没有磁盘路径，返回 `None`。
+pub fn location_to_reveal(target: &Target, platform: &dyn Platform) -> Option<PathBuf> {
+    match target {
+        Target::Lnk { path, .. } => {
+            let path = Path::new(path);
+            match platform.shortcut_target(path) {
+                Ok(Some(destination)) if destination.exists() => Some(destination),
+                _ => Some(path.to_path_buf()),
+            }
+        }
+        Target::File { path, .. } | Target::Folder { path, .. } => Some(PathBuf::from(path)),
+        Target::Appx { .. } | Target::Url { .. } | Target::System { .. } => None,
     }
 }
 
@@ -471,6 +490,130 @@ mod tests {
         };
         assert!(!is_target_invalid(&url, &empty, &platform));
         assert!(!is_target_invalid(&system, &empty, &platform));
+    }
+
+    #[test]
+    fn location_to_reveal_follows_existing_shortcut_target() {
+        let dir = tempfile::tempdir().expect("临时目录不应失败");
+        let target = touch(dir.path(), "app.exe");
+        let shortcut_path = dir.path().join("微信.lnk");
+        let platform = FakePlatform::new(FakeState {
+            shortcut_targets: HashMap::from([(shortcut_path.clone(), Some(target.clone()))]),
+            ..Default::default()
+        });
+        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
+        assert_eq!(
+            location_to_reveal(&shortcut, &platform),
+            Some(target),
+            "目标存在时应返回解析出的目标"
+        );
+    }
+
+    #[test]
+    fn location_to_reveal_falls_back_to_lnk_when_target_missing() {
+        let dir = tempfile::tempdir().expect("临时目录不应失败");
+        let shortcut_path = dir.path().join("失效.lnk");
+        let platform = FakePlatform::new(FakeState {
+            shortcut_targets: HashMap::from([(
+                shortcut_path.clone(),
+                Some(PathBuf::from("C:\\nowhere\\gone.exe")),
+            )]),
+            ..Default::default()
+        });
+        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
+        assert_eq!(
+            location_to_reveal(&shortcut, &platform),
+            Some(shortcut_path),
+            "目标不存在时退回快捷方式自己"
+        );
+    }
+
+    #[test]
+    fn location_to_reveal_falls_back_to_lnk_when_parse_fails() {
+        let dir = tempfile::tempdir().expect("临时目录不应失败");
+        let shortcut_path = dir.path().join("未配置.lnk");
+        // FakeState 里没有这条配置，shortcut_target 会报 NotFound
+        let platform = FakePlatform::new(FakeState::default());
+        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
+        assert_eq!(
+            location_to_reveal(&shortcut, &platform),
+            Some(shortcut_path),
+            "解析报错时退回快捷方式自己"
+        );
+    }
+
+    #[test]
+    fn location_to_reveal_falls_back_to_lnk_when_target_empty() {
+        let dir = tempfile::tempdir().expect("临时目录不应失败");
+        let shortcut_path = dir.path().join("广告.lnk");
+        let platform = FakePlatform::new(FakeState {
+            shortcut_targets: HashMap::from([(shortcut_path.clone(), None)]),
+            ..Default::default()
+        });
+        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
+        assert_eq!(
+            location_to_reveal(&shortcut, &platform),
+            Some(shortcut_path),
+            "目标为空（MSI 广告快捷方式）时退回快捷方式自己"
+        );
+    }
+
+    #[test]
+    fn location_to_reveal_returns_self_for_files_and_folders() {
+        let dir = tempfile::tempdir().expect("临时目录不应失败");
+        let platform = FakePlatform::new(FakeState::default());
+
+        let existing = touch(dir.path(), "说明.pdf");
+        let file = Target::File {
+            path: existing.to_str().expect("路径可显示").to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            location_to_reveal(&file, &platform),
+            Some(existing.clone()),
+            "文件返回自身路径"
+        );
+
+        let folder = Target::Folder {
+            path: dir.path().to_str().expect("路径可显示").to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            location_to_reveal(&folder, &platform),
+            Some(dir.path().to_path_buf()),
+            "文件夹返回自身路径"
+        );
+    }
+
+    #[test]
+    fn location_to_reveal_is_none_for_appx_url_and_system() {
+        let platform = FakePlatform::new(FakeState::default());
+        let appx = Target::Appx {
+            aumid: "Vendor.App_8wekyb3d8bbwe!App".to_owned(),
+            display: Display::default(),
+        };
+        let url = Target::Url {
+            url: "https://example.com".to_owned(),
+            display: Display::default(),
+        };
+        let system = Target::System {
+            tool: SystemTool::Lock,
+        };
+        assert_eq!(
+            location_to_reveal(&appx, &platform),
+            None,
+            "商店应用没有磁盘路径"
+        );
+        assert_eq!(
+            location_to_reveal(&url, &platform),
+            None,
+            "网址没有本地路径"
+        );
+        assert_eq!(
+            location_to_reveal(&system, &platform),
+            None,
+            "系统工具没有磁盘路径"
+        );
     }
 
     #[test]

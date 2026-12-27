@@ -8,6 +8,7 @@
 
 import {
     Theme, AddRow, ThemedButton, OptionChip, CloseIcon, CheckBox, TextInputField, SystemToolIcon,
+    ScrollBar,
 } from "common.slint";
 
 export component AddWindow inherits Window {
@@ -96,7 +97,7 @@ export component AddWindow inherits Window {
             background: Theme.border;
         }
 
-        VerticalLayout {
+        layout := VerticalLayout {
             y: 52px;
             width: 100%;
             height: parent.height - 52px;
@@ -166,13 +167,17 @@ export component AddWindow inherits Window {
             // 条目列表：行分组 + Flickable（与面板网格同一结构）。每行几个由 Rust 侧决定
             flick := Flickable {
                 vertical-stretch: 1;
+                // 内容高度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
+                // 下面这个视口是手算坐标的 Rectangle，不算数。不写的话 content-height 等于自身高度，
+                // 滚轮与拖动都被当成无事可做
+                content-height: Math.max(flick.height,
+                    2px + root.rows.length * (44px + Theme.space-4));
                 // x、y 必须写：只给尺寸的容器会被摆在视口正中，行数多时第一行被挤出可视区
                 Rectangle {
                     x: 0;
                     y: 0;
                     width: flick.width;
-                    height: Math.max(flick.height,
-                        2px + root.rows.length * (44px + Theme.space-4));
+                    height: flick.content-height;
 
                     for row[r] in root.rows: HorizontalLayout {
                         x: 0;
@@ -316,6 +321,18 @@ export component AddWindow inherits Window {
                     clicked => { root.add-selected-clicked(); }
                 }
             }
+        }
+
+        // 常显滚动条：画在列表区右缘外的内边距空白里（x 从内容区右缘起 6px），
+        // 条目右缘的选中勾号不能被它压住。纵向与列表区（flick）对齐：位置和高度
+        // 都从布局里取，行结构变了这里跟着变
+        ScrollBar {
+            x: parent.width - Theme.space-24;
+            y: layout.y + flick.y;
+            height: flick.height;
+            viewport-height: flick.height;
+            content-height: flick.content-height;
+            content-y: flick.content-y;
         }
 
         key-scope := FocusScope {

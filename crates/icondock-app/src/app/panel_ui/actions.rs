@@ -50,13 +50,11 @@ pub fn target_from_dropped(path: &Path, is_dir: bool) -> Option<Target> {
     }
 }
 
-/// 系统工具分页的内容：按 `SystemTool::ALL` 的顺序取设置里已勾选的工具（方案 4.6）。
+/// 系统工具分页的内容：直读设置里的 `enabled_tools`——这个向量本身就是分页
+/// 从左到右、从上到下的显示顺序（拖动排序改它）。0.1.1 及更早保存的配置
+/// 本来就是枚举顺序的子集，原样显示即为兼容。
 pub fn enabled_tools(settings: &Settings) -> Vec<SystemTool> {
-    SystemTool::ALL
-        .iter()
-        .copied()
-        .filter(|tool| settings.is_tool_enabled(*tool))
-        .collect()
+    settings.enabled_tools.clone()
 }
 
 /// 系统工具条目的界面 ID 前缀。带此前缀的条目点击/右键都按系统工具处理。
@@ -189,26 +187,19 @@ mod tests {
     }
 
     #[test]
-    fn 系统工具分页内容按设置勾选与固定顺序() {
+    fn 系统工具分页内容就是设置里的勾选顺序() {
         let mut settings = Settings::default();
-        // 默认九项，顺序与 ALL 一致
+        // 默认九项按枚举顺序：0.1.1 及更早保存的配置本来就是枚举顺序的子集
         let default_tools = enabled_tools(&settings);
         assert_eq!(default_tools.len(), 9);
-        let all_sorted: Vec<SystemTool> = SystemTool::ALL
-            .iter()
-            .copied()
-            .filter(|t| default_tools.contains(t))
-            .collect();
-        assert_eq!(default_tools, all_sorted);
         assert_eq!(default_tools[0], SystemTool::ThisPc);
         assert!(!default_tools.contains(&SystemTool::Hibernate));
 
-        // 勾选可选工具后出现在 ALL 顺序的位置上
+        // 分页内容直读设置：勾选的先后顺序就是显示顺序
         settings.set_tool_enabled(SystemTool::Hibernate, true);
         settings.set_tool_enabled(SystemTool::Run, true);
-        let tools = enabled_tools(&settings);
-        assert!(tools.contains(&SystemTool::Hibernate));
-        assert!(tools.contains(&SystemTool::Run));
+        assert_eq!(enabled_tools(&settings), settings.enabled_tools);
+        assert_eq!(enabled_tools(&settings).last(), Some(&SystemTool::Run));
         // 全取消后分页为空
         for tool in SystemTool::ALL {
             settings.set_tool_enabled(tool, false);

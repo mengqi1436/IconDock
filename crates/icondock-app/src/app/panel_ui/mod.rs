@@ -16,6 +16,8 @@
 
 mod actions;
 #[cfg(test)]
+mod add_scroll_tests;
+#[cfg(test)]
 mod click_debounce_tests;
 #[cfg(test)]
 mod close_request_tests;
@@ -23,13 +25,19 @@ mod close_request_tests;
 mod doc_shots;
 mod grid;
 #[cfg(test)]
+mod grid_scroll_tests;
+#[cfg(test)]
 mod grid_width_tests;
 #[cfg(test)]
 mod icon_queue_tests;
 mod icons;
 mod menus;
 #[cfg(test)]
+mod open_location_tests;
+#[cfg(test)]
 mod scan_invalid_tests;
+#[cfg(test)]
+mod scrollbar_tests;
 mod search_ui;
 #[cfg(test)]
 mod settings_sync_tests;
@@ -39,6 +47,10 @@ mod snapshots;
 mod swatch_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tool_reorder_tests;
+#[cfg(test)]
+mod tray_icon_tests;
 #[cfg(test)]
 mod tray_reentry_tests;
 
@@ -56,7 +68,9 @@ use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use icondock_core::layout_ops;
 use icondock_core::library::{self, LibraryInput, LibraryItem};
 use icondock_core::model::{self, Display, IdGenerator, Layout, Settings, SystemTool, Target};
-use icondock_core::platform::{LaunchRequest, Platform, PlatformResult, RgbaIcon, ScannedTarget};
+use icondock_core::platform::{
+    LaunchRequest, LibrarySource, Platform, PlatformResult, RgbaIcon, ScannedTarget,
+};
 use icondock_core::storage;
 
 use icondock_core::library::{EntryType, LibraryQuery, TypeFilter};
@@ -784,6 +798,11 @@ impl UiState {
                     st.scanning = false;
                     match result {
                         Ok((scan, table)) => {
+                            eprintln!(
+                                "[扫描] 应用库 {} 条（{}）",
+                                scan.len(),
+                                summarize_sources(&scan)
+                            );
                             st.scan_invalid = table;
                             st.apply_scan(scan);
                         }
@@ -854,6 +873,11 @@ impl UiState {
             Some(BlankMenuAction::OpenAddWindow) => return self.open_add_window(),
             Some(BlankMenuAction::SortByName) => return self.sort_current_tab(),
             Some(BlankMenuAction::NewTab) => return self.create_tab(),
+            Some(BlankMenuAction::Quit) => {
+                // 走 run 的正常出口：运行中标记与单实例锁都会收拾好
+                let _ = slint::quit_event_loop();
+                return;
+            }
             None => {}
         }
         match self.menu_ctx.clone() {
@@ -944,14 +968,14 @@ impl UiState {
                 let Some(target) = find_target(&self.layout, entry_id) else {
                     return;
                 };
-                let path = match &target {
-                    Target::Lnk { path, .. }
-                    | Target::File { path, .. }
-                    | Target::Folder { path, .. } => path.clone(),
-                    _ => return,
-                };
+                if !matches!(
+                    target,
+                    Target::Lnk { .. } | Target::File { .. } | Target::Folder { .. }
+                ) {
+                    return;
+                }
                 // Platform 没有专门的"打开所在位置"，用 explorer /select 经 launch 走系统。
-                // Windows 目录不一定在 C 盘，路径从系统环境变量取
+                // Windows 目录不一定在 C 盘，路径从系统环境变量取（只读环境变量，留在界面线程）
                 let Some(explorer) = actions::explorer_path() else {
                     eprintln!("[打开位置] 取不到 Windows 目录（SystemRoot），无法打开所在位置");
                     return;
@@ -960,14 +984,21 @@ impl UiState {
                     path: explorer.to_string_lossy().into_owned(),
                     display: Display::default(),
                 };
-                let request = LaunchRequest {
-                    target: opener,
-                    run_as_admin: false,
-                    args: Some(format!("/select,\"{path}\"")),
-                    working_dir: None,
-                };
                 let platform = Arc::clone(&self.platform);
+                // 解析快捷方式要碰 COM 与磁盘，不能在持借用的界面线程里做，放进后台线程
                 std::thread::spawn(move || {
+                    // 快捷方式穿透到目标本体；解析失败、目标为空或目标不存在时留在快捷方式自己
+                    let Some(path) =
+                        icondock_core::library::location_to_reveal(&target, platform.as_ref())
+                    else {
+                        return;
+                    };
+                    let request = LaunchRequest {
+                        target: opener,
+                        run_as_admin: false,
+                        args: Some(format!("/select,\"{}\"", path.display())),
+                        working_dir: None,
+                    };
                     if let Err(error) = platform.launch(&request) {
                         eprintln!("[打开位置] 失败：{error}");
                     }
@@ -1151,7 +1182,16 @@ impl UiState {
     /// 提交拖动落点。
     fn entry_drop(&mut self, entry_id: &str) {
         let Some(tab_id) = self.current_tab_id().map(str::to_owned) else {
-            return; // 系统工具分页固定顺序，不接收拖动
+            // 系统工具分页：设置里的 enabled_tools 顺序就是显示顺序，拖动改它。
+            // 落点下标 last_drop 与普通分页同源（entry_drag_move 用 grid::drop_index
+            // 算出），move_tool 与 move_entry 同为"先移除再插入"的落点语义
+            if let Some(tool) = actions::system_tool_of(entry_id) {
+                if self.settings.move_tool(tool, self.last_drop) {
+                    self.persist_settings();
+                }
+            }
+            self.refresh_rows();
+            return;
         };
         let index = self.last_drop;
         if layout_ops::move_entry(&mut self.layout, entry_id, &tab_id, index).is_ok() {
@@ -1319,6 +1359,33 @@ impl UiState {
         }
         let actual = self.settings.hide_desktop_icons;
         self.with_app(|app| app.set_settings_hide_icons(actual));
+    }
+
+    /// 托盘图标开关：组件放下图标就没了，重新创建又出现。创建失败时设置不落库，
+    /// 界面拨回原值
+    fn set_tray_icon_setting(&mut self, shown: bool) {
+        let applied = TRAY.with(|cell| {
+            match cell.borrow_mut().as_mut() {
+                Some(tray) => match tray.set_shown(shown) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!(
+                            "[设置] {}托盘图标失败：{error}",
+                            if shown { "显示" } else { "隐藏" }
+                        );
+                        false
+                    }
+                },
+                // 没装托盘图标（测试环境）：只改设置
+                None => true,
+            }
+        });
+        if applied {
+            self.settings.tray_icon = shown;
+            self.persist_settings();
+        }
+        let actual = self.settings.tray_icon;
+        self.with_app(|app| app.set_settings_tray_icon(actual));
     }
 
     /// 图标档位改动：先同步进布局的面板项再应用外观（apply_look 读 layout.panel），
@@ -1945,6 +2012,20 @@ fn scan_with_invalid(
     Ok((scan, table))
 }
 
+/// 扫描结果的来源分布，写日志用：形如「开始菜单 135、商店应用 14、桌面 0」。
+/// 「添加窗口里怎么没有某个应用」先看这一行，分得清是没扫到还是被过滤规则藏了
+fn summarize_sources(scan: &[ScannedTarget]) -> String {
+    let (mut start_menu, mut store, mut desktop) = (0, 0, 0);
+    for item in scan {
+        match item.source {
+            LibrarySource::UserStartMenu | LibrarySource::CommonStartMenu => start_menu += 1,
+            LibrarySource::AppsFolder => store += 1,
+            LibrarySource::Desktop => desktop += 1,
+        }
+    }
+    format!("开始菜单 {start_menu}、商店应用 {store}、桌面 {desktop}")
+}
+
 /// 组装启动请求：显示设置里的提权/参数/工作目录优先，`admin` 参数可临时覆盖提权。
 /// 参数与工作目录只对快捷方式与文件两类有意义（方案 4.7），其余类型不携带。
 fn launch_request(target: &Target, admin: Option<bool>) -> LaunchRequest {
@@ -2029,6 +2110,8 @@ thread_local! {
     static STATE: RefCell<Option<UiState>> = const { RefCell::new(None) };
     /// 全局热键句柄（含 manager）。app::run 里 install 后移交进来，常驻到退出。
     static HOTKEY: RefCell<Option<HotkeyHandle>> = const { RefCell::new(None) };
+    /// 托盘图标。app::run 按设置创建或跳过图标后移交进来，设置里拨开关时在这里显隐。
+    static TRAY: RefCell<Option<crate::tray::TrayIcon>> = const { RefCell::new(None) };
 }
 
 /// 只读地用一下热键句柄。
@@ -2051,6 +2134,18 @@ pub fn current_hotkey_setting() -> model::Hotkey {
     STATE
         .with(|cell| cell.borrow().as_ref().map(|st| st.settings.hotkey.clone()))
         .unwrap_or_default()
+}
+
+/// 当前设置里的托盘图标开关（早于 attach 时按显示）。app::run 启动时读。
+pub fn tray_icon_setting() -> bool {
+    STATE
+        .with(|cell| cell.borrow().as_ref().map(|st| st.settings.tray_icon))
+        .unwrap_or(true)
+}
+
+/// 装好托盘图标，之后设置里的开关作用在它上面。app::run 创建之后调用。
+pub fn install_tray(tray: crate::tray::TrayIcon) {
+    TRAY.with(|cell| *cell.borrow_mut() = Some(tray));
 }
 
 /// 装好热键句柄并把初始注册状态写进热键行。app::run 里 install 之后调用。
@@ -2183,6 +2278,7 @@ pub fn attach(
     app.set_settings_color_family(family_index(st.settings.color_family));
     app.set_settings_autostart(st.settings.autostart);
     app.set_settings_hide_icons(st.settings.hide_desktop_icons);
+    app.set_settings_tray_icon(st.settings.tray_icon);
     // 热键行显示实际生效的组合：settings 里的键名解析不了时（install 已按默认
     // 组合兜底注册），按坏值显示会让用户以为坏组合生效
     let display = if crate::hotkey::to_global(&st.settings.hotkey).is_some() {
@@ -2313,6 +2409,9 @@ fn install_callbacks(app: &App) {
     });
     app.on_settings_hide_icons_changed(|on| {
         dispatch(|st| st.set_hide_icons_setting(on));
+    });
+    app.on_settings_tray_icon_changed(|on| {
+        dispatch(|st| st.set_tray_icon_setting(on));
     });
     app.on_settings_icon_size_changed(|size| {
         dispatch(|st| st.set_icon_size_setting(size));

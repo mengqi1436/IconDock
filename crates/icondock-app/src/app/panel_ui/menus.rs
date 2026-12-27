@@ -22,10 +22,12 @@ pub mod action {
     pub const TAB_DELETE: i32 = 14;
 
     // 分页空白处的右键菜单在界面侧直接弹出，Rust 不经手，"上次右键的是谁"可能还停在
-    // 某个条目或标签上。所以它的三项用独立编号，分派时不看上下文。
+    // 某个条目或标签上。所以它的项用独立编号，分派时不看上下文。
     pub const BLANK_ADD: i32 = 21;
     pub const BLANK_SORT_BY_NAME: i32 = 22;
     pub const BLANK_NEW_TAB: i32 = 23;
+    // 退出入口不只在托盘菜单：设置里可以把托盘图标关掉，关掉之后从这里退出
+    pub const BLANK_QUIT: i32 = 24;
 }
 
 /// 需要看"上次右键的是谁"才能分派的动作编号。只给测试核对编号不重叠用。
@@ -53,6 +55,7 @@ pub fn blank_menu_action(act: i32) -> Option<BlankMenuAction> {
         action::BLANK_ADD => Some(BlankMenuAction::OpenAddWindow),
         action::BLANK_SORT_BY_NAME => Some(BlankMenuAction::SortByName),
         action::BLANK_NEW_TAB => Some(BlankMenuAction::NewTab),
+        action::BLANK_QUIT => Some(BlankMenuAction::Quit),
         _ => None,
     }
 }
@@ -63,6 +66,7 @@ pub enum BlankMenuAction {
     OpenAddWindow,
     SortByName,
     NewTab,
+    Quit,
 }
 
 /// 一个条目右键菜单的可用项。系统工具分页的条目（不是 `Target`）不走这里，
@@ -117,6 +121,7 @@ mod tests {
             action::BLANK_ADD,
             action::BLANK_SORT_BY_NAME,
             action::BLANK_NEW_TAB,
+            action::BLANK_QUIT,
         ] {
             assert!(
                 !CONTEXT_DEPENDENT_ACTIONS.contains(&blank),
@@ -132,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn 空白菜单三个动作各归各位() {
+    fn 空白菜单四个动作各归各位() {
         assert_eq!(
             blank_menu_action(action::BLANK_ADD),
             Some(BlankMenuAction::OpenAddWindow)
@@ -144,6 +149,10 @@ mod tests {
         assert_eq!(
             blank_menu_action(action::BLANK_NEW_TAB),
             Some(BlankMenuAction::NewTab)
+        );
+        assert_eq!(
+            blank_menu_action(action::BLANK_QUIT),
+            Some(BlankMenuAction::Quit)
         );
     }
 

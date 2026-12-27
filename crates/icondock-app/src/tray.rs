@@ -1,21 +1,55 @@
 //! 托盘：左键单击打开面板，右键菜单里放"退出"（方案 4.9）。
 //! 菜单里其余条目与气泡通知（热键占用、更新进度、上次异常退出）由后续里程碑实现。
+//!
+//! 设置里可以关掉托盘图标（`Settings::tray_icon`）：关掉就是把这个组件放掉，图标随之
+//! 从通知区域移除；再打开就重新创建。程序常驻不靠它：app::run 用的是
+//! `run_event_loop_until_quit`，没有任何窗口和托盘可见时事件循环照样运行。
+
+use std::rc::Rc;
 
 // DockTray::new()、on_tray_clicked、on_quit_requested 都是生成代码的固有方法，不需要 ComponentHandle
 use crate::DockTray;
 
-/// 创建托盘图标并接好回调。有托盘图标在，`run_event_loop` 就不会因为
-/// 面板隐藏而退出（Slint 1.19.1 实测行为），程序得以常驻。
+/// 托盘图标。组件句柄必须持有着，放下它图标就没了；两个回调存成共享的，重建图标后还接得上。
 ///
 /// `on_quit` 在用户点右键菜单的"退出 IconDock"时调用，应当让事件循环结束。
-pub fn create(
-    on_clicked: impl Fn() + 'static,
-    on_quit: impl Fn() + 'static,
-) -> Result<DockTray, slint::PlatformError> {
-    let tray = DockTray::new()?;
-    tray.on_tray_clicked(on_clicked);
-    tray.on_quit_requested(on_quit);
-    Ok(tray)
+pub struct TrayIcon {
+    tray: Option<DockTray>,
+    on_clicked: Rc<dyn Fn()>,
+    on_quit: Rc<dyn Fn()>,
+}
+
+impl TrayIcon {
+    /// 先不创建图标。显不显示由调用方随后用 [`Self::set_shown`] 按设置决定。
+    pub fn new(on_clicked: impl Fn() + 'static, on_quit: impl Fn() + 'static) -> Self {
+        Self {
+            tray: None,
+            on_clicked: Rc::new(on_clicked),
+            on_quit: Rc::new(on_quit),
+        }
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.tray.is_some()
+    }
+
+    /// 显示或移除图标，状态没变时什么都不做。创建失败时返回错误，原状态不变。
+    pub fn set_shown(&mut self, shown: bool) -> Result<(), slint::PlatformError> {
+        if shown == self.is_shown() {
+            return Ok(());
+        }
+        if shown {
+            let tray = DockTray::new()?;
+            let clicked = Rc::clone(&self.on_clicked);
+            let quit = Rc::clone(&self.on_quit);
+            tray.on_tray_clicked(move || clicked());
+            tray.on_quit_requested(move || quit());
+            self.tray = Some(tray);
+        } else {
+            self.tray = None;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

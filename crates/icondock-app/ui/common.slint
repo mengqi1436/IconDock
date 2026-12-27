@@ -648,3 +648,66 @@ export component ContextMenu inherits PopupWindow {
         }
     }
 }
+
+// 常显滚动条：只报数不接事件（滚轮与拖动仍归 Flickable）。用户的问题是"静止时
+// 看不出下面还有内容"，所以不做悬停淡入，内容超出一屏就一直画着。三个输入都是
+// 使用它的 Flickable 的同名量，content-y 是 Flickable 的内容偏移（向下滚为负）。
+// 轨道是贯通视口高的一条 2px 淡线，滑块宽 6、圆角 3、Theme.text-dim 打 55% 不透明度。
+// 没有轨道的话静止画面里只有一段孤立的滑块，看着像装饰条而不是滚动条。
+// 放置注意：组件只定宽不定高（高通常等于视口高），放进手算坐标的容器要在实例上
+// 显式给 width/height，否则被父容器拉伸盖掉；"列表让位给覆盖层"的场景在外面包
+// 一层带 visible 的容器，别把 visible 写在实例上——那会覆盖组件内
+// "不足一屏整根不画"的条件。
+export component ScrollBar inherits Rectangle {
+    in property <length> viewport-height;
+    in property <length> content-height;
+    in property <length> content-y;
+
+    width: 6px;
+    // 内容不超过视口时整根不画（使用处把 Flickable 的 content-height 抬到视口高
+    // 时恰好落在这条之外：相等不算"超出"）
+    visible: root.content-height > root.viewport-height;
+
+    // 滑块的高与纵向位置是组件自己的状态：高按视口与内容的比例缩放、最短 24，
+    // 位置 = 滚动比例 ×（视口高 - 滑块高），夹在 0 到底部之间。滑块与两段轨道都读
+    // 这两个属性，谁也不去读另一个元素的几何。分母都兜了 max：绑定求值不挑时机，
+    // 除零不许发生
+    private property <length> thumb-h: Math.min(root.viewport-height,
+        Math.max(24px, root.viewport-height / Math.max(root.content-height, 1px) * root.viewport-height));
+    private property <length> thumb-y: Math.max(0px, Math.min(root.viewport-height - root.thumb-h,
+        -root.content-y / Math.max(root.content-height - root.viewport-height, 1px)
+            * (root.viewport-height - root.thumb-h)));
+
+    // 轨道：居中的 2px 淡线，贯通整个视口高。分滑块上方与下方两段画：滑块自己是
+    // 半透明的，整根画在它下面会透出来，滑块的颜色就变了。
+    // y 必须写：只给尺寸的元素会被摆在父元素正中，上方那段的高度会随滚动变化，
+    // 不写 y 它就滑进滑块底下（2026-12-28 实测）
+    track-above := Rectangle {
+        x: 2px;
+        y: 0px;
+        width: 2px;
+        height: root.thumb-y;
+        border-radius: 1px;
+        background: Theme.text-dim;
+        opacity: 0.18;
+    }
+    track-below := Rectangle {
+        x: 2px;
+        y: root.thumb-y + root.thumb-h;
+        width: 2px;
+        height: root.height - root.thumb-y - root.thumb-h;
+        border-radius: 1px;
+        background: Theme.text-dim;
+        opacity: 0.18;
+    }
+
+    thumb := Rectangle {
+        x: 0px;
+        y: root.thumb-y;
+        width: 6px;
+        height: root.thumb-h;
+        border-radius: 3px;
+        background: Theme.text-dim;
+        opacity: 0.55;
+    }
+}
