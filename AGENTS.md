@@ -26,6 +26,8 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 
 - 测试前置：`TMP`/`TEMP` 指到 `target/tmp`（沙箱不许写系统 TEMP）。
 - 推送前本地必须全绿：`cargo clippy --workspace --all-targets -- -D warnings` + `cargo fmt --check` + 测试（2026-12-26 CI 两次红的教训）。
+- CI 的机器是 Windows Server 2022（内部版本 20348），没有 Mica 这类 Windows 11 才有的能力：行为随系统版本变化的函数，参数校验要排在版本检查前面（2026-12-27 `set_backdrop` 的教训，本机 Windows 11 上两种顺序都能过测试）。本地复现集成用 `cargo test --workspace --locked --no-fail-fast`，默认写法在第一个失败的二进制处就停，后面的看不到；要在本机模拟旧系统，把版本检查临时改成恒真再跑一遍。
+- 发版前再跑 `cargo test --release --workspace --locked` 与 `scripts/check-imports.ps1 target/release/IconDock.exe`，这两步是发布流程的门，标签推出去之后失败就得删标签重打。发版步骤：根 `Cargo.toml` 升版本号 → `cargo update -w` 同步锁文件 → 提交推送 → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。
 - `scripts/run-check.ps1` 是带键鼠空闲门控的运行验证；`release-manifest.ps1` 是 GitHub Release 清单签名；本地产物打包不用它们。
 - 推送前清洗 `docs/verification/` 里的本机路径（用户名、盘符）。
 - 拉取 GitHub 文件内容用 `gh api repos/<owner>/<repo>/contents/<path> --jq '.content' | base64 -d`（raw.githubusercontent.com 直链在本机网络间歇 404/裂图）。
