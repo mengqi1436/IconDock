@@ -10,8 +10,9 @@ use icondock_core::fake::{FakePlatform, FakeState};
 use icondock_core::layout_ops::{self, LayoutError, PruneReport};
 use icondock_core::library::{self, LibraryInput, LibraryQuery, TypeFilter};
 use icondock_core::model::{Display, IdGenerator, Layout, Settings, SystemTool, Tab, Target};
+use icondock_core::ordering;
 use icondock_core::platform::{LibrarySource, ScannedTarget};
-use icondock_core::search;
+use icondock_core::search::NameIndex;
 use icondock_core::storage;
 
 fn lnk(path: &str) -> Target {
@@ -115,8 +116,13 @@ fn full_flow_store_view_search_and_persist() {
         "测试库里的目标都有效"
     );
 
-    // 4. 搜索：拼音首字母 ht 应命中"画图"（hua tu）
-    let hits = search::search_library(&view, "ht", &platform);
+    // 4. 搜索：NameIndex 命中 + sort_pinned_first 排序，即 4.5 的两条规则。
+    // 拼音首字母 ht 应命中"画图"（hua tu）
+    let mut hits: Vec<_> = view
+        .iter()
+        .filter(|item| NameIndex::new(&item.name).matches("ht"))
+        .collect();
+    ordering::sort_pinned_first(&mut hits, |item| item.in_tabs, |item| &item.name, &platform);
     assert_eq!(
         hits.len(),
         1,
@@ -124,9 +130,27 @@ fn full_flow_store_view_search_and_persist() {
         hits.iter().map(|i| &i.name).collect::<Vec<_>>()
     );
     assert_eq!(hits[0].name, "画图");
-    let hits = search::search_library(&view, "jsq", &platform);
+    let mut hits: Vec<_> = view
+        .iter()
+        .filter(|item| NameIndex::new(&item.name).matches("jsq"))
+        .collect();
+    ordering::sort_pinned_first(&mut hits, |item| item.in_tabs, |item| &item.name, &platform);
     assert_eq!(hits.len(), 1, "jsq 应只命中计算器");
     assert_eq!(hits[0].name, "计算器");
+
+    // 多命中时"已加入分页的在前"："ji" 同时命中记事本（已入库）与计算器，
+    // 纯按名称排计算器（jisuanqi）在前，排序规则要求记事本排到前面
+    let mut hits: Vec<_> = view
+        .iter()
+        .filter(|item| NameIndex::new(&item.name).matches("ji"))
+        .collect();
+    ordering::sort_pinned_first(&mut hits, |item| item.in_tabs, |item| &item.name, &platform);
+    let names: Vec<&str> = hits.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["记事本", "计算器"],
+        "已加入分页的记事本应排前面：{names:?}"
+    );
 
     // 5. 隐藏画图：先入库拿到 ID，再隐藏
     let painting = lnk(dir.path().join("画图.lnk").to_str().expect("路径可显示"));

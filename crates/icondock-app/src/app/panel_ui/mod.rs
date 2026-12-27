@@ -16,21 +16,40 @@
 
 mod actions;
 #[cfg(test)]
+mod click_debounce_tests;
+#[cfg(test)]
+mod close_request_tests;
+#[cfg(test)]
 mod doc_shots;
 mod grid;
+#[cfg(test)]
+mod grid_width_tests;
+#[cfg(test)]
+mod icon_queue_tests;
 mod icons;
 mod menus;
+#[cfg(test)]
+mod scan_invalid_tests;
 mod search_ui;
 #[cfg(test)]
+mod settings_sync_tests;
+#[cfg(test)]
 mod snapshots;
+#[cfg(test)]
+mod swatch_tests;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tray_reentry_tests;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
@@ -52,12 +71,16 @@ use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
 use crate::{FamilySwatch, ToolOption};
 
 use actions::{tool_slug, SYSTEM_ENTRY_PREFIX};
-use icons::{IconCache, IconKey};
+use icons::{icon_key_for, IconCache, IconKey};
 use menus::{action, BlankMenuAction};
 
 /// 热键录制的无输入超时。点外面关掉气泡那条关闭路径感知不到，超时兜底把
 /// 录制态收回来，热键最多被吞这么久；正常录制几秒内就结束，远够用。
 const HOTKEY_RECORDING_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 同一条目重复点击的防抖窗口。桌面图标的使用习惯是双击，网格条目与添加窗口的
+/// 单击都没有界面层去抖，同一条目 400 毫秒内的第二次点击在这里吞掉。
+const DOUBLE_CLICK_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// 当前选中的分页：系统工具分页不在 `layout.tabs` 里，用 `System` 表示。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,23 +141,28 @@ struct UiState {
     invalid_by_target: HashMap<String, bool>,
     /// AppsFolder 里现存的 AUMID（失效判定用）
     known_aumids: std::collections::HashSet<String>,
+    /// 最近一次扫描的失效判定表（目标 → 是否失效），随扫描结果一起带回主线程。
+    /// 重建视图先查它，表里没有的目标才主线程现算
+    scan_invalid: HashMap<Target, bool>,
     /// 与 `library` 平行的名称索引缓存（搜索用）
     search_cache: search_ui::IndexCache,
 
     tabs_model: Rc<VecModel<UiTab>>,
     rows_model: Rc<VecModel<UiRow>>,
     hits_model: Rc<VecModel<SearchHit>>,
-    /// 配色行的四张家族色卡（apply_look 按当前亮暗变体重建预览色）
+    /// 配色页的十二张家族色卡（apply_look 重建：参考站八套始终是原站五色，原创四套按当前亮暗变体）
     color_swatches_model: Rc<VecModel<FamilySwatch>>,
     settings_tools_model: Rc<VecModel<ToolOption>>,
     /// 覆盖层命中项对应的 `library` 下标
     hits_library_index: Vec<usize>,
-    search_selected: usize,
 
     icon_cache: IconCache,
     /// 取不到图标的键（负缓存，避免每次刷新重复发起注定失败的提取）
     icon_failed: std::collections::HashSet<IconKey>,
     icon_inflight: usize,
+    /// 名额满时排队的提取请求（目标随键存：搜索与添加窗口的条目不在当前分页
+    /// 布局里，出队时反查不可靠）
+    icon_queue: VecDeque<(IconKey, Target)>,
     /// 目标标识 → 条目在行模型里的 (行, 列)，图标异步到达时定位更新
     identity_cells: HashMap<String, Vec<(usize, usize)>>,
 
@@ -154,6 +182,8 @@ struct UiState {
     hotkey_record_timer: slint::Timer,
     /// 拖动最近一次落点（放手提交时用）
     last_drop: usize,
+    /// 上一次有效点击的键与时刻（启动与添加的防抖用，键带来源前缀）
+    last_click: Option<(String, Instant)>,
     /// 当前分页是否需要重算列数（窗口宽度可能早于首次 show 变化）
     cols: usize,
 
@@ -189,17 +219,18 @@ impl UiState {
         }
     }
 
-    /// 应用外观：按设置判深浅（跟随系统读系统的应用深浅色偏好），再按
-    /// （配色家族, 亮暗）查 core 的常量表写入 15 个颜色 token——三个窗口各一份
-    /// 主题对象都要写。同时重建配色行的家族色卡预览，把网格与标签栏的几何交给
-    /// 界面：数值只在 `grid` 里定义，落点换算也用同一组。
+    /// 应用外观：按设置判深浅（跟随系统读系统的应用深浅色偏好；原站精选的八套只有
+    /// 本色一组，亮暗跟它自己的底色走），再按（配色家族, 亮暗）查 core 的常量表写入
+    /// 15 个颜色 token——三个窗口各一份主题对象都要写。同时重建配色行的家族色卡预览，
+    /// 把网格与标签栏的几何交给界面：数值只在 `grid` 里定义，落点换算也用同一组。
     /// 面板每次唤出（panel_shown）也走这里，系统深浅切换后唤出即生效。
     fn apply_look(&self) {
-        let dark = match self.settings.theme {
+        let theme_dark = match self.settings.theme {
             icondock_core::model::Theme::Light => false,
             icondock_core::model::Theme::Dark => true,
             icondock_core::model::Theme::System => !self.platform.system_prefers_light(),
         };
+        let dark = model::resolves_dark(self.settings.color_family, theme_dark);
         let tokens = model::theme_tokens(self.settings.color_family, dark);
         let set_colors = |theme: &Theme| {
             theme.set_dark(dark);
@@ -219,7 +250,7 @@ impl UiState {
             theme.set_danger(slint_color(tokens.danger));
             theme.set_warning(slint_color(tokens.warning));
         };
-        // 色卡预览按同一套变体重建：切亮暗时四张卡跟着变
+        // 色卡预览一起重建：原创四套的五个点跟当前亮暗变体走，原站八套始终是原站的五个色值
         self.color_swatches_model.set_vec(build_swatches(dark));
         let icon = self.layout.panel.icon_size;
         let left = matches!(
@@ -325,19 +356,12 @@ impl UiState {
                     let scanned = self.scanned_names.get(&identity).map(String::as_str);
                     let invalid = match self.invalid_by_target.get(&entry.target) {
                         Some(flag) => *flag,
-                        // 布局里独有的目标（不在应用库视图里）现判一次
-                        None => library::is_target_invalid(
-                            target,
-                            &self.known_aumids,
-                            self.platform.as_ref(),
-                        ),
+                        // 布局里独有的目标（不在应用库视图里）：先查扫描带回的表，
+                        // 查不到再现算
+                        None => self.target_invalid(target),
                     };
                     let name = target.display_name(scanned);
-                    let variant = target
-                        .display()
-                        .and_then(|d| d.icon.clone())
-                        .unwrap_or_default();
-                    let key = IconKey::new(identity, self.phys_icon_size(), variant);
+                    let key = icon_key_for(target, self.phys_icon_size());
                     raws.push(Raw {
                         entry_id,
                         name,
@@ -371,7 +395,8 @@ impl UiState {
         entries
     }
 
-    /// 缓存取图标；未命中且有余量时发起后台提取。返回 (图, 是否有图)。
+    /// 缓存取图标；未命中且有余量时发起后台提取，名额满则排队等补发。
+    /// 返回 (图, 是否有图)。
     fn icon_or_request(&mut self, key: &IconKey, target: Option<Target>) -> (Image, bool) {
         // 动作类系统工具（锁定、睡眠、关机、重启、休眠、注销）没有可取图标的
         // shell 对象，提取必定为空：直接占位，交给界面画矢量图标
@@ -384,18 +409,21 @@ impl UiState {
         if let Some(img) = self.icon_cache.get(key) {
             return (img.clone(), true);
         }
-        if self.icon_failed.contains(key)
-            || self.icon_cache.is_pending(key)
-            || self.icon_inflight >= icons::MAX_INFLIGHT
-        {
+        if self.icon_failed.contains(key) || self.icon_cache.is_pending(key) {
             return (Image::default(), false);
         }
         let Some(target) = target else {
             return (Image::default(), false);
         };
-        self.icon_cache.mark_pending(key);
-        self.icon_inflight += 1;
-        self.spawn_icon(key.clone(), target);
+        if self.icon_inflight < icons::MAX_INFLIGHT {
+            self.icon_cache.mark_pending(key);
+            self.icon_inflight += 1;
+            self.spawn_icon(key.clone(), target);
+            return (Image::default(), false);
+        }
+        // 名额满：排进队列，等在途的到达后由 refill_icons 补发。不记就永远丢了，
+        // 一次刷新只能推进 4 张图标
+        self.icon_queue.push_back((key.clone(), target));
         (Image::default(), false)
     }
 
@@ -430,6 +458,29 @@ impl UiState {
                 self.icon_failed.insert(key.clone());
                 eprintln!("[图标] 提取失败（{}）：{error}", key.identity);
             }
+        }
+        self.refill_icons();
+    }
+
+    /// 名额腾出后从队列补发：跳过已缓存、已失败、在途与过期档位的键，发起直到
+    /// 名额满或队列空。每个到达腾一个名额，队列单调消化。
+    /// 过期档位指键里的尺寸不等于当前档位：用户换过档位后，旧档位的键发起也是白做
+    fn refill_icons(&mut self) {
+        let size = self.phys_icon_size();
+        while self.icon_inflight < icons::MAX_INFLIGHT {
+            let Some((key, target)) = self.icon_queue.pop_front() else {
+                return;
+            };
+            if key.size != size
+                || self.icon_cache.get(&key).is_some()
+                || self.icon_failed.contains(&key)
+                || self.icon_cache.is_pending(&key)
+            {
+                continue;
+            }
+            self.icon_cache.mark_pending(&key);
+            self.icon_inflight += 1;
+            self.spawn_icon(key, target);
         }
     }
 
@@ -500,7 +551,6 @@ impl UiState {
         let entries = self.collect_entries();
         // 记录目标标识 → (行, 列)，图标异步到达时按位置更新
         self.identity_cells.clear();
-        let mut identity_of_cell: Vec<Vec<String>> = Vec::with_capacity(entries.len());
         for (i, entry) in entries.iter().enumerate() {
             let r = i / self.cols;
             let c = i % self.cols;
@@ -514,10 +564,6 @@ impl UiState {
                     .map(|t| t.identity_key())
                     .unwrap_or_default()
             };
-            if identity_of_cell.len() <= r {
-                identity_of_cell.resize(r + 1, Vec::new());
-            }
-            identity_of_cell[r].push(identity.clone());
             if !identity.is_empty() {
                 self.identity_cells
                     .entry(identity)
@@ -532,8 +578,15 @@ impl UiState {
             })
             .collect();
         self.rows_model.set_vec(rows);
-        // identity_cells 的 (行, 列) 与 identity_of_cell 需要一致；直接由上面循环保证
-        let _ = identity_of_cell;
+    }
+
+    /// 一个目标的失效判定：先查扫描线程带回的表（[`scan_invalid`](UiState::scan_invalid)），
+    /// 表里没有的目标（布局独有的手动条目等）才主线程现算。
+    fn target_invalid(&self, target: &Target) -> bool {
+        match self.scan_invalid.get(target) {
+            Some(flag) => *flag,
+            None => library::is_target_invalid(target, &self.known_aumids, self.platform.as_ref()),
+        }
     }
 
     /// 扫描结果合并进应用库视图（后台线程回调后调用）。
@@ -552,12 +605,17 @@ impl UiState {
                 .insert(scanned.target.identity_key(), scanned.name.clone());
         }
         self.known_aumids = library::known_aumids(&self.scan);
-        let view = library::build_library_view(&LibraryInput {
-            platform: self.platform.as_ref(),
-            layout: &self.layout,
-            scan: &self.scan,
-            filter_enabled: self.settings.library_filter_enabled,
-        });
+        // 失效判定查扫描线程带回的表（快捷方式解析已在后台做完）。target_invalid
+        // 就是「先查表、查不到再现算」的合并判定，包装成 Some 让视图直接采信
+        let view = library::build_library_view_with(
+            &LibraryInput {
+                platform: self.platform.as_ref(),
+                layout: &self.layout,
+                scan: &self.scan,
+                filter_enabled: self.settings.library_filter_enabled,
+            },
+            &|target| Some(self.target_invalid(target)),
+        );
         self.invalid_by_target.clear();
         for item in &view {
             if let Some(id) = &item.id {
@@ -577,7 +635,6 @@ impl UiState {
             self.platform.as_ref(),
         );
         self.hits_library_index = hits;
-        self.search_selected = 0;
         // 先把命中项的静态信息取出来（含图标键），再统一走可变的图标请求
         struct Pending {
             name: String,
@@ -591,16 +648,11 @@ impl UiState {
             let Some(item) = self.library.get(lib) else {
                 continue;
             };
-            let variant = item
-                .target
-                .display()
-                .and_then(|d| d.icon.clone())
-                .unwrap_or_default();
             pendings.push(Pending {
                 name: item.name.clone(),
                 invalid: item.invalid,
                 tool: tool_slug(&item.target),
-                key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
+                key: icon_key_for(&item.target, self.phys_icon_size()),
                 target: item.target.clone(),
             });
         }
@@ -645,6 +697,18 @@ impl UiState {
         });
     }
 
+    /// 同一条目的重复点击是否该吞掉：400 毫秒内（[`DOUBLE_CLICK_DEBOUNCE`]）
+    /// 对同一个键的第二次点击是双击的第二次，返回 true。每次点击都刷新记录，
+    /// 连续快击同一条目只放行第一次；不同条目互不影响。
+    fn is_repeat_click(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        let repeat = self.last_click.as_ref().is_some_and(|(last, at)| {
+            last == key && now.duration_since(*at) < DOUBLE_CLICK_DEBOUNCE
+        });
+        self.last_click = Some((key.to_owned(), now));
+        repeat
+    }
+
     /// 启动布局条目（网格点击）。`admin` 覆盖显示设置里的提权标志。
     fn run_entry(&mut self, entry_id: &str, admin: Option<bool>) {
         if let Some(tool) = actions::system_tool_of(entry_id) {
@@ -654,6 +718,10 @@ impl UiState {
         let Some(target) = find_target(&self.layout, entry_id) else {
             return;
         };
+        // 双击的第二次：取到目标之后、起线程之前吞掉
+        if self.is_repeat_click(&format!("entry:{entry_id}")) {
+            return;
+        }
         let platform = Arc::clone(&self.platform);
         let request = launch_request(&target, admin);
         let app_weak = self.app.clone();
@@ -702,6 +770,7 @@ impl UiState {
     }
 
     /// 后台扫描应用库；打开面板或添加窗口时也会触发刷新。
+    /// 失效判定随扫描一起在后台线程算好（见 [`scan_with_invalid`]），主线程只查表。
     fn spawn_scan(&mut self) {
         if self.scanning {
             return;
@@ -709,12 +778,15 @@ impl UiState {
         self.scanning = true;
         let platform = Arc::clone(&self.platform);
         std::thread::spawn(move || {
-            let scan = platform.scan_library();
+            let result = scan_with_invalid(platform.as_ref());
             let _ = slint::invoke_from_event_loop(move || {
                 dispatch(|st| {
                     st.scanning = false;
-                    match scan {
-                        Ok(scan) => st.apply_scan(scan),
+                    match result {
+                        Ok((scan, table)) => {
+                            st.scan_invalid = table;
+                            st.apply_scan(scan);
+                        }
                         Err(error) => eprintln!("[扫描] 应用库扫描失败：{error}"),
                     }
                 });
@@ -991,7 +1063,14 @@ impl UiState {
         let Some(tab_id) = self.current_tab_id().map(str::to_owned) else {
             return; // 系统工具分页固定顺序
         };
-        if layout_ops::sort_tab_by_name(&mut self.layout, &tab_id, self.platform.as_ref()).is_ok() {
+        if layout_ops::sort_tab_by_name(
+            &mut self.layout,
+            &tab_id,
+            &self.scanned_names,
+            self.platform.as_ref(),
+        )
+        .is_ok()
+        {
             self.persist();
             self.refresh_rows();
         }
@@ -1140,7 +1219,7 @@ impl UiState {
         // 读一次窗口几何：缩放与宽度可能变了
         let geometry = self.with_app(|app| {
             let window = app.window();
-            let scale = f64::from(effective_scale(window.scale_factor()));
+            let scale = crate::geometry::effective_scale(f64::from(window.scale_factor()));
             let logical_w = f64::from(window.size().width) / scale.max(0.1);
             (scale as f32, logical_w as f32)
         });
@@ -1193,6 +1272,10 @@ impl UiState {
         };
         self.apply_look();
         self.persist_settings();
+        // 选中态写回按设置算出的规范索引（与 attach 同一套算法），不是界面传来的
+        // 原始 index：芯片的选中态是只读比较，属性不回写就停在旧的选择上
+        let index = theme_index(self.settings.theme);
+        self.with_app(|app| app.set_settings_theme(index));
     }
 
     /// 配色家族改动：切家族沿用现有"改设置 → 应用外观 → 写盘"模式（拍板 Q1：
@@ -1203,6 +1286,10 @@ impl UiState {
         self.settings.color_family = all[index];
         self.apply_look();
         self.persist_settings();
+        // 选中态写回实际生效家族在 ALL 里的规范位置（与 attach 同一套算法），
+        // 不是界面传来的原始 index：越界 clamp 之后两者会分叉
+        let index = family_index(self.settings.color_family);
+        self.with_app(|app| app.set_settings_color_family(index));
     }
 
     fn set_autostart_setting(&mut self, on: bool) {
@@ -1264,7 +1351,8 @@ impl UiState {
 
     /// 勾选/取消一个系统工具：立即保存并刷新网格（系统工具分页的内容就是勾选集）。
     fn set_tool_enabled_setting(&mut self, key: &str, on: bool) {
-        let Some(tool) = SystemTool::ALL.iter().copied().find(|t| t.as_key() == key) else {
+        // 设置气泡传来的 key 不带前缀，补上后走与条目 ID 同一条解析
+        let Some(tool) = actions::system_tool_of(&format!("{SYSTEM_ENTRY_PREFIX}{key}")) else {
             return;
         };
         if self.settings.is_tool_enabled(tool) == on {
@@ -1393,7 +1481,6 @@ impl UiState {
     fn clear_search(&mut self) {
         self.hits_library_index.clear();
         self.hits_model.set_vec(Vec::new());
-        self.search_selected = 0;
         self.with_app(|app| {
             app.set_search_query("".into());
             app.set_search_selected(0);
@@ -1492,11 +1579,6 @@ impl UiState {
             let Some(item) = self.library.get(lib) else {
                 continue;
             };
-            let variant = item
-                .target
-                .display()
-                .and_then(|d| d.icon.clone())
-                .unwrap_or_default();
             pendings.push(Pending {
                 name: item.name.clone(),
                 type_label: type_name(&item.target),
@@ -1504,7 +1586,7 @@ impl UiState {
                 in_tabs: item.in_tabs,
                 invalid: item.invalid,
                 tool: tool_slug(&item.target),
-                key: IconKey::new(item.target.identity_key(), self.phys_icon_size(), variant),
+                key: icon_key_for(&item.target, self.phys_icon_size()),
                 target: item.target.clone(),
             });
         }
@@ -1597,11 +1679,15 @@ impl UiState {
             self.refresh_add_rows();
             return;
         }
-        // 普通单击：加入当前分页
+        // 普通单击：加入当前分页。双击的第二次在这里吞掉，否则习惯性双击
+        // 会加进两条重复条目
         let Some(item) = self.library.get(lib) else {
             return;
         };
         let target = item.target.clone();
+        if self.is_repeat_click(&format!("add:{lib}")) {
+            return;
+        }
         self.add_target_to_tab_and_refresh(target);
     }
 
@@ -1788,13 +1874,23 @@ fn type_name(target: &Target) -> &'static str {
     }
 }
 
-/// 缩放系数兜底：非法值按 100% 处理（与 geometry::effective_scale 同规则）。
-fn effective_scale(scale: f32) -> f32 {
-    if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
+/// 主题在设置气泡三段控件里的规范索引（跟随系统 0、浅色 1、深色 2）。
+/// attach 的初始写回与设置改动后的写回共用同一套换算，选中态才不会分叉
+/// （settings_sync_tests 锁的就是这个）。
+fn theme_index(theme: model::Theme) -> i32 {
+    match theme {
+        icondock_core::model::Theme::Light => 1,
+        icondock_core::model::Theme::Dark => 2,
+        icondock_core::model::Theme::System => 0,
     }
+}
+
+/// 配色家族在 [`model::ColorFamily::ALL`] 里的规范位置。查不到时回 0（防御，实际到不了）。
+fn family_index(family: model::ColorFamily) -> i32 {
+    model::ColorFamily::ALL
+        .iter()
+        .position(|candidate| *candidate == family)
+        .unwrap_or(0) as i32
 }
 
 /// 在主线程状态上运行一段操作；面板未初始化（早于 attach）时为空操作。
@@ -1805,12 +1901,48 @@ fn dispatch<R>(f: impl FnOnce(&mut UiState) -> R) -> Option<R> {
     })
 }
 
+/// `dispatch` 的不重入变体：状态借用被占着时不碰任何东西并返回 false。
+/// 属性窗口与添加窗口的窗口关闭请求（Alt+F4）回调用它。这是防御性的：
+/// 关闭请求经 winit 派发，winit 在回调执行期间把到达的事件缓冲起来、回调
+/// 返回后才派发，所以它不会在借用期间到达。保留它是因为无害（借不到就拒绝
+/// 关窗，窗口留着稍后再关）、与托盘唤出那处的 try_borrow_mut 写法对称，
+/// 两条修复可以各自回退。真正会同步重入的只有绕过 winit 的自建窗口消息
+/// （Slint 托盘、单实例监听），托盘那处已用不重入的借用兜住
+fn dispatch_if_free(f: impl FnOnce(&mut UiState)) -> bool {
+    STATE.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut slot) => {
+            slot.as_mut().map(f);
+            true
+        }
+        Err(_) => false,
+    })
+}
+
 fn find_target(layout: &Layout, entry_id: &str) -> Option<Target> {
     layout
         .entries
         .get(entry_id)
         .and_then(|entry| layout.targets.get(&entry.target))
         .cloned()
+}
+
+/// 扫描应用库并顺手把每条目标的失效判定算好，两样一起带回主线程。
+///
+/// 在扫描线程上调用：表里的判定含快捷方式解析（每条一次 COM 解析加存在性检查），
+/// 搬到这条线程之后，主线程重建视图与合并扫描结果只剩查表。
+fn scan_with_invalid(
+    platform: &dyn Platform,
+) -> PlatformResult<(Vec<ScannedTarget>, HashMap<Target, bool>)> {
+    let scan = platform.scan_library()?;
+    let known = library::known_aumids(&scan);
+    let table = scan
+        .iter()
+        .map(|scanned| {
+            let invalid = library::is_target_invalid(&scanned.target, &known, platform);
+            (scanned.target.clone(), invalid)
+        })
+        .collect();
+    Ok((scan, table))
 }
 
 /// 组装启动请求：显示设置里的提权/参数/工作目录优先，`admin` 参数可临时覆盖提权。
@@ -1864,15 +1996,29 @@ fn slint_color(hex: &str) -> slint::Color {
     }
 }
 
-/// 配色行的四张家族色卡：每张按当前亮暗变体给一个"卡底 + accent 圆点"的整卡预览。
+/// 配色页的家族色卡：每张给五个色点加名字，照参考站那种"一排色点"的卡。
+/// 原站精选的八套就显示原站的五个色值（顺序同原站，所见即原站的卡）；原创四套不是
+/// 从原站来的，按当前亮暗变体从 token 里取五个代表色
 fn build_swatches(dark: bool) -> Vec<FamilySwatch> {
     model::ColorFamily::ALL
         .iter()
         .map(|&family| {
             let tokens = model::theme_tokens(family, dark);
+            // 原创四套的五个点从浅到深：窗口底、面板底、强调色、主文字、次要文字。
+            // 不取主色（primary_bg）：亮变体里它与强调色同值，会画出两个一样的点
+            let points = model::source_colors(family).unwrap_or([
+                tokens.window_bg,
+                tokens.panel_bg,
+                tokens.accent,
+                tokens.text,
+                tokens.text_dim,
+            ]);
             FamilySwatch {
-                card: slint_color(tokens.panel_bg),
-                dot: slint_color(tokens.accent),
+                c0: slint_color(points[0]),
+                c1: slint_color(points[1]),
+                c2: slint_color(points[2]),
+                c3: slint_color(points[3]),
+                c4: slint_color(points[4]),
                 label: family.display_name().into(),
             }
         })
@@ -1980,6 +2126,9 @@ pub fn attach(
     install_add_window_callbacks(&add_win);
     install_props_window_callbacks(&props_win);
 
+    // platform 与 store 的本体都随状态进 UiState，关闭请求回调拿这对副本记几何
+    let platform_for_close = Arc::clone(&platform);
+    let store_for_close = store.clone();
     let mut st = UiState {
         app: app.as_weak(),
         platform,
@@ -1995,6 +2144,7 @@ pub fn attach(
         scanned_names: HashMap::new(),
         invalid_by_target: HashMap::new(),
         known_aumids: std::collections::HashSet::new(),
+        scan_invalid: HashMap::new(),
         search_cache: Vec::new(),
         tabs_model,
         rows_model,
@@ -2002,10 +2152,10 @@ pub fn attach(
         color_swatches_model,
         settings_tools_model,
         hits_library_index: Vec::new(),
-        search_selected: 0,
         icon_cache: IconCache::new(),
         icon_failed: std::collections::HashSet::new(),
         icon_inflight: 0,
+        icon_queue: VecDeque::new(),
         identity_cells: HashMap::new(),
         content_width: 720.0,
         window_scale: 1.0,
@@ -2017,6 +2167,7 @@ pub fn attach(
         hotkey_waited_main: false,
         hotkey_record_timer: slint::Timer::default(),
         last_drop: 0,
+        last_click: None,
         cols: 1,
         add: add_win,
         add_rows_model: add_rows_model.clone(),
@@ -2028,17 +2179,8 @@ pub fn attach(
     };
     st.apply_look();
     st.sync_tools_setting_model();
-    let theme_index = match st.settings.theme {
-        icondock_core::model::Theme::Light => 1,
-        icondock_core::model::Theme::Dark => 2,
-        icondock_core::model::Theme::System => 0,
-    };
-    app.set_settings_theme(theme_index);
-    let family_index = model::ColorFamily::ALL
-        .iter()
-        .position(|family| *family == st.settings.color_family)
-        .unwrap_or(0) as i32;
-    app.set_settings_color_family(family_index);
+    app.set_settings_theme(theme_index(st.settings.theme));
+    app.set_settings_color_family(family_index(st.settings.color_family));
     app.set_settings_autostart(st.settings.autostart);
     app.set_settings_hide_icons(st.settings.hide_desktop_icons);
     // 热键行显示实际生效的组合：settings 里的键名解析不了时（install 已按默认
@@ -2053,6 +2195,22 @@ pub fn attach(
     st.refresh_rows();
     st.spawn_scan();
     install_callbacks(app);
+    // Alt+F4 与系统关闭请求走和 Esc、失焦同一条收尾：panel::hide 把 PANEL_VISIBLE
+    // 放回 false 并记住几何。不挂的话界面库默认只藏窗口，标志残留 true，热键切换与
+    // 更新检查器的判断都被挡住，而 hide 在窗口不可见时早退，残留自己好不了。
+    // 回调里只走 hide。hide 路径上唯一会借状态的是录制态的复位（reset_hotkey_recording），
+    // 没在录制时不借，关闭请求在借用被占期间到来也安全
+    {
+        let app_weak = app.as_weak();
+        let platform = platform_for_close;
+        let store = store_for_close;
+        app.window().on_close_requested(move || {
+            if let Some(app) = app_weak.upgrade() {
+                crate::panel::hide(&app, platform.as_ref(), &store, "关闭请求");
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
     STATE.with(|cell| *cell.borrow_mut() = Some(st));
     eprintln!("[面板] 界面状态就绪");
     Ok(())
@@ -2136,7 +2294,11 @@ fn install_callbacks(app: &App) {
     app.on_grid_width_changed(|width| {
         dispatch(|st| {
             st.content_width = width;
-            st.refresh_rows();
+            // 列数只在宽度跨过"格宽加间距"的整倍数时才变；没变就不重建行模型
+            //（拖边框的每一帧都走这里，重建是全量 set_vec）
+            if grid::grid_columns(st.content_width, st.layout.panel.icon_size) != st.cols {
+                st.refresh_rows();
+            }
         });
     });
     // 设置覆盖层（右上角三横线）
@@ -2202,7 +2364,6 @@ fn install_callbacks(app: &App) {
             }
             let current = st.with_app(|app| app.get_search_selected()).unwrap_or(0);
             let next = (current + delta).clamp(0, len - 1);
-            st.search_selected = next.max(0) as usize;
             st.with_app(|app| app.set_search_selected(next));
         });
     });
@@ -2288,6 +2449,16 @@ fn install_add_window_callbacks(add: &AddWindow) {
     add.on_close_requested(|| {
         dispatch(|st| st.close_add_window());
     });
+    // 窗口关闭请求（Alt+F4）。与上面的组件回调 add.on_close_requested 是两回事：
+    // 那个由界面里的关闭按钮与 Esc 触发，这个由窗口管理器的 WM_CLOSE 触发。
+    // 借不到状态就拒绝这次关闭（窗口留着，稍后再关），硬藏会把名额的残留做回来
+    add.window().on_close_requested(|| {
+        if dispatch_if_free(|st| st.close_add_window()) {
+            slint::CloseRequestResponse::HideWindow
+        } else {
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    });
 }
 
 /// 属性窗口的全部回调。
@@ -2306,11 +2477,32 @@ fn install_props_window_callbacks(props: &PropsWindow) {
     props.on_cancelled(|| {
         dispatch(|st| st.close_properties());
     });
+    // 窗口关闭请求（Alt+F4）。借不到状态就拒绝这次关闭：窗口留着，等对话框关掉后
+    // 再关一次，收尾照常走。硬藏会把 props_ctx 与名额的残留做回来
+    props.window().on_close_requested(|| {
+        if dispatch_if_free(|st| st.close_properties()) {
+            slint::CloseRequestResponse::HideWindow
+        } else {
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    });
 }
 
 /// `panel::show` 末尾的钩子：重置弹出物计数、清搜索、按当前几何刷新行。
+/// 文件对话框的模态循环里点托盘会同步走到这里，而 dispatch 正持着状态借用：
+/// 借不到就跳过这次刷新（窗口已经显示，下次唤出补上），不能重入 panic。
+/// 这行日志同时是真机取证的依据。这里的借用与 `dispatch_if_free` 是同一种，
+/// 有意内联不调它：托盘唤出这条修复不依赖关闭请求那条，两条可以各自回退
 pub fn panel_shown() {
-    dispatch(|st| st.panel_shown());
+    STATE.with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            eprintln!("[面板] 唤出刷新被跳过：状态正被对话框期间的操作占用");
+            return;
+        };
+        if let Some(st) = slot.as_mut() {
+            st.panel_shown();
+        }
+    });
 }
 
 /// Esc 分层处理。返回 true 表示 Esc 已被弹出物/搜索消费（不隐藏面板）。

@@ -84,21 +84,6 @@ pub fn indicator_position(index: usize, cols: usize, icon_size: u32) -> (f32, f3
     )
 }
 
-/// 标签拖动落点：把标签栏内坐标换算成目标下标（0 起，clamp 到现有分页数内）。
-/// `unit` 是"标签宽（或高）+ 间距"，`pad` 是标签栏首端留白。
-///
-/// 实际拖动在 app.slint 里用同式表达式实时计算（每帧回调 Rust 太啰嗦），
-/// 它引用的尺寸就是本模块的常量经 App 属性下发的；这个函数承载同一公式并在此做单元测试。
-#[allow(dead_code)]
-pub fn tab_drop_index(pos: f32, count: usize, unit: f32, pad: f32) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    let unit = if unit > 0.0 { unit } else { 1.0 };
-    let raw = ((pos - pad) / unit).floor().max(0.0) as usize;
-    raw.min(count - 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,25 +209,6 @@ mod tests {
         // index 10 → col 2, row 1 → (20+160-8, 20+102)
         let (x, y) = indicator_position(10, 8, 64);
         assert_eq!((x, y), (172.0, 122.0));
-    }
-
-    #[test]
-    fn 标签落点按标签宽度划分并收敛() {
-        // 顶部标签：芯片宽 108 + 间距 8，首端留白 12
-        let (unit, pad) = (TAB_CHIP_W + TAB_GAP, TAB_PAD);
-        assert_eq!(tab_drop_index(12.0, 5, unit, pad), 0);
-        assert_eq!(tab_drop_index(80.0, 5, unit, pad), 0);
-        assert_eq!(tab_drop_index(128.0, 5, unit, pad), 1);
-        // 越界收敛到最后一个标签
-        assert_eq!(tab_drop_index(9999.0, 5, unit, pad), 4);
-        // 起点之前（负坐标）收敛到 0
-        assert_eq!(tab_drop_index(-50.0, 5, unit, pad), 0);
-        // 空标签栏
-        assert_eq!(tab_drop_index(100.0, 0, unit, pad), 0);
-        // 左侧标签：芯片高 36 + 间距 8
-        let (unit, pad) = (TAB_CHIP_H + TAB_GAP, TAB_PAD);
-        assert_eq!(tab_drop_index(12.0, 3, unit, pad), 0);
-        assert_eq!(tab_drop_index(56.0, 3, unit, pad), 1);
     }
 
     #[test]

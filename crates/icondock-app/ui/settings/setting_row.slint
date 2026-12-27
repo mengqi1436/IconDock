@@ -1,0 +1,38 @@
+// 设置弹窗各页共用的行组件。页模块在同一个目录下，外壳在上一级的 settings_pop.slint
+import { Theme } from "../common.slint";
+
+// 设置页的一行：左边标签（可带一行说明），右边控件，行内垂直居中。没有说明时行高 56，有说明 64。
+// 行高要给右侧控件留出上下各 12 以上，不然相邻两行的控件会贴在一起
+// 右侧控件写在子元素里。盒式布局里固定高度的控件默认贴着交叉轴的起点，
+// 要用一层居中的纵向布局包住才与标签对齐；横排的多个控件自己再包一层横排
+export component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    // 标签下的一行说明
+    in property <string> detail;
+    // 有内容时占掉说明的位置并变红（热键注册失败的提示），行高不变
+    in property <string> status;
+
+    height: root.detail == "" && root.status == "" ? 56px : 64px;
+    spacing: Theme.space-8;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-4;
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: Theme.text;
+        }
+        Text {
+            visible: root.status != "" || root.detail != "";
+            text: root.status != "" ? root.status : root.detail;
+            font-size: 12px;
+            color: root.status != "" ? Theme.danger : Theme.text-dim;
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}

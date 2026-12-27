@@ -89,7 +89,23 @@ pub struct LibraryInput<'a> {
 /// 构建应用库视图：扫描结果与布局里的目标合并、去重，并算出各标志位。
 ///
 /// 顺序：先扫描结果（按扫描顺序），再布局里独有的目标（按 ID 排序），保持稳定。
+///
+/// 失效判定对每个目标逐条现算（[`is_target_invalid`]，快捷方式要解析目标）。
+/// 扫描线程已经把判定表算好时，改走 [`build_library_view_with`] 免去解析。
 pub fn build_library_view(input: &LibraryInput) -> Vec<LibraryItem> {
+    build_library_view_with(input, &|_| None)
+}
+
+/// [`build_library_view`] 的查表变体：`invalid` 对某目标返回 `Some(是否失效)` 时
+/// 直接采信，返回 `None` 才现场判定（[`is_target_invalid`]）。
+///
+/// 两条路径的语义：生产里扫描线程对每个扫描条目算好判定随结果带回（快捷方式
+/// 解析都在后台线程），主线程重建视图时对扫描来源的目标查表；表里没有的目标
+/// （布局独有的手动条目等）仍现算。测试与工具可以用任意闭包替代表。
+pub fn build_library_view_with(
+    input: &LibraryInput<'_>,
+    invalid: &dyn Fn(&Target) -> Option<bool>,
+) -> Vec<LibraryItem> {
     // 布局里的目标 ID。同一个 target 理论上只该有一个 ID，但导入可能带来重复；
     // 按 ID 排序后取先遇到的，保证结果稳定。
     let mut id_of_target: HashMap<&Target, &str> = HashMap::new();
@@ -118,6 +134,7 @@ pub fn build_library_view(input: &LibraryInput) -> Vec<LibraryItem> {
             input.filter_enabled,
             &known_aumids,
             input.platform,
+            invalid(&scanned.target),
         ));
     }
 
@@ -135,6 +152,7 @@ pub fn build_library_view(input: &LibraryInput) -> Vec<LibraryItem> {
             input.filter_enabled,
             &known_aumids,
             input.platform,
+            invalid(target),
         ));
     }
     items
@@ -150,6 +168,7 @@ fn make_item(
     filter_enabled: bool,
     known_aumids: &HashSet<String>,
     platform: &dyn Platform,
+    invalid: Option<bool>,
 ) -> LibraryItem {
     let name = target.display_name(scanned_name);
     let filtered = source.is_some() && matches_filter_rules(&name, filter_enabled);
@@ -161,7 +180,7 @@ fn make_item(
         filtered,
         target: target.clone(),
         source,
-        invalid: is_target_invalid(target, known_aumids, platform),
+        invalid: invalid.unwrap_or_else(|| is_target_invalid(target, known_aumids, platform)),
     }
 }
 

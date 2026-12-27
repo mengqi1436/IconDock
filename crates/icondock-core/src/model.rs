@@ -118,29 +118,6 @@ impl SystemTool {
         )
     }
 
-    /// 稳定的英文标识，交给界面选图标。动作类工具（锁定、睡眠、关机、重启、
-    /// 休眠、注销）没有可取图标的 shell 对象，界面对这几类画矢量图标，其余
-    /// 类从系统取真图标，这个标识只是备用。
-    pub fn slug(self) -> &'static str {
-        match self {
-            SystemTool::ThisPc => "this_pc",
-            SystemTool::RecycleBin => "recycle_bin",
-            SystemTool::Settings => "settings",
-            SystemTool::ControlPanel => "control_panel",
-            SystemTool::TaskManager => "task_manager",
-            SystemTool::Lock => "lock",
-            SystemTool::Sleep => "sleep",
-            SystemTool::Shutdown => "shutdown",
-            SystemTool::Reboot => "reboot",
-            SystemTool::Logoff => "logoff",
-            SystemTool::Hibernate => "hibernate",
-            SystemTool::Run => "run",
-            SystemTool::NetworkConnections => "network_connections",
-            SystemTool::ShowDesktop => "show_desktop",
-            SystemTool::EmptyRecycleBin => "empty_recycle_bin",
-        }
-    }
-
     /// 界面上显示的中文名。
     pub fn display_name(self) -> &'static str {
         match self {
@@ -481,8 +458,10 @@ pub fn nearest_icon_size(value: i32) -> u32 {
         .unwrap_or(64)
 }
 
-/// 配色家族（2026-12-25 拍板：单选全局方案）。settings 只存所选家族，
-/// 用亮变体还是暗变体由 `theme` 三值（跟随系统/浅色/深色）决定。
+/// 配色家族（2026-12-25 拍板：单选全局方案）。settings 只存所选家族。
+/// 前四套是原创家族，各有亮暗两组，用哪组由 `theme` 三值（跟随系统/浅色/深色）决定；
+/// 后八套照搬 BairesDev AI Colors，各只有本色一组（见 [`SITE_TABLE`]）。
+/// 顺序即设置页色卡的顺序
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorFamily {
@@ -491,15 +470,31 @@ pub enum ColorFamily {
     Purple,
     Green,
     Orange,
+    Sweden,
+    NavyBlush,
+    Turquoise,
+    Autumn,
+    Cyberpunk,
+    HackerNews,
+    Sapphire,
+    Lavender,
 }
 
 impl ColorFamily {
     /// 全部家族，设置气泡色卡的顺序。
-    pub const ALL: [ColorFamily; 4] = [
+    pub const ALL: [ColorFamily; 12] = [
         ColorFamily::Blue,
         ColorFamily::Purple,
         ColorFamily::Green,
         ColorFamily::Orange,
+        ColorFamily::Sweden,
+        ColorFamily::NavyBlush,
+        ColorFamily::Turquoise,
+        ColorFamily::Autumn,
+        ColorFamily::Cyberpunk,
+        ColorFamily::HackerNews,
+        ColorFamily::Sapphire,
+        ColorFamily::Lavender,
     ];
 
     /// 家族显示名（色卡标签）。
@@ -509,12 +504,20 @@ impl ColorFamily {
             ColorFamily::Purple => "紫丁香",
             ColorFamily::Green => "鼠尾草",
             ColorFamily::Orange => "琥珀橙",
+            ColorFamily::Sweden => "北欧蓝",
+            ColorFamily::NavyBlush => "海军粉",
+            ColorFamily::Turquoise => "青碧",
+            ColorFamily::Autumn => "秋赭",
+            ColorFamily::Cyberpunk => "霓虹",
+            ColorFamily::HackerNews => "炭橙",
+            ColorFamily::Sapphire => "深蓝",
+            ColorFamily::Lavender => "暗紫",
         }
     }
 }
 
 /// 一套主题的全部 15 个颜色 token，`#RRGGBB`（不透明）或 `#RRGGBBAA` 字符串。
-/// 八组色值集中在这张表（[`theme_tokens`]），换色值只改这里，不碰界面文件。
+/// 色值只在 [`THEME_TABLE`] 与 [`SITE_TABLE`] 里，换色值不碰界面文件
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
     pub panel_bg: &'static str,
@@ -534,11 +537,14 @@ pub struct ThemeTokens {
     pub warning: &'static str,
 }
 
-/// 4 家族 × 亮暗 = 8 组色值（2026-12-25 拍板的主题规格）。
+/// 原创四家族 × 亮暗 = 8 组色值。
 ///
-/// 蓝家族就是旧版苹果系的色值原样：老用户升级后外观零变化。其余家族照规格换
-/// accent/primary-bg 与中性色；语义色策略：danger 全家族保持苹果红（红=危险的
-/// 跨家族不变式），warning 仅琥珀橙家族换苹果黄（避让同相的 accent）。
+/// 前四家族是 2026-12-25 拍板的主题规格。蓝家族就是旧版苹果系的色值原样：老用户升级后
+/// 外观零变化。其余家族照规格换 accent/primary-bg 与中性色；语义色策略：danger 全家族
+/// 保持苹果红（红=危险的跨家族不变式），warning 仅强调色是橙/红的家族换苹果黄
+/// （避让同相的 accent）。
+///
+/// 原站精选的八套不在这张表里，见 [`SITE_TABLE`]
 const THEME_TABLE: [((ColorFamily, bool), ThemeTokens); 8] = [
     (
         (ColorFamily::Blue, false),
@@ -702,8 +708,12 @@ const THEME_TABLE: [((ColorFamily, bool), ThemeTokens); 8] = [
     ),
 ];
 
-/// 按（配色家族, 亮暗）取一组 token。表是全的，查不到（不可能的组合）时回蓝家族兜底。
+/// 按（配色家族, 亮暗）取一组 token。原创四套查 [`THEME_TABLE`]；原站八套查
+/// [`SITE_TABLE`]，只有本色一组，不看 `dark`。查不到（不可能的组合）时回蓝家族兜底。
 pub fn theme_tokens(family: ColorFamily, dark: bool) -> ThemeTokens {
+    if let Some((_, site)) = site_palette(family) {
+        return site_tokens(family, site);
+    }
     THEME_TABLE
         .iter()
         .find(|(key, _)| *key == (family, dark))
@@ -715,6 +725,176 @@ pub fn theme_tokens(family: ColorFamily, dark: bool) -> ThemeTokens {
                 .map(|(_, tokens)| *tokens)
                 .expect("蓝家族的两个变体必须常在表里")
         })
+}
+
+/// 参考站（BairesDev AI Colors）的一套配色。原站每套只给五个裸色值、不分亮暗，
+/// 照原样保存（顺序同原站，色卡照此显示），再标出其中当强调色的那一个
+struct SitePalette {
+    colors: [&'static str; 5],
+    /// 当强调色的那个色在 `colors` 里的下标：五个里压在底色上看得清的那个
+    accent: usize,
+    /// 强调色块上的字与记号（主按钮文字、勾选框勾号、开关圆点）：强调色偏亮时用深色
+    on_primary: &'static str,
+    /// 本色的底是暗的。原站的八套只有本色一组，界面的亮暗细节由它定，不跟主题三值
+    dark: bool,
+}
+
+/// 原站精选的八套，底色都是原站的第一个色，顺序同 [`ColorFamily::ALL`] 的后八项。
+/// 2026-12-27 用户要求完全照原站的色值：此前把每套稀释成"苹果灰白掺一点色调"的亮暗两组，
+/// 切换配色看不出变化（底色都是近白或近黑，只有强调色在变）
+static SITE_TABLE: [(ColorFamily, SitePalette); 8] = [
+    (
+        ColorFamily::Sweden,
+        SitePalette {
+            colors: ["#f5f5f5", "#005b99", "#4e88ca", "#ffd700", "#e9aa2b"],
+            accent: 1,
+            on_primary: "#ffffff",
+            dark: false,
+        },
+    ),
+    (
+        ColorFamily::NavyBlush,
+        SitePalette {
+            colors: ["#f2f2f2", "#2c3e50", "#57687c", "#f7cac9", "#926b6a"],
+            accent: 2,
+            on_primary: "#ffffff",
+            dark: false,
+        },
+    ),
+    (
+        ColorFamily::Turquoise,
+        SitePalette {
+            colors: ["#e0f2f1", "#26a69a", "#408d86", "#80cbc4", "#43a49b"],
+            accent: 2,
+            on_primary: "#ffffff",
+            dark: false,
+        },
+    ),
+    (
+        ColorFamily::Autumn,
+        SitePalette {
+            colors: ["#f7e1b8", "#8b4513", "#61300d", "#ff672a", "#ff7a45"],
+            accent: 1,
+            on_primary: "#ffffff",
+            dark: false,
+        },
+    ),
+    (
+        ColorFamily::Cyberpunk,
+        SitePalette {
+            colors: ["#0f0f0f", "#ff6b6b", "#dd4d51", "#00ffff", "#00999b"],
+            accent: 1,
+            on_primary: "#1d1d1f",
+            dark: true,
+        },
+    ),
+    (
+        ColorFamily::HackerNews,
+        SitePalette {
+            colors: ["#1d1f21", "#ff6600", "#ff983f", "#f5f5f5", "#929292"],
+            accent: 1,
+            on_primary: "#1d1d1f",
+            dark: true,
+        },
+    ),
+    (
+        ColorFamily::Sapphire,
+        SitePalette {
+            colors: ["#0f1c2e", "#1f3a5f", "#4d648d", "#3d5a80", "#cee8ff"],
+            accent: 4,
+            on_primary: "#1d1d1f",
+            dark: true,
+        },
+    ),
+    (
+        ColorFamily::Lavender,
+        SitePalette {
+            colors: ["#3b2d4d", "#7b4f8e", "#563763", "#b794c0", "#895896"],
+            accent: 3,
+            on_primary: "#1d1d1f",
+            dark: true,
+        },
+    ),
+];
+
+fn site_palette(family: ColorFamily) -> Option<&'static (ColorFamily, SitePalette)> {
+    SITE_TABLE.iter().find(|(found, _)| *found == family)
+}
+
+/// 原站给某套配色的五个色值（顺序同原站），设置页的色卡照它显示。
+/// 原创四套不是从原站来的，返回 `None`
+pub fn source_colors(family: ColorFamily) -> Option<[&'static str; 5]> {
+    site_palette(family).map(|(_, site)| site.colors)
+}
+
+/// 某套配色实际以亮还是暗的面貌出现：主题三值只对各有亮暗两组的原创四套生效，
+/// 原站八套固定是本色
+pub fn resolves_dark(family: ColorFamily, theme_dark: bool) -> bool {
+    match site_palette(family) {
+        Some((_, site)) => site.dark,
+        None => theme_dark,
+    }
+}
+
+/// 原站的一套落成 15 个 token：三个底色与强调色逐字取原站色值。原站不给文字色
+/// （它自己的预览也用近黑近白），文字、叠加层与语义色按本色亮暗取全局的中性两套
+const fn site_tokens(family: ColorFamily, site: &SitePalette) -> ThemeTokens {
+    let background = site.colors[0];
+    let accent = site.colors[site.accent];
+    // warning 仅强调色是橙/红的家族换苹果黄（避让同相的 accent），与原创四套同一策略
+    let warm = matches!(
+        family,
+        ColorFamily::Autumn | ColorFamily::Cyberpunk | ColorFamily::HackerNews
+    );
+    let (text, text_dim, danger, warning) = if site.dark {
+        (
+            "#f5f5f7",
+            "#a1a1a6",
+            "#ff453a",
+            if warm { "#ffd60a" } else { "#ff9f0a" },
+        )
+    } else {
+        (
+            "#1d1d1f",
+            "#6e6e73",
+            "#d70015",
+            if warm { "#ffcc00" } else { "#ff9500" },
+        )
+    };
+    let (button, selected_bg, tile, hover, border) = if site.dark {
+        (
+            "#ffffff14",
+            "#ffffff2e",
+            "#ffffff14",
+            "#ffffff1f",
+            "#ffffff1f",
+        )
+    } else {
+        (
+            "#ffffff",
+            "#0000001f",
+            "#00000012",
+            "#0000000a",
+            "#00000014",
+        )
+    };
+    ThemeTokens {
+        panel_bg: background,
+        window_bg: background,
+        menu_bg: background,
+        button,
+        selected_bg,
+        tile,
+        hover,
+        accent,
+        primary_bg: accent,
+        on_primary: site.on_primary,
+        text,
+        text_dim,
+        border,
+        danger,
+        warning,
+    }
 }
 
 /// 设置数据，对应 `settings.json`。默认值全部来自方案 4.11、4.6 与任务拍板项。
@@ -1412,6 +1592,106 @@ mod tests {
         assert_eq!(keys.len(), 6);
     }
 
+    /// 固定种子的 xorshift64*（种子非 0），属性测试不引依赖用。
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+    }
+
+    #[test]
+    fn identity_key_property_ignores_case_slashes_and_padding() {
+        let mut rng = XorShift(0x0123_4567_89AB_CDEF);
+        let letters = |rng: &mut XorShift, count: u64| -> String {
+            (0..count)
+                .map(|_| (b'a' + (rng.next() % 26) as u8) as char)
+                .collect()
+        };
+        // 随机路径：盘符 + 2~4 个随机小写段，末段带索引保证不同路径归一后仍不同
+        let make_path = |rng: &mut XorShift, index: usize| -> String {
+            let mut path = String::from("c:");
+            let segment_count = 2 + rng.next() % 3;
+            for _ in 0..segment_count {
+                path.push('\\');
+                let length = 1 + rng.next() % 6;
+                path.push_str(&letters(rng, length));
+            }
+            path.push_str(&format!("\\u{index}"));
+            path
+        };
+        let lnk = |path: &str| Target::Lnk {
+            path: path.to_owned(),
+            display: Display::default(),
+        };
+
+        let mut keys = HashSet::new();
+        for index in 0..200 {
+            let path = make_path(&mut rng, index);
+            let canonical = lnk(&path).identity_key();
+            // 同一路径的拼写变体：大写、正斜杠、首尾空白、三者组合，键必须相同
+            assert_eq!(
+                lnk(&path.to_uppercase()).identity_key(),
+                canonical,
+                "{path}"
+            );
+            assert_eq!(
+                lnk(&path.replace('\\', "/")).identity_key(),
+                canonical,
+                "{path}"
+            );
+            assert_eq!(
+                lnk(&format!("  {path} ")).identity_key(),
+                canonical,
+                "{path}"
+            );
+            let combined = format!("\t{}", path.replace('\\', "/").to_uppercase());
+            assert_eq!(lnk(&combined).identity_key(), canonical, "{path}");
+            // 不同路径（末段索引不同，归一后不同）的键必须不同
+            assert!(
+                keys.insert(canonical.clone()),
+                "第 {index} 条路径的键与其他路径重复：{canonical}"
+            );
+        }
+
+        // 同一字符串走六种类型：键两两不同
+        let same = "c:\\Tools\\App";
+        let six = HashSet::from([
+            lnk(same).identity_key(),
+            Target::File {
+                path: same.to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::Folder {
+                path: same.to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::Url {
+                url: same.to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::Appx {
+                aumid: same.to_owned(),
+                display: Display::default(),
+            }
+            .identity_key(),
+            Target::System {
+                tool: SystemTool::Lock,
+            }
+            .identity_key(),
+        ]);
+        assert_eq!(six.len(), 6, "六种类型的键应两两不同：{six:?}");
+    }
+
     #[test]
     fn id_generator_is_deterministic_and_unique() {
         let mut gen = IdGenerator::with_seed(0x1234);
@@ -1467,6 +1747,74 @@ mod tests {
         assert_eq!(nearest_icon_size(10_000), 96);
     }
 
+    /// 按规格独立计算最近档（不调用被测函数）：输入先钳到非负，再取距离最小的档，
+    /// 平手归先出现的较小档（严格小于才更新）。
+    fn expected_nearest(value: i32) -> u32 {
+        let v = value.max(0) as u32;
+        let mut best = ICON_SIZE_STEPS[0];
+        for &step in &ICON_SIZE_STEPS {
+            if step.abs_diff(v) < best.abs_diff(v) {
+                best = step;
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn nearest_icon_size_property_always_lands_on_the_closest_step() {
+        // 边界值：档位两侧、零点、i32 两端
+        let mut cases: Vec<i32> = vec![
+            i32::MIN,
+            i32::MIN + 1,
+            -256,
+            -1,
+            0,
+            1,
+            31,
+            32,
+            33,
+            47,
+            48,
+            49,
+            63,
+            64,
+            65,
+            95,
+            96,
+            97,
+            255,
+            256,
+            257,
+            10_000,
+            i32::MAX,
+        ];
+        // 固定种子的 10000 个随机值：手写 xorshift64*，不引依赖（种子非 0）
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+            state
+        };
+        for _ in 0..10_000 {
+            cases.push(next() as u32 as i32);
+        }
+
+        for value in cases {
+            let got = nearest_icon_size(value);
+            assert!(
+                ICON_SIZE_STEPS.contains(&got),
+                "nearest_icon_size({value}) = {got} 不在档位表里"
+            );
+            assert_eq!(
+                got,
+                expected_nearest(value),
+                "nearest_icon_size({value}) 不是按规格的最近档"
+            );
+        }
+    }
+
     #[test]
     fn color_family_defaults_to_blue_when_the_field_is_missing() {
         // 旧 settings.json 没有 color_family 字段：serde 的 default 让它落蓝家族，
@@ -1483,6 +1831,36 @@ mod tests {
             serde_json::to_string(&ColorFamily::Purple).unwrap(),
             "\"purple\""
         );
+    }
+
+    #[test]
+    fn theme_tables_cover_every_family_exactly_once() {
+        // 直接看表本身：theme_tokens 查不到键会静默回蓝家族，从它取值的测试
+        // 探不出"表漏一套"。原创四套在 THEME_TABLE 里各要亮暗两组（用 "家族-亮暗"
+        // 字符串做键，ColorFamily 自身没有 Hash），原站八套在 SITE_TABLE 里各只占一项
+        let mut seen = HashSet::<String>::new();
+        for (key, _) in THEME_TABLE.iter() {
+            let label = format!("{:?}-{}", key.0, key.1);
+            assert!(seen.insert(label), "键重复：{key:?}");
+        }
+        for (found, _) in SITE_TABLE.iter() {
+            assert!(
+                seen.insert(format!("{found:?}-原站")),
+                "原站表里重复：{found:?}"
+            );
+        }
+        assert_eq!(
+            seen.len(),
+            ColorFamily::ALL.len() + 4,
+            "两张表合起来：每个家族出现一次，原创四套多一个亮暗变体"
+        );
+        for family in ColorFamily::ALL {
+            let covered = [false, true]
+                .iter()
+                .any(|dark| seen.contains(&format!("{family:?}-{dark}")))
+                || seen.contains(&format!("{family:?}-原站"));
+            assert!(covered, "两张表都没有：{family:?}");
+        }
     }
 
     #[test]
@@ -1539,17 +1917,248 @@ mod tests {
 
     #[test]
     fn semantic_colors_follow_the_agreed_strategy() {
+        // 语义色按这套配色实际的亮暗取值：主题三值只管得了原创四套
+        fn expect(
+            family: ColorFamily,
+            dark: bool,
+            light: &'static str,
+            night: &'static str,
+        ) -> &'static str {
+            if resolves_dark(family, dark) {
+                night
+            } else {
+                light
+            }
+        }
         // danger 跨家族恒为苹果红（红=危险的不变式）
         for family in ColorFamily::ALL {
-            assert_eq!(theme_tokens(family, false).danger, "#d70015");
-            assert_eq!(theme_tokens(family, true).danger, "#ff453a");
+            for dark in [false, true] {
+                assert_eq!(
+                    theme_tokens(family, dark).danger,
+                    expect(family, dark, "#d70015", "#ff453a"),
+                    "{family:?} dark={dark}"
+                );
+            }
         }
-        // warning 仅琥珀橙家族换苹果黄（避让同相的 accent），其余保持苹果橙
-        assert_eq!(theme_tokens(ColorFamily::Orange, false).warning, "#ffcc00");
-        assert_eq!(theme_tokens(ColorFamily::Orange, true).warning, "#ffd60a");
-        for family in [ColorFamily::Blue, ColorFamily::Purple, ColorFamily::Green] {
-            assert_eq!(theme_tokens(family, false).warning, "#ff9500");
-            assert_eq!(theme_tokens(family, true).warning, "#ff9f0a");
+        // warning 仅强调色是橙/红的家族换苹果黄（避让同相的 accent），其余保持苹果橙
+        for (families, light, night) in [
+            (
+                vec![
+                    ColorFamily::Orange,
+                    ColorFamily::Autumn,
+                    ColorFamily::Cyberpunk,
+                    ColorFamily::HackerNews,
+                ],
+                "#ffcc00",
+                "#ffd60a",
+            ),
+            (
+                vec![
+                    ColorFamily::Blue,
+                    ColorFamily::Purple,
+                    ColorFamily::Green,
+                    ColorFamily::Sweden,
+                    ColorFamily::NavyBlush,
+                    ColorFamily::Turquoise,
+                    ColorFamily::Sapphire,
+                    ColorFamily::Lavender,
+                ],
+                "#ff9500",
+                "#ff9f0a",
+            ),
+        ] {
+            for family in families {
+                for dark in [false, true] {
+                    assert_eq!(
+                        theme_tokens(family, dark).warning,
+                        expect(family, dark, light, night),
+                        "{family:?} dark={dark}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// WCAG 相对亮度。
+    fn relative_luminance(hex: &str) -> f64 {
+        let body = &hex[1..7];
+        let channel = |i: usize| {
+            let v = u8::from_str_radix(&body[i..i + 2], 16).expect("十六进制") as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (la, lb) = {
+            let (x, y) = (relative_luminance(a), relative_luminance(b));
+            if x < y {
+                (y, x)
+            } else {
+                (x, y)
+            }
+        };
+        (la + 0.05) / (lb + 0.05)
+    }
+
+    #[test]
+    fn every_family_is_readable_in_both_variants() {
+        // 文字、次要文字、强调色压在窗口底上都要看得清，主按钮上的字也要看得清。
+        // 门槛取 3.9：全部家族里最低的是紫丁香亮变体的强调色 #af52de（苹果系统紫，3.96），
+        // 它是 2026-12-25 定下并已发布的值，不为了过测试改动它。主文字 7.0。
+        // 唯一例外是青碧，见循环里
+        for family in ColorFamily::ALL {
+            // 青碧是原站的色值：五个色里最深的 #408d86 压在浅青底上也只有 3.38。不为过线
+            // 改原站的色；强调色只画开关、按钮底、勾选框与图标这类实心色块，
+            // WCAG 对非文字用途的线是 3.0
+            let accent_floor = if family == ColorFamily::Turquoise {
+                3.3
+            } else {
+                3.9
+            };
+            for dark in [false, true] {
+                let t = theme_tokens(family, dark);
+                let bg = t.window_bg;
+                let case = format!("{family:?} dark={dark}");
+                assert!(
+                    contrast(t.text, bg) >= 7.0,
+                    "{case}：主文字对比 {}",
+                    contrast(t.text, bg)
+                );
+                assert!(
+                    contrast(t.text_dim, bg) >= 3.9,
+                    "{case}：次要文字对比 {}",
+                    contrast(t.text_dim, bg)
+                );
+                assert!(
+                    contrast(t.accent, bg) >= accent_floor,
+                    "{case}：强调色对比 {}",
+                    contrast(t.accent, bg)
+                );
+                assert!(
+                    contrast(t.on_primary, t.primary_bg) >= 3.9,
+                    "{case}：主按钮文字对比 {}",
+                    contrast(t.on_primary, t.primary_bg)
+                );
+            }
+        }
+    }
+
+    /// 参考站（BairesDev AI Colors）给精选八套的五个色值，照原站顺序。它是下面几条测试的
+    /// 钉子：表里的色值必须逐字等于这里，防止哪次"调一下"又把原站的色稀释掉
+    const SITE_COLORS: [(ColorFamily, [&str; 5]); 8] = [
+        (
+            ColorFamily::Sweden,
+            ["#f5f5f5", "#005b99", "#4e88ca", "#ffd700", "#e9aa2b"],
+        ),
+        (
+            ColorFamily::NavyBlush,
+            ["#f2f2f2", "#2c3e50", "#57687c", "#f7cac9", "#926b6a"],
+        ),
+        (
+            ColorFamily::Turquoise,
+            ["#e0f2f1", "#26a69a", "#408d86", "#80cbc4", "#43a49b"],
+        ),
+        (
+            ColorFamily::Autumn,
+            ["#f7e1b8", "#8b4513", "#61300d", "#ff672a", "#ff7a45"],
+        ),
+        (
+            ColorFamily::Cyberpunk,
+            ["#0f0f0f", "#ff6b6b", "#dd4d51", "#00ffff", "#00999b"],
+        ),
+        (
+            ColorFamily::HackerNews,
+            ["#1d1f21", "#ff6600", "#ff983f", "#f5f5f5", "#929292"],
+        ),
+        (
+            ColorFamily::Sapphire,
+            ["#0f1c2e", "#1f3a5f", "#4d648d", "#3d5a80", "#cee8ff"],
+        ),
+        (
+            ColorFamily::Lavender,
+            ["#3b2d4d", "#7b4f8e", "#563763", "#b794c0", "#895896"],
+        ),
+    ];
+
+    #[test]
+    fn site_families_show_the_site_colors_verbatim() {
+        // 参考站每套只有一个样子（一个底色加四个色），不分亮暗。底色逐字用原站的第一个色，
+        // 强调色逐字用原站五个色之一；主题三值不为它们另造一个变体，亮暗两项是同一组
+        for (family, colors) in SITE_COLORS {
+            let light = theme_tokens(family, false);
+            let dark = theme_tokens(family, true);
+            assert_eq!(
+                format!("{light:?}"),
+                format!("{dark:?}"),
+                "{family:?} 的亮暗两组应当是同一组"
+            );
+            for surface in [light.panel_bg, light.window_bg, light.menu_bg] {
+                assert_eq!(
+                    surface, colors[0],
+                    "{family:?} 的底色应当逐字是原站的第一色"
+                );
+            }
+            assert!(
+                colors.contains(&light.accent),
+                "{family:?} 的强调色 {} 不在原站五色里",
+                light.accent
+            );
+        }
+    }
+
+    #[test]
+    fn swatches_of_site_families_carry_the_site_colors() {
+        for (family, colors) in SITE_COLORS {
+            assert_eq!(source_colors(family), Some(colors), "{family:?}");
+        }
+        for family in [
+            ColorFamily::Blue,
+            ColorFamily::Purple,
+            ColorFamily::Green,
+            ColorFamily::Orange,
+        ] {
+            assert_eq!(source_colors(family), None, "{family:?} 不是从原站来的");
+        }
+    }
+
+    #[test]
+    fn the_theme_setting_only_switches_the_original_families() {
+        for family in [
+            ColorFamily::Blue,
+            ColorFamily::Purple,
+            ColorFamily::Green,
+            ColorFamily::Orange,
+        ] {
+            assert!(!resolves_dark(family, false), "{family:?}");
+            assert!(resolves_dark(family, true), "{family:?}");
+        }
+        // 原站八套固定是本色：北欧蓝、海军粉、青碧、秋赭是亮底，其余四套是暗底
+        for family in [
+            ColorFamily::Sweden,
+            ColorFamily::NavyBlush,
+            ColorFamily::Turquoise,
+            ColorFamily::Autumn,
+        ] {
+            assert!(
+                !resolves_dark(family, false) && !resolves_dark(family, true),
+                "{family:?} 本色是亮底"
+            );
+        }
+        for family in [
+            ColorFamily::Cyberpunk,
+            ColorFamily::HackerNews,
+            ColorFamily::Sapphire,
+            ColorFamily::Lavender,
+        ] {
+            assert!(
+                resolves_dark(family, false) && resolves_dark(family, true),
+                "{family:?} 本色是暗底"
+            );
         }
     }
 }

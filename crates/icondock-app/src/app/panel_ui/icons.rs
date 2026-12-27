@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 
+use icondock_core::model::Target;
+
 use slint::Image;
 
 /// 缓存容量上限（条数）。三档图标 x 数百条目标远够用，主要是防失控。
@@ -33,6 +35,17 @@ impl IconKey {
             variant: variant.into(),
         }
     }
+}
+
+/// 按目标与物理像素尺寸构造图标键：变体取目标显示设置里的自定义图标路径，
+/// 没有就空串（用目标自带图标）。网格、搜索、添加窗口共用这一条规则，
+/// 变体语义在哪处分了叉，同一目标就会吃两份缓存、重复发起提取。
+pub(super) fn icon_key_for(target: &Target, size: u32) -> IconKey {
+    let variant = target
+        .display()
+        .and_then(|d| d.icon.clone())
+        .unwrap_or_default();
+    IconKey::new(target.identity_key(), size, variant)
 }
 
 #[derive(Debug, Default)]
@@ -100,12 +113,6 @@ impl IconCache {
     pub fn is_pending(&self, key: &IconKey) -> bool {
         self.pending.contains(key)
     }
-
-    /// 缓存条数（测试断言用；正式路径不读它）。
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
 }
 
 #[cfg(test)]
@@ -155,17 +162,17 @@ mod tests {
         for id in ["a", "b", "c"] {
             cache.insert(key(id, 64), Image::default());
         }
-        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.map.len(), 3);
 
         cache.insert(key("d", 64), Image::default());
-        assert_eq!(cache.len(), 3, "容量不超上限");
+        assert_eq!(cache.map.len(), 3, "容量不超上限");
         assert!(cache.get(&key("a", 64)).is_none(), "最旧的 a 被驱逐");
         assert!(cache.get(&key("b", 64)).is_some());
         assert!(cache.get(&key("d", 64)).is_some());
 
         // 覆盖写入不产生驱逐、不增长
         cache.insert(key("d", 64), Image::default());
-        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.map.len(), 3);
     }
 
     #[test]
@@ -177,7 +184,7 @@ mod tests {
         assert!(cache.mark_pending(&c));
         // c 的图标回来了，挤掉 a
         cache.insert(c.clone(), Image::default());
-        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.map.len(), 2);
         assert!(!cache.is_pending(&c));
     }
 }

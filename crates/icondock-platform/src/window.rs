@@ -10,10 +10,7 @@ use std::time::Duration;
 
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWINDOWATTRIBUTE,
-};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -159,35 +156,6 @@ pub fn set_window_big_icon(hwnd: isize) -> bool {
         );
     }
     true
-}
-
-/// 告诉系统这个窗口用深色还是浅色的边框与标题。
-///
-/// `DWMWA_USE_IMMERSIVE_DARK_MODE` 的属性值在新系统上是 20，旧系统的内部预览版
-/// 是 19；20 失败时换 19 再试一次，仍然失败就忽略（不影响功能）。
-pub fn set_dark_mode(hwnd: isize, dark: bool) {
-    if hwnd == 0 {
-        return;
-    }
-    let value: u32 = u32::from(dark);
-    // 安全性：DwmSetWindowAttribute 只读 value 的 4 个字节
-    unsafe {
-        if DwmSetWindowAttribute(
-            HWND(hwnd as _),
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &value as *const u32 as *const core::ffi::c_void,
-            4,
-        )
-        .is_err()
-        {
-            let _ = DwmSetWindowAttribute(
-                HWND(hwnd as _),
-                DWMWINDOWATTRIBUTE(19),
-                &value as *const u32 as *const core::ffi::c_void,
-                4,
-            );
-        }
-    }
 }
 
 /// 窗口处于最小化状态时把它还原成正常大小，返回还原后窗口是否正常（不最小化）。
@@ -462,10 +430,11 @@ mod tests {
     };
 
     use super::{
-        arm_reshow_suppression, ensure_restored, install_default_owner, now_unix_ms,
-        set_tool_window, set_window_big_icon, tool_window_reshow_active, DEFAULT_OWNER,
-        RESHOW_UNTIL_MS,
+        arm_reshow_suppression, ensure_restored, install_default_owner, install_style_guard,
+        now_unix_ms, set_backdrop, set_foreground_window, set_tool_window, set_window_big_icon,
+        tool_window_reshow_active, Backdrop, DEFAULT_OWNER, RESHOW_UNTIL_MS,
     };
+    use icondock_core::platform::PlatformError;
 
     /// 会写全局抑制期与属主句柄的测试都要拿这把锁，防止并行测试互相踩
     static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -486,6 +455,28 @@ mod tests {
     #[test]
     fn 窗口句柄无效时视作无需还原() {
         assert!(ensure_restored(0));
+    }
+
+    /// 同上：句柄无效时不抢前台，也不能当成设成功了
+    #[test]
+    fn 窗口句柄无效时不设前台并返回失败() {
+        assert!(!set_foreground_window(0));
+    }
+
+    /// 同上：句柄无效时不设系统背景，返回 System 错误
+    #[test]
+    fn 窗口句柄无效时设背景返回错误() {
+        let error = set_backdrop(0, Backdrop::Mica).expect_err("句柄为 0 应当返回错误");
+        assert!(
+            matches!(error, PlatformError::System(_)),
+            "应当是 System 错误，实际是 {error:?}"
+        );
+    }
+
+    /// 同上：句柄无效时不装守卫，也不能当成装成功了
+    #[test]
+    fn 窗口句柄无效时不装守卫并返回失败() {
+        assert!(!install_style_guard(0));
     }
 
     /// 抑制期只在截止时刻前生效：置一个未来时刻算生效，过点或清零都算失效

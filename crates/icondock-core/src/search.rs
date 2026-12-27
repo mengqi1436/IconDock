@@ -18,10 +18,6 @@ use std::collections::BTreeSet;
 
 use pinyin::ToPinyin;
 
-use crate::library::LibraryItem;
-use crate::ordering;
-use crate::platform::Platform;
-
 /// 拼音变体的组合上限。极端名称（一长串多音字）的组合数是读音数的指数，
 /// 到上限就停止展开：宁可长名字的某些拼音组合搜不到，也不把内存吃爆。
 const MAX_VARIANTS: usize = 4096;
@@ -192,26 +188,6 @@ impl NameIndex {
         }
     }
 
-    /// 规范化后的名称。
-    pub fn normalized(&self) -> &str {
-        &self.normalized
-    }
-
-    /// 英文首字母缩写（可能为空）。
-    pub fn abbreviations(&self) -> &[String] {
-        &self.abbreviations
-    }
-
-    /// 全拼索引（已去重）。
-    pub fn pinyin_full(&self) -> &[String] {
-        &self.pinyin_full
-    }
-
-    /// 首字母索引（已去重）。
-    pub fn pinyin_initials(&self) -> &[String] {
-        &self.pinyin_initials
-    }
-
     /// 查询是否命中：规范化后的查询对四份索引分别做子串匹配，任一命中即命中。
     pub fn matches(&self, query: &str) -> bool {
         let query = normalize(query);
@@ -226,62 +202,19 @@ impl NameIndex {
     }
 }
 
-/// 构建名称索引。
-pub fn build_index(name: &str) -> NameIndex {
-    NameIndex::new(name)
-}
-
-/// 在应用库视图里搜索：命中的条目按"已加入分页的在前，其余按名称"排序（4.5）。
-///
-/// `item.in_tabs` 就是排序依据，由 [`crate::library::build_library_view`] 算好。
-/// 每次调用都会重建索引；名称列表大且输入频繁时，调用方可以自行缓存
-/// [`NameIndex`]。结果不截断，界面层最多显示 50 条。
-pub fn search_library<'a>(
-    items: &'a [LibraryItem],
-    query: &str,
-    platform: &dyn Platform,
-) -> Vec<&'a LibraryItem> {
-    let mut hits: Vec<&LibraryItem> = items
-        .iter()
-        .filter(|item| NameIndex::new(&item.name).matches(query))
-        .collect();
-    ordering::sort_pinned_first(&mut hits, |item| item.in_tabs, |item| &item.name, platform);
-    hits
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakePlatform, FakeState};
-    use crate::library::LibraryItem;
-    use crate::model::{Display, Target};
-    use crate::platform::LibrarySource;
-
-    fn item(id: &str, name: &str, in_tabs: bool) -> LibraryItem {
-        LibraryItem {
-            id: Some(id.to_owned()),
-            target: Target::Lnk {
-                path: format!("C:\\{id}.lnk"),
-                display: Display::default(),
-            },
-            name: name.to_owned(),
-            source: Some(LibrarySource::UserStartMenu),
-            filtered: false,
-            hidden: false,
-            in_tabs,
-            invalid: false,
-        }
-    }
 
     #[test]
     fn normalized_name_keeps_only_lowercased_letters_and_digits() {
         assert_eq!(
-            NameIndex::new("Visual Studio Code").normalized(),
+            NameIndex::new("Visual Studio Code").normalized,
             "visualstudiocode"
         );
-        assert_eq!(NameIndex::new("  7-Zip ").normalized(), "7zip");
-        assert_eq!(NameIndex::new("微信").normalized(), "微信");
-        assert_eq!(NameIndex::new(" , . ").normalized(), "");
+        assert_eq!(NameIndex::new("  7-Zip ").normalized, "7zip");
+        assert_eq!(NameIndex::new("微信").normalized, "微信");
+        assert_eq!(NameIndex::new(" , . ").normalized, "");
     }
 
     #[test]
@@ -300,39 +233,39 @@ mod tests {
 
     #[test]
     fn abbreviations_use_word_initials() {
-        let index = build_index("Visual Studio Code");
-        assert_eq!(index.abbreviations(), &["vsc".to_owned()]);
+        let index = NameIndex::new("Visual Studio Code");
+        assert_eq!(index.abbreviations, &["vsc".to_owned()]);
         assert!(index.matches("vsc"), "vsc 应命中 Visual Studio Code");
 
-        let index = build_index("7-Zip");
+        let index = NameIndex::new("7-Zip");
         assert_eq!(
-            index.abbreviations(),
+            index.abbreviations,
             &["z".to_owned()],
             "数字词跳过，字母词取首字母"
         );
         assert!(index.matches("7z"), "7z 应命中 7-Zip（走规范化子串）");
 
         // 没有英文词就没有缩写
-        let index = build_index("微信");
-        assert!(index.abbreviations().is_empty());
+        let index = NameIndex::new("微信");
+        assert!(index.abbreviations.is_empty());
 
         // 中英混合：只取英文词的首字母
-        let index = build_index("微信 WeChat");
-        assert_eq!(index.abbreviations(), &["w".to_owned()]);
+        let index = NameIndex::new("微信 WeChat");
+        assert_eq!(index.abbreviations, &["w".to_owned()]);
     }
 
     #[test]
     fn pinyin_uses_primary_reading_only() {
-        let index = build_index("微信");
+        let index = NameIndex::new("微信");
         assert!(
-            index.pinyin_full().iter().any(|f| f == "weixin"),
+            index.pinyin_full.iter().any(|f| f == "weixin"),
             "全拼 {:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
         assert!(
-            index.pinyin_initials().iter().any(|i| i == "wx"),
+            index.pinyin_initials.iter().any(|i| i == "wx"),
             "首字母 {:?}",
-            index.pinyin_initials()
+            index.pinyin_initials
         );
         assert!(index.matches("weixin"));
         assert!(index.matches("wx"));
@@ -344,45 +277,40 @@ mod tests {
     #[test]
     fn heteronym_whitelist_adds_extra_readings() {
         // 重：首选与白名单读音都应出现在索引里（zhong 或 chong 的首选 + 另一个）
-        let index = build_index("重复");
-        let has = |s: &str| index.pinyin_full().iter().any(|f| f == s);
+        let index = NameIndex::new("重复");
+        let has = |s: &str| index.pinyin_full.iter().any(|f| f == s);
         assert!(
             has("zhongfu"),
             "首选读音应在索引里：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
         assert!(
             has("chongfu"),
             "白名单读音应在索引里：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
 
         // 率：lǜ 在 plain 里是 lü，应转成 v
-        let index = build_index("效率");
+        let index = NameIndex::new("效率");
         assert!(
-            index.pinyin_full().iter().any(|f| f.contains("lv")),
+            index.pinyin_full.iter().any(|f| f.contains("lv")),
             "lü 应转成 v：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
         assert!(
-            index.pinyin_full().iter().any(|f| f.contains("shuai")),
+            index.pinyin_full.iter().any(|f| f.contains("shuai")),
             "率的白名单读音应在：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
 
         // 去声调同形的字（担）不产生多余读音
-        let index = build_index("负担");
+        let index = NameIndex::new("负担");
         let dans: Vec<&String> = index
-            .pinyin_full()
+            .pinyin_full
             .iter()
             .filter(|f| f.ends_with("dan"))
             .collect();
-        assert_eq!(
-            dans.len(),
-            1,
-            "担只有一个去调读音：{:?}",
-            index.pinyin_full()
-        );
+        assert_eq!(dans.len(), 1, "担只有一个去调读音：{:?}", index.pinyin_full);
     }
 
     #[test]
@@ -418,24 +346,24 @@ mod tests {
     #[test]
     fn wrong_heteronym_readings_do_not_match() {
         // tq：'重'只有 zhong/chong，没有 tong 读音
-        let index = build_index("重庆银行");
+        let index = NameIndex::new("重庆银行");
         assert!(!index.matches("tq"), "tq 不应命中重庆银行");
 
         // ws：'微信'全拼 weixin、首字母 wx，都没有 ws
-        let index = build_index("微信");
+        let index = NameIndex::new("微信");
         assert!(!index.matches("ws"), "ws 不应命中微信");
 
         // bdd：'拼多多'全拼 pinduoduo、首字母 pdd，都没有 bdd
-        let index = build_index("拼多多");
+        let index = NameIndex::new("拼多多");
         assert!(!index.matches("bdd"), "bdd 不应命中拼多多");
     }
 
     #[test]
     fn heteronym_queries_find_names_via_extra_readings() {
         // 银行的'行'取 hang（白名单或首选），cq / zsyh 应命中
-        let index = build_index("重庆银行");
+        let index = NameIndex::new("重庆银行");
         assert!(index.matches("cq"), "cq 应命中重庆银行");
-        let index = build_index("招商银行");
+        let index = NameIndex::new("招商银行");
         assert!(index.matches("zs"));
         assert!(
             index.matches("zsyh"),
@@ -443,33 +371,33 @@ mod tests {
         );
 
         // 了解的'了'：liao 一定在索引里（首选或白名单之一）
-        let index = build_index("了解");
+        let index = NameIndex::new("了解");
         assert!(
-            index.pinyin_full().iter().any(|f| f.contains("liao")),
+            index.pinyin_full.iter().any(|f| f.contains("liao")),
             "liao 应在索引里：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
         assert!(index.matches("liaojie"));
     }
 
     #[test]
     fn english_and_mixed_names_match() {
-        assert!(build_index("Visual Studio Code").matches("vsc"));
-        assert!(build_index("7-Zip").matches("7z"));
+        assert!(NameIndex::new("Visual Studio Code").matches("vsc"));
+        assert!(NameIndex::new("7-Zip").matches("7z"));
         assert!(
-            build_index("QQ邮箱").matches("qqyx"),
+            NameIndex::new("QQ邮箱").matches("qqyx"),
             "首字母索引 {:?}",
-            build_index("QQ邮箱").pinyin_initials()
+            NameIndex::new("QQ邮箱").pinyin_initials
         );
-        assert!(build_index("QQ邮箱").matches("qqyouxiang"));
+        assert!(NameIndex::new("QQ邮箱").matches("qqyouxiang"));
         // 查询词也规范化：大小写、空格、标点
-        assert!(build_index("Visual Studio Code").matches("VSC"));
-        assert!(build_index("Visual Studio Code").matches(" V, S; C "));
+        assert!(NameIndex::new("Visual Studio Code").matches("VSC"));
+        assert!(NameIndex::new("Visual Studio Code").matches(" V, S; C "));
     }
 
     #[test]
     fn empty_and_punctuation_only_queries_match_nothing() {
-        let index = build_index("微信");
+        let index = NameIndex::new("微信");
         assert!(!index.matches(""));
         assert!(!index.matches("!!!"));
         assert!(!index.matches("   "));
@@ -479,16 +407,16 @@ mod tests {
     fn combinations_are_capped() {
         // 40 个'重'字：朴素展开是 2^40 个组合，必须被上限截断
         let name = "重".repeat(40);
-        let index = build_index(&name);
+        let index = NameIndex::new(&name);
         assert!(
-            index.pinyin_full().len() <= MAX_VARIANTS,
+            index.pinyin_full.len() <= MAX_VARIANTS,
             "组合数应被截断：{}",
-            index.pinyin_full().len()
+            index.pinyin_full.len()
         );
-        assert!(index.pinyin_initials().len() <= MAX_VARIANTS);
+        assert!(index.pinyin_initials.len() <= MAX_VARIANTS);
         // 截断后至少首选组合还在
         assert!(index
-            .pinyin_full()
+            .pinyin_full
             .iter()
             .any(|f| f.starts_with("zhong") || f.starts_with("chong")));
     }
@@ -496,62 +424,30 @@ mod tests {
     #[test]
     fn index_dedupes_pinyin_variants() {
         // 哔哩哔哩：即使'哩'有多个读音，去重后索引也很小
-        let index = build_index("哔哩哔哩");
+        let index = NameIndex::new("哔哩哔哩");
         assert!(
-            index.pinyin_full().len() <= 16,
+            index.pinyin_full.len() <= 16,
             "去重后组合不应爆炸：{:?}",
-            index.pinyin_full()
+            index.pinyin_full
         );
         assert!(index.matches("bilibili"));
         // 首字母串以"哔= b、哩= l"开头
         assert!(
-            index.pinyin_initials().iter().all(|i| i.starts_with("bl")),
+            index.pinyin_initials.iter().all(|i| i.starts_with("bl")),
             "首字母索引 {:?}",
-            index.pinyin_initials()
+            index.pinyin_initials
         );
     }
 
     #[test]
     fn non_chinese_characters_enter_the_pinyin_index() {
-        let index = build_index("abc123");
-        assert!(index.pinyin_full().iter().any(|f| f == "abc123"));
+        let index = NameIndex::new("abc123");
+        assert!(index.pinyin_full.iter().any(|f| f == "abc123"));
         assert!(
-            index.pinyin_initials().iter().any(|i| i == "abc123"),
+            index.pinyin_initials.iter().any(|i| i == "abc123"),
             "非汉字的首字母就是字符本身：{:?}",
-            index.pinyin_initials()
+            index.pinyin_initials
         );
         assert!(index.matches("c12"));
-    }
-
-    #[test]
-    fn search_library_orders_pinned_first_then_by_name() {
-        let platform = FakePlatform::new(FakeState::default());
-        // 名称故意让 pinned 的按名称排在后面
-        let items = vec![
-            item("t-1", "zeta 工具", false),
-            item("t-2", "微信", true),
-            item("t-3", "alpha 微信版", false),
-        ];
-        let hits = search_library(&items, "wei", &platform);
-        // "zeta 工具"不命中（其拼音 zetagongju 不含 wei）
-        assert_eq!(
-            hits.iter().map(|i| i.id.as_deref()).collect::<Vec<_>>(),
-            vec![Some("t-2"), Some("t-3")]
-        );
-        // 两者都命中时 pinned 在前
-        let hits = search_library(&items, "in", &platform);
-        assert_eq!(
-            hits.iter().map(|i| i.id.as_deref()).collect::<Vec<_>>(),
-            vec![Some("t-2"), Some("t-3")],
-            "微信(in_tabs) 排在 alpha 微信版 之前"
-        );
-    }
-
-    #[test]
-    fn search_library_with_no_hits_returns_empty() {
-        let platform = FakePlatform::new(FakeState::default());
-        let items = vec![item("t-1", "微信", true)];
-        assert!(search_library(&items, "qq", &platform).is_empty());
-        assert!(search_library(&[], "wei", &platform).is_empty());
     }
 }

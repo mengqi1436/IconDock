@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
-use icondock_core::platform::{Monitor, PlatformError, PlatformResult, Rect};
+use crate::util::to_rect;
+use icondock_core::platform::{Monitor, PlatformError, PlatformResult};
 
 /// 枚举全部显示器。至少一块；契约检查由调用方（`contract_violations`）负责。
 pub(crate) fn monitors() -> PlatformResult<Vec<Monitor>> {
@@ -75,14 +76,4 @@ unsafe extern "system" fn collect_monitor(
     handles.push(hmon.0 as usize);
     // 继续枚举
     windows::core::BOOL(1)
-}
-
-/// RECT → 契约的 Rect。
-fn to_rect(r: &RECT) -> Rect {
-    Rect {
-        x: r.left,
-        y: r.top,
-        width: r.right - r.left,
-        height: r.bottom - r.top,
-    }
 }

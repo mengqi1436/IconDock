@@ -1,0 +1,16 @@
+// 设置弹窗通用页的"隐藏桌面图标"设置行。页面组合在 general.slint，行组件在 setting_row.slint
+import { SlideSwitch } from "../common.slint";
+import { SettingRow } from "setting_row.slint";
+
+// 隐藏桌面图标：开关的选中态跟页面转来的值，切换通过回调交给页面
+export component HideIconsSetting inherits SettingRow {
+    in-out property <bool> hide-icons;
+    callback hide-icons-toggled(bool);
+
+    label: "隐藏桌面图标";
+    detail: "关闭开关或退出时恢复";
+    SlideSwitch {
+        checked: root.hide-icons;
+        toggled(on) => { root.hide-icons-toggled(on); }
+    }
+}

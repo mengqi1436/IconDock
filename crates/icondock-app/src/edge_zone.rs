@@ -53,12 +53,6 @@ impl DwellTracker {
             _ => false,
         }
     }
-
-    /// 热区窗口是否正被鼠标悬停。目前只有测试用，正式路径走 `poll`。
-    #[allow(dead_code)]
-    pub fn is_inside(&self) -> bool {
-        self.entered_at_ms.is_some()
-    }
 }
 
 /// 一个热区窗口的位置与宽度：所在显示器顶边中央，宽为屏宽的三分之一。
@@ -247,7 +241,6 @@ mod tests {
         let mut tracker = tracker_with_enter(1_000);
         assert!(!tracker.poll(1_050, 200));
         tracker.on_exited();
-        assert!(!tracker.is_inside());
         assert!(!tracker.poll(1_300, 200), "离开后旧计时作废");
 
         tracker.on_entered(2_000);

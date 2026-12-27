@@ -49,7 +49,7 @@ export component AddWindow inherits Window {
     }
 
     Rectangle {
-        border-radius: 18px;
+        border-radius: Theme.radius-lg;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
@@ -64,7 +64,7 @@ export component AddWindow inherits Window {
 
             WindowMoveArea {}
             Text {
-                x: 24px;
+                x: Theme.space-24;
                 width: parent.width - 96px;
                 text: "添加到分页";
                 font-size: 17px;
@@ -100,8 +100,8 @@ export component AddWindow inherits Window {
             y: 52px;
             width: 100%;
             height: parent.height - 52px;
-            padding: 20px;
-            spacing: 12px;
+            padding: Theme.space-24;
+            spacing: Theme.space-12;
 
             search-edit := TextInputField {
                 height: 44px;
@@ -113,7 +113,7 @@ export component AddWindow inherits Window {
 
             // 类型筛选与"仅看未加入任何分页"
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Theme.space-8;
                 OptionChip {
                     label: "全部";
                     selected: root.type-filter == 0;
@@ -148,7 +148,7 @@ export component AddWindow inherits Window {
                         root.only-new-toggled(root.only-new);
                     }
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.space-8;
                         CheckBox {
                             y: 7px;
                             checked: root.only-new;
@@ -172,14 +172,14 @@ export component AddWindow inherits Window {
                     y: 0;
                     width: flick.width;
                     height: Math.max(flick.height,
-                        2px + root.rows.length * (44px + 4px));
+                        2px + root.rows.length * (44px + Theme.space-4));
 
                     for row[r] in root.rows: HorizontalLayout {
                         x: 0;
-                        y: r * (44px + 4px);
+                        y: r * (44px + Theme.space-4);
                         width: flick.width;
                         height: 44px;
-                        spacing: 4px;
+                        spacing: Theme.space-4;
                         for item in row.cells: Rectangle {
                             height: 44px;
                             border-radius: 12px;
@@ -195,16 +195,19 @@ export component AddWindow inherits Window {
                                     }
                                 }
                             }
+                            // 左 8 与图标格上下各 8 呼应；右 4 给选中勾号留一点呼吸的边。
+                            // 宽必须写：不写就是条目的整宽，布局右缘会连同选中勾号一起伸到条目外
                             HorizontalLayout {
-                                x: 10px;
-                                spacing: 10px;
+                                x: Theme.space-8;
+                                width: parent.width - Theme.space-8 - Theme.space-4;
+                                spacing: Theme.space-8;
                                 // 图标格：没有图标时是占位底。
                                 // 布局里固定尺寸的元素默认贴着行顶，要在条目里居中得明说
                                 Rectangle {
                                     cross-axis-self-alignment: center;
                                     width: 28px;
                                     height: 28px;
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius-sm;
                                     background: item.has-icon ? transparent : Theme.tile;
                                     Image {
                                         visible: item.has-icon;
@@ -241,14 +244,23 @@ export component AddWindow inherits Window {
                                         wrap: no-wrap;
                                     }
                                 }
-                                // 勾号：选中除了边框，再给一个不靠颜色的记号
-                                Text {
+                                // 勾号：选中除了边框，再给一个不靠颜色的记号。
+                                // 用路径画，不靠字体字形——字形可能缺字，路径在任何环境都画得出来
+                                Rectangle {
                                     visible: item.selected;
-                                    text: "✓";
-                                    font-size: 14px;
-                                    color: Theme.accent;
-                                    vertical-alignment: center;
                                     width: 16px;
+                                    Path {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 12px;
+                                        height: 10px;
+                                        viewbox-width: 12;
+                                        viewbox-height: 10;
+                                        stroke: Theme.accent;
+                                        stroke-width: 1.8px;
+                                        fill: transparent;
+                                        commands: "M 2 5 L 4.6 7.6 L 10 2";
+                                    }
                                 }
                             }
                         }
@@ -259,7 +271,7 @@ export component AddWindow inherits Window {
             // 底部：三个入口
             HorizontalLayout {
                 height: 36px;
-                spacing: 8px;
+                spacing: Theme.space-8;
                 ThemedButton {
                     label: "选择文件";
                     clicked => { root.pick-file-clicked(); }
@@ -283,7 +295,7 @@ export component AddWindow inherits Window {
             // 底部：扫描提示、已选数目、添加所选
             HorizontalLayout {
                 height: 36px;
-                spacing: 12px;
+                spacing: Theme.space-12;
                 Text {
                     text: root.scanning ? "正在扫描应用库…" : "";
                     font-size: 12px;

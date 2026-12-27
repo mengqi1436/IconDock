@@ -1,0 +1,49 @@
+// 设置弹窗的通用页：开机自启、隐藏桌面图标、全局热键三个设置。
+// 每个设置是一个独立模块，与本文件同在 ui/settings/ 目录下：
+// autostart_setting.slint（开机自启）、hide_icons_setting.slint（隐藏桌面图标）、
+// hotkey_setting.slint（全局热键）。这里只做组合与转接，定位与显隐由外壳在实例化处设置
+import { Theme } from "../common.slint";
+import { AutostartSetting } from "autostart_setting.slint";
+import { HideIconsSetting } from "hide_icons_setting.slint";
+import { HotkeySetting } from "hotkey_setting.slint";
+
+// 通用页：开机自启、隐藏桌面图标、全局热键
+export component GeneralPage inherits VerticalLayout {
+    in-out property <bool> autostart;
+    in-out property <bool> hide-icons;
+    in-out property <bool> hotkey-recording;
+    in property <string> hotkey-display;
+    in property <string> hotkey-status;
+    callback autostart-toggled(bool);
+    callback hide-icons-toggled(bool);
+    callback hotkey-start();
+    callback hotkey-cancel();
+    callback hotkey-captured(string, bool, bool, bool, bool);
+    callback hotkey-modifier-released(string);
+
+    spacing: 0px;
+
+    AutostartSetting {
+        autostart <=> root.autostart;
+        autostart-toggled(on) => { root.autostart-toggled(on); }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+
+    HideIconsSetting {
+        hide-icons <=> root.hide-icons;
+        hide-icons-toggled(on) => { root.hide-icons-toggled(on); }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+
+    HotkeySetting {
+        hotkey-recording <=> root.hotkey-recording;
+        hotkey-display: root.hotkey-display;
+        hotkey-status: root.hotkey-status;
+        hotkey-start => { root.hotkey-start(); }
+        hotkey-cancel => { root.hotkey-cancel(); }
+        hotkey-captured(text, ctrl, alt, shift, win) => {
+            root.hotkey-captured(text, ctrl, alt, shift, win);
+        }
+        hotkey-modifier-released(text) => { root.hotkey-modifier-released(text); }
+    }
+}

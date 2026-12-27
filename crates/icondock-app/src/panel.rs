@@ -13,8 +13,8 @@ use icondock_core::platform::{Platform, Point};
 
 use crate::app::ShowSource;
 use crate::geometry::{
-    clamp_logical_size, effective_scale, monitor_for_point, placement, remember, GeometryStore,
-    LogicalSize, DEFAULT_LOGICAL_SIZE,
+    clamp_logical_size, effective_scale, monitor_for_point, physical_pixels, placement, remember,
+    GeometryStore, LogicalSize, DEFAULT_LOGICAL_SIZE,
 };
 use crate::App;
 
@@ -95,6 +95,24 @@ pub fn should_pause_for_fullscreen(
     }
 }
 
+/// 一次唤出请求最终做什么。只有热键会得到"隐藏"：它是切换键，面板已经显示着就收起
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelAction {
+    Show,
+    Hide,
+}
+
+/// 面板隐藏着时任何来源都是显示。面板显示着时只有热键是收起：用户按它就是为了把面板
+/// 叫出来或收回去，两种状态它都得管。其余来源（托盘左键、热区、第二实例、启动）在面板
+/// 已显示时按"再显示一次"处理，行为与从前一致
+pub fn action_for(source: ShowSource, visible: bool) -> PanelAction {
+    if visible && source == ShowSource::Hotkey {
+        PanelAction::Hide
+    } else {
+        PanelAction::Show
+    }
+}
+
 /// 显示面板。`source` 只用于日志。
 pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, source: ShowSource) {
     let monitors = match platform.monitors() {
@@ -119,8 +137,8 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
 
     // 窗口尺寸用物理像素下发：跨屏缩放时 Slint 的逻辑像素按主屏折算，直接给物理值最稳
     let scale = effective_scale(monitor.scale_factor);
-    let phys_w = (logical.width * scale).round().max(1.0) as u32;
-    let phys_h = (logical.height * scale).round().max(1.0) as u32;
+    let phys_w = physical_pixels(logical.width, scale).max(1.0) as u32;
+    let phys_h = physical_pixels(logical.height, scale).max(1.0) as u32;
 
     let window = app.window();
     window.set_position(PhysicalPosition::new(position.x, position.y));
@@ -228,6 +246,37 @@ pub(crate) fn hwnd_of(window: &slint::Window) -> isize {
 mod tests {
     use super::*;
     use icondock_core::platform::Monitor;
+
+    #[test]
+    fn hotkey_toggles_the_panel() {
+        // 面板隐藏着：热键把它叫出来
+        assert_eq!(action_for(ShowSource::Hotkey, false), PanelAction::Show);
+        // 面板显示着：同一个键把它收回去
+        assert_eq!(action_for(ShowSource::Hotkey, true), PanelAction::Hide);
+    }
+
+    #[test]
+    fn other_sources_never_hide_the_panel() {
+        // 托盘、热区、第二实例、启动都只是"显示"：面板已经显示着时再按也不收起，
+        // 行为与热键会切换之前一致
+        for source in [
+            ShowSource::Tray,
+            ShowSource::EdgeZone,
+            ShowSource::SecondInstance,
+            ShowSource::Startup,
+        ] {
+            assert_eq!(
+                action_for(source, false),
+                PanelAction::Show,
+                "{source:?} 面板隐藏时"
+            );
+            assert_eq!(
+                action_for(source, true),
+                PanelAction::Show,
+                "{source:?} 面板显示时"
+            );
+        }
+    }
 
     #[test]
     fn fullscreen_without_exclusions_pauses() {

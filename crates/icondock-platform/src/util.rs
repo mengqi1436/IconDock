@@ -1,10 +1,12 @@
-//! 零散的小工具：UTF-16 缓冲转字符串、Win32 错误码转中文说明。
+//! 零散的小工具：UTF-16 缓冲转字符串、Win32 错误码转中文说明、RECT 转契约矩形。
 
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BAD_EXE_FORMAT, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
-    ERROR_PATH_NOT_FOUND, WIN32_ERROR,
+    ERROR_PATH_NOT_FOUND, RECT, WIN32_ERROR,
 };
+
+use icondock_core::platform::Rect;
 
 /// 把以 `\0` 结尾的 UTF-16 缓冲转成 `String`。
 pub(crate) fn utf16_buf_to_string(buf: &[u16]) -> String {
@@ -34,5 +36,15 @@ pub(crate) fn win32_error_message(code: WIN32_ERROR) -> String {
         // 目标不存在时 ShellExecuteExW 也返回这个码，含义只是"已取消"，见方案 4.3
         ERROR_CANCELLED => "操作已取消".to_owned(),
         other => format!("系统错误码 {}", other.0),
+    }
+}
+
+/// RECT → 契约的 Rect。
+pub(crate) fn to_rect(r: &RECT) -> Rect {
+    Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
     }
 }

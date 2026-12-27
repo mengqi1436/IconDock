@@ -100,7 +100,8 @@ fn snapshot_dir() -> PathBuf {
 }
 
 /// 系统里一定有的文件，拿来做样例。路径真实存在，条目才不会被当成失效。
-const SYSTEM_FILES: [&str; 9] = [
+/// test_support 的 12 项清单以它为前 9 项（单一来源）。
+pub(super) const SYSTEM_FILES: [&str; 9] = [
     r"C:\Windows\explorer.exe",
     r"C:\Windows\regedit.exe",
     r"C:\Windows\System32\cmd.exe",
@@ -292,19 +293,16 @@ pub(super) fn fill_icons_with(
 ) {
     super::dispatch(|st| {
         let size = st.phys_icon_size();
-        let variant_of = |item: &icondock_core::library::LibraryItem| {
-            item.target
-                .display()
-                .and_then(|d| d.icon.clone())
-                .unwrap_or_default()
-        };
         // 网格里的条目，加上搜索结果里来自应用库的条目。
         // 动作类系统工具跳过：真实提取对它们返回空，界面画的是矢量图标，
         // 这里填了假图标就会把矢量分支盖住
-        let mut keys: Vec<(IconKey, String)> = st
+        // 网格这批必须先按格子位置排好序再编号：identity_cells 是哈希表，
+        // 迭代顺序每个进程都不同，而下面按清单序号调 make_icon、假图标的颜色
+        // 跟着序号走，不排序的话快照连跑两次出的图都不一样
+        let mut grid_keys: Vec<((usize, usize), (IconKey, String))> = st
             .identity_cells
-            .keys()
-            .filter(|identity| {
+            .iter()
+            .filter(|(identity, _)| {
                 !st.library.iter().any(|item| {
                     item.target.identity_key() == **identity
                         && matches!(
@@ -313,13 +311,18 @@ pub(super) fn fill_icons_with(
                         )
                 })
             })
-            .map(|identity| {
+            .map(|(identity, cells)| {
                 (
-                    IconKey::new(identity.clone(), size, ""),
-                    identity.to_owned(),
+                    cells.first().copied().unwrap_or((usize::MAX, usize::MAX)),
+                    (
+                        IconKey::new(identity.clone(), size, ""),
+                        identity.to_owned(),
+                    ),
                 )
             })
             .collect();
+        grid_keys.sort_by_key(|(pos, _)| *pos);
+        let mut keys: Vec<(IconKey, String)> = grid_keys.into_iter().map(|(_, kv)| kv).collect();
         for &lib in &st.hits_library_index {
             if let Some(item) = st.library.get(lib) {
                 if matches!(
@@ -329,10 +332,7 @@ pub(super) fn fill_icons_with(
                     continue;
                 }
                 let identity = item.target.identity_key();
-                keys.push((
-                    IconKey::new(identity.clone(), size, variant_of(item)),
-                    identity,
-                ));
+                keys.push((super::icons::icon_key_for(&item.target, size), identity));
             }
         }
         // 添加窗口里在列的条目
@@ -345,10 +345,7 @@ pub(super) fn fill_icons_with(
                     continue;
                 }
                 let identity = item.target.identity_key();
-                keys.push((
-                    IconKey::new(identity.clone(), size, variant_of(item)),
-                    identity,
-                ));
+                keys.push((super::icons::icon_key_for(&item.target, size), identity));
             }
         }
 
@@ -419,7 +416,7 @@ fn rounded_icon(size: u32, color_index: usize) -> RgbaIcon {
 /// 去摆位置。尺寸只能用窗口自己的默认尺寸：没有事件循环，从默认尺寸再变一次的话，
 /// 窗口里的边框、圆角和内容会新旧尺寸混在一起，画出来的图不可信。
 /// 面板缩小后的布局留给人工验证。
-fn show_window(window: &MinimalSoftwareWindow, width: u32, height: u32) {
+pub(super) fn show_window(window: &MinimalSoftwareWindow, width: u32, height: u32) {
     window.show().expect("在内存窗口上显示不应失败");
     window.set_size(PhysicalSize::new(width, height));
     draw_stable(window, "显示", width, height);
@@ -453,7 +450,7 @@ pub(super) const PANEL_HEIGHT: u32 = 520;
 pub(super) const ADD_WIDTH: u32 = 580;
 pub(super) const ADD_HEIGHT: u32 = 540;
 pub(super) const PROPS_WIDTH: u32 = 480;
-pub(super) const PROPS_HEIGHT: u32 = 380;
+pub(super) const PROPS_HEIGHT: u32 = 396;
 
 /// 画一张图存成 PNG，并把合成好的画面返回给调用方检查。
 ///
@@ -470,7 +467,19 @@ fn snapshot(
     let composed = composite(&shot, if light { MICA_LIGHT } else { MICA_DARK });
 
     let path = snapshot_dir().join(format!("{name}.png"));
-    write_png(&path, &composed);
+    let mut bytes = Vec::with_capacity((composed.width() * composed.height() * 3) as usize);
+    for pixel in composed.as_slice() {
+        bytes.extend_from_slice(&[pixel.r, pixel.g, pixel.b]);
+    }
+    write_png(
+        &path,
+        (composed.width(), composed.height(), &bytes),
+        png::ColorType::Rgb,
+        // png 0.17 不设置压缩档时的真实默认是 Fast（Info::default 为向后兼容固定它），
+        // 显式写出来防止哪天依赖悄悄变了
+        png::Compression::Fast,
+        png::AdaptiveFilterType::NonAdaptive,
+    );
     eprintln!("[快照] {name} {width}x{height} → {}", path.display());
     composed
 }
@@ -516,24 +525,123 @@ fn composite(
     out
 }
 
-fn write_png(path: &Path, buffer: &SharedPixelBuffer<Rgb8Pixel>) {
-    let mut bytes = Vec::with_capacity((buffer.width() * buffer.height() * 3) as usize);
-    for pixel in buffer.as_slice() {
-        bytes.extend_from_slice(&[pixel.r, pixel.g, pixel.b]);
-    }
+/// 写 PNG 的共用出口（快照与文档截图同用一份 encoder 样板）。
+/// `bytes` 按 `color` 的每像素字节数展开；压缩档与自适应过滤由调用方按用途选：
+/// 快照只求快（png 的默认压缩与逐行同一种过滤），进仓库的文档图求体积
+/// （最高压缩加逐行自适应过滤，同样无损、体积减半）。
+pub(super) fn write_png(
+    path: &Path,
+    (width, height, bytes): (u32, u32, &[u8]),
+    color: png::ColorType,
+    compression: png::Compression,
+    adaptive: png::AdaptiveFilterType,
+) {
     let file = std::fs::File::create(path).expect("建图片文件不应失败");
-    let mut encoder = png::Encoder::new(file, buffer.width(), buffer.height());
-    encoder.set_color(png::ColorType::Rgb);
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
+    encoder.set_adaptive_filter(adaptive);
     let mut writer = encoder.write_header().expect("写 PNG 头不应失败");
-    writer
-        .write_image_data(&bytes)
-        .expect("写 PNG 数据不应失败");
+    writer.write_image_data(bytes).expect("写 PNG 数据不应失败");
 }
 
 /// 一块区域里给定位置的那个像素（坐标是面板内的，不含边距）。
 fn pixel_at(buffer: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32) -> Rgb8Pixel {
     buffer.as_slice()[((y + MARGIN) * buffer.width() + x + MARGIN) as usize]
+}
+
+/// 一块区域里满足条件的像素数（坐标是面板内的，不含边距）。
+fn count_pixels(
+    buffer: &SharedPixelBuffer<Rgb8Pixel>,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    is: impl Fn(Rgb8Pixel) -> bool,
+) -> usize {
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if is(pixel_at(buffer, x, y)) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// `#RRGGBB` 转成三个通道
+fn hex_rgb(hex: &str) -> [u8; 3] {
+    [1, 3, 5].map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("主题表里的色值是 #RRGGBB"))
+}
+
+/// 亮度的近似值，用来判断一个像素落在两个颜色之间靠哪一侧
+fn luma(rgb: [u8; 3]) -> f32 {
+    0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32
+}
+
+/// 强调蓝。设置气泡里只有勾选框、打开的开关与色卡圆点是蓝的，
+/// 数它就能分清气泡停在哪一页
+fn is_accent(p: Rgb8Pixel) -> bool {
+    let (r, g, b) = (p.r as i32, p.g as i32, p.b as i32);
+    b > r + 60 && b > g + 20
+}
+
+/// 一块区域（面板坐标）里朝 on-primary 一侧的像素数：亮度落在强调色与 on-primary 的
+/// 中点的哪一侧。强调色块上画着的勾号、圆点用的就是 on-primary，画错颜色时接近 0
+fn count_toward_ink(
+    shot: &SharedPixelBuffer<Rgb8Pixel>,
+    tokens: &icondock_core::model::ThemeTokens,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> usize {
+    let (accent, ink) = (
+        luma(hex_rgb(tokens.accent)),
+        luma(hex_rgb(tokens.on_primary)),
+    );
+    let mid = (accent + ink) / 2.0;
+    count_pixels(shot, x0, y0, x1, y1, |p| {
+        (luma([p.r, p.g, p.b]) < mid) == (ink < accent)
+    })
+}
+
+/// 工具页第一个勾选框内部（面板坐标 x 396..413、y 195..212，去掉圆角边缘一圈）朝勾号色
+/// 一侧的像素数。只看框内：框外的气泡底也朝着勾号色那一侧，数进来看不出勾号在不在
+fn check_mark_pixels(
+    shot: &SharedPixelBuffer<Rgb8Pixel>,
+    tokens: &icondock_core::model::ThemeTokens,
+) -> usize {
+    count_toward_ink(shot, tokens, 397, 196, 413, 212)
+}
+
+/// 蓝块的包围盒里的纯白像素：开关的圆点、勾选框的勾号都画在蓝块里面；
+/// 配色页的色点是实心蓝圆点，它的包围盒里没有白。数它把通用页一个开关
+/// 工具页九个勾选框与配色页分开。圆点在开关右端，右边只剩两像素蓝轨，
+/// 所以不按两侧夹蓝判，按落在蓝块范围里判
+fn count_white_in_accent(
+    buffer: &SharedPixelBuffer<Rgb8Pixel>,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> usize {
+    let is_white = |p: Rgb8Pixel| p.r >= 250 && p.g >= 250 && p.b >= 250;
+    // 每一行里蓝像素出现过的最小与最大 x；这一行两者之间的白像素就是蓝块里的白
+    let mut n = 0;
+    for y in y0..y1 {
+        let xs: Vec<u32> = (x0..x1)
+            .filter(|&x| is_accent(pixel_at(buffer, x, y)))
+            .collect();
+        let Some(&first) = xs.first() else { continue };
+        let last = xs[xs.len() - 1];
+        n += (first..=last)
+            .filter(|&x| is_white(pixel_at(buffer, x, y)))
+            .count();
+    }
+    n
 }
 
 /// 数一块区域里"选中芯片的填充底"像素。选中标签的表达是亮一级的中性填充加主色文字，
@@ -780,9 +888,10 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
-        // 气泡是右上角一张 320 宽的白卡片（加高后从标签栏下缘一直延伸到面板下部）：
-        // 主题行上方的卡片空白取到卡片底，左下方仍是面板底（没盖全窗）
-        let in_pop = pixel_at(&shot, 650, 140);
+        // 气泡 336 宽，高取 min(376, 面板高 - 标签栏 - 16)：默认 720x520 面板下高 376，挂在标签栏
+        // 下方 8（面板坐标 x 376..712、y 60..436）。(536,88) 是气泡内 (160,28)，标题行里标题与
+        // 关闭按钮之间的空白；(100,460) 在气泡下边界之外，仍是面板底（气泡没盖全窗）
+        let in_pop = pixel_at(&shot, 536, 88);
         assert!(
             in_pop.r >= 252 && in_pop.g >= 252 && in_pop.b >= 252,
             "设置气泡的卡片底应当出现在右上角，实际 ({},{},{})",
@@ -790,13 +899,76 @@ fn render_panel_snapshots() {
             in_pop.g,
             in_pop.b
         );
-        let below = pixel_at(&shot, 100, 400);
+        let below = pixel_at(&shot, 100, 460);
         assert!(
             below.r < 250,
             "设置气泡只是右上角的小卡片，左下方应当还是面板底，实际 ({},{},{})",
             below.r,
             below.g,
             below.b
+        );
+        // 另外三页各出一张：页码由 Rust 写入，四页叠在内容区的同一位置。
+        // 气泡里只有勾选框、开关打开态与色卡的强调色点用到蓝，数蓝像素就能分清停在哪一页：
+        // 主题页没有蓝，配色页十二张卡各一个强调色点，通用页一个开关，工具页九个勾选框
+        let accent =
+            |shot: &SharedPixelBuffer<Rgb8Pixel>| count_pixels(shot, 376, 60, 712, 436, is_accent);
+        let theme_page = accent(&shot);
+        assert!(
+            theme_page < 20,
+            "主题页不该有蓝，实际 {theme_page} 个蓝像素"
+        );
+        app.set_settings_page(1);
+        let palette = snapshot(
+            &windows.main,
+            "17-settings-palette-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        let palette_accent = accent(&palette);
+        let palette_white = count_white_in_accent(&palette, 376, 60, 712, 436);
+        assert!(
+            palette_accent >= 20 && palette_white == 0,
+            "配色页有蓝色强调点但没有蓝底白点（那是开关和勾选框），实际 {palette_accent} 蓝、{palette_white} 白",
+        );
+        app.set_settings_page(2);
+        let general = snapshot(
+            &windows.main,
+            "18-settings-general-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        let general_accent = accent(&general);
+        // 一个打开的开关：一块蓝加一个白圆点。配色页的蓝像素数与这里挨得很近（三百多对五百），
+        // 所以再看蓝底上有没有白点把它分开
+        let general_white = count_white_in_accent(&general, 376, 60, 712, 436);
+        assert!(
+            (300..1500).contains(&general_accent) && general_white >= 50,
+            "通用页应当只有一个打开的开关，实际 {general_accent} 蓝、{general_white} 蓝底白点"
+        );
+        app.set_settings_page(3);
+        let tools = snapshot(
+            &windows.main,
+            "19-settings-tools-light",
+            true,
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+        );
+        let tools_accent = accent(&tools);
+        assert!(
+            tools_accent >= 2000,
+            "工具页默认九个勾选框都该是蓝的，实际 {tools_accent} 个蓝像素"
+        );
+        // 勾号用路径画，不靠字体字形，快照里也该看得到：第一个勾选框里有白色像素。
+        // 勾号用路径画，不靠字体字形，快照里也该看得到：第一个勾选框里有朝勾号色的笔画
+        let check = check_mark_pixels(
+            &tools,
+            &icondock_core::model::theme_tokens(ColorFamily::Blue, false),
+        );
+        assert!(
+            check >= 10,
+            "第一个勾选框里应当画出白色勾号，实际 {check} 个像素"
         );
     }
 
@@ -823,6 +995,140 @@ fn render_panel_snapshots() {
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
+    }
+
+    // 场景三E：参考站精选的八套各出一张。它们只有本色一组，面板底逐像素等于原站的
+    // 第一个色值；主题从浅切到深，面板内部一个像素都不变（此前亮变体被稀释成近白，
+    // 切换配色看不出变化）
+    for (family, mica_light, name, background) in [
+        (
+            ColorFamily::Sweden,
+            true,
+            "20-sweden-site",
+            [0xf5, 0xf5, 0xf5],
+        ),
+        (
+            ColorFamily::NavyBlush,
+            true,
+            "21-navy-blush-site",
+            [0xf2, 0xf2, 0xf2],
+        ),
+        (
+            ColorFamily::Turquoise,
+            true,
+            "22-turquoise-site",
+            [0xe0, 0xf2, 0xf1],
+        ),
+        (
+            ColorFamily::Autumn,
+            true,
+            "23-autumn-site",
+            [0xf7, 0xe1, 0xb8],
+        ),
+        (
+            ColorFamily::Cyberpunk,
+            false,
+            "24-cyberpunk-site",
+            [0x0f, 0x0f, 0x0f],
+        ),
+        (
+            ColorFamily::HackerNews,
+            false,
+            "25-hacker-news-site",
+            [0x1d, 0x1f, 0x21],
+        ),
+        (
+            ColorFamily::Sapphire,
+            false,
+            "26-sapphire-site",
+            [0x0f, 0x1c, 0x2e],
+        ),
+        (
+            ColorFamily::Lavender,
+            false,
+            "27-lavender-site",
+            [0x3b, 0x2d, 0x4d],
+        ),
+    ] {
+        let build = |theme: Theme| {
+            let dir = tempfile::tempdir().expect("建临时目录不应失败");
+            let settings = Settings {
+                theme,
+                color_family: family,
+                ..Settings::default()
+            };
+            let built = build_panel(
+                dir.path(),
+                &sample_layout(TabBarPos::Top, 64),
+                &settings,
+                &sample_scan(),
+            );
+            (dir, built)
+        };
+        let (_kept, (app, windows, _)) = build(Theme::Light);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        let under_light = snapshot(&windows.main, name, mica_light, PANEL_WIDTH, PANEL_HEIGHT);
+        let at = pixel_at(&under_light, 100, 460);
+        assert_eq!(
+            [at.r, at.g, at.b],
+            background,
+            "{name} 的面板底应当逐像素是原站的第一个色值"
+        );
+        // 强调色偏亮的几套，强调色块上的勾号用深色（on-primary）才压得住：工具页第一个
+        // 勾选框内部应当有一道朝勾号色一侧的笔画，不是写死的白。线条有抗锯齿，
+        // 按亮度落在"强调色底与勾号色的中点"的哪一侧数，不按精确色值找
+        let tokens = icondock_core::model::theme_tokens(family, true);
+        if luma(hex_rgb(tokens.on_primary)) < 128.0 {
+            app.invoke_open_settings();
+            app.set_settings_page(3);
+            advance_clock();
+            let tools = snapshot(
+                &windows.main,
+                &format!("{name}-tools"),
+                mica_light,
+                PANEL_WIDTH,
+                PANEL_HEIGHT,
+            );
+            let check = check_mark_pixels(&tools, &tokens);
+            assert!(
+                check >= 10,
+                "{name}：第一个勾选框里应当画出深色勾号，实际 {check} 个像素"
+            );
+            // 通用页打开的开关：轨道是强调色，圆点也跟着 on-primary 走。只数圆点那一块，
+            // 轨道其余部分是纯强调色，四角是气泡底，都不数
+            app.set_settings_page(2);
+            advance_clock();
+            let general = snapshot(
+                &windows.main,
+                &format!("{name}-general"),
+                mica_light,
+                PANEL_WIDTH,
+                PANEL_HEIGHT,
+            );
+            // 轨道在面板坐标 x 658..695、y 181..202，圆点开着时靠右，在 x 676..693、y 183..200
+            let dot = count_toward_ink(&general, &tokens, 677, 184, 693, 200);
+            assert!(
+                dot >= 200,
+                "{name}：开关的圆点应当是深色，实际 {dot} 个像素"
+            );
+        }
+        drop((app, windows));
+        // 主题换成深色再画一张（不落盘），面板内部应当一模一样；圆角边缘外透出的是模拟桌面，不去比
+        let (_kept, (_app, windows, _)) = build(Theme::Dark);
+        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        let under_dark = composite(
+            &draw_stable(&windows.main, name, PANEL_WIDTH, PANEL_HEIGHT),
+            if mica_light { MICA_LIGHT } else { MICA_DARK },
+        );
+        for y in 8..PANEL_HEIGHT - 8 {
+            for x in 8..PANEL_WIDTH - 8 {
+                assert_eq!(
+                    pixel_at(&under_light, x, y),
+                    pixel_at(&under_dark, x, y),
+                    "{name}：主题从浅切到深，面板 ({x},{y}) 处的像素变了"
+                );
+            }
+        }
     }
 
     // 场景四：一个分页里的条目多到要滚动，第一行必须还在标签栏下面
@@ -854,14 +1160,33 @@ fn render_panel_snapshots() {
             theme: icondock_core::model::Theme::Dark,
             ..Settings::default()
         };
-        let (_app, windows, _) = build_panel(
+        let (app, windows, _) = build_panel(
             dir.path(),
             &sample_layout(TabBarPos::Top, 64),
             &settings,
             &sample_scan(),
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+        // 切到"常用"分页：系统条目的菜单没有管理员项，勾号只在用户条目上出现
+        select_tab(&app, 1, &[]);
         fill_icons(&[]);
+        // 给第一个条目开"始终以管理员身份运行"：菜单里"始终以管理员身份运行"
+        // 一项才带勾号，路径画的勾号在快照里才验证得到（像素断言见下方）
+        super::dispatch(|st| {
+            let entry_id = st.layout.tabs[0].entries[0].clone();
+            let mut display = super::find_target(&st.layout, &entry_id)
+                .and_then(|t| t.display().cloned())
+                .expect("样例的第一个条目应当有显示设置");
+            display.run_as_admin = true;
+            let target_id = st
+                .layout
+                .entries
+                .get(&entry_id)
+                .map(|e| e.target.clone())
+                .expect("样例的第一个条目应当指向一个目标");
+            super::actions::update_display(&mut st.layout, &target_id, display)
+                .expect("写回管理员标记不应失败");
+        });
         let pos = slint::LogicalPosition::new(
             super::grid::GRID_PAD + 32.0,
             super::grid::TAB_BAR_H + super::grid::GRID_PAD + 32.0,
@@ -887,6 +1212,19 @@ fn render_panel_snapshots() {
             PANEL_HEIGHT,
         );
         assert_context_menu_at(&shot);
+        // 菜单勾号的像素断言：第一条开了"始终以管理员身份运行"，菜单第三行左侧
+        // 的勾号是路径画的强调色勾。区域与笔画上的点取自换实现前后快照的差异
+        // 包围盒（pngdiff 量得），周围没有别的彩色控件
+        let hook = count_pixels(&shot, 60, 168, 84, 190, is_accent);
+        assert!(
+            hook >= 12,
+            "菜单勾号应当是路径画的强调色勾，实际 {hook} 个强调色像素"
+        );
+        assert!(
+            is_accent(pixel_at(&shot, 73, 177)),
+            "菜单勾号笔画上 (73,177) 应当是强调色，实际 {:?}",
+            pixel_at(&shot, 73, 177)
+        );
     }
 
     // 场景六：关机前的确认框，应当在面板正中。确认框的边线断言是深色值，
@@ -955,6 +1293,20 @@ fn render_panel_snapshots() {
         // 主题对象每个窗口各有一份，独立窗口要单独设置过才对得上主题
         assert_window_chrome(&shot, light, ADD_WIDTH);
         assert_add_icons(&shot, fresh);
+        // 选中条目的记号是路径画的勾号（强调色），落在条目行末端的勾号列里。
+        // 位置取自改动前后快照的差异包围盒（pngdiff 量得，勾号笔画上的纯色点在
+        // 面板 (546,196)），两条选中的库条目恰好一深一浅两种主题都盖到。
+        // 原实现用字体字形，快照环境不渲染它，这块区域一个强调色像素都数不出来
+        let hook = count_pixels(&shot, 540, 190, 552, 204, is_accent);
+        assert!(
+            hook >= 12,
+            "选中条目行末端应当有路径画的勾号，实际 {hook} 个强调色像素"
+        );
+        assert!(
+            is_accent(pixel_at(&shot, 546, 196)),
+            "勾号笔画上 (546,196) 应当是强调色，实际 {:?}",
+            pixel_at(&shot, 546, 196)
+        );
     }
 
     // 场景九：属性窗口，浅色
@@ -1090,17 +1442,17 @@ fn assert_window_chrome(buffer: &SharedPixelBuffer<Rgb8Pixel>, light: bool, widt
 }
 
 /// 添加窗口列表里第 `index` 条（筛选结果里的位置）的图标格中心。
-/// 对应 add_window.slint 的排布：标题条 52，内边距 20，搜索框 44，筛选行 32，中间两处间距 12，
-/// 每行 3 条、行高 44、行距 4，条目内容从左边 10 起，图标 28 在条目里垂直居中
+/// 对应 add_window.slint 的排布：标题条 52，内边距 24，搜索框 44，筛选行 32，中间两处间距 12，
+/// 每行 3 条、行高 44、行距 4，条目内容从左边 8 起，图标 28 在条目里垂直居中
 fn add_icon_center(index: usize) -> (u32, u32) {
-    const PAD: u32 = 20;
+    const PAD: u32 = 24;
     const LIST_TOP: u32 = 52 + PAD + 44 + 12 + 32 + 12;
     const ROW_STEP: u32 = 44 + 4;
     let cols = super::grid::ADD_ROW_CELLS as u32;
     let cell_w = (ADD_WIDTH - 2 * PAD - (cols - 1) * 4) / cols;
     let (col, row) = (index as u32 % cols, index as u32 / cols);
     (
-        PAD + col * (cell_w + 4) + 10 + 14,
+        PAD + col * (cell_w + 4) + 8 + 14,
         LIST_TOP + row * ROW_STEP + 22,
     )
 }

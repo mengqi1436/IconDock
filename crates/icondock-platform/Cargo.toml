@@ -9,7 +9,6 @@ description = "IconDock 的 Windows 平台层，集中全部 Win32 调用"
 [dependencies]
 icondock-core = { workspace = true }
 windows = { workspace = true }
-png = { workspace = true }
 
 [lints]
 workspace = true

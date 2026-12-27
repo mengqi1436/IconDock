@@ -1,0 +1,57 @@
+// 设置弹窗通用页的"全局热键"设置行：按钮、录制态与按键捕获域都在这一个文件里。
+// 页面组合在 general.slint，行组件在 setting_row.slint
+import { ThemedButton } from "../common.slint";
+import { SettingRow } from "setting_row.slint";
+
+// 全局热键：点更改进录制态，录完立即试注册。
+// 注册失败与不可用键的红字占掉说明那一行，行高不变
+export component HotkeySetting inherits SettingRow {
+    in-out property <bool> hotkey-recording;
+    in property <string> hotkey-display;
+    in property <string> hotkey-status;
+    callback hotkey-start();
+    callback hotkey-cancel();
+    callback hotkey-captured(string, bool, bool, bool, bool);
+    callback hotkey-modifier-released(string);
+
+    label: "全局热键";
+    detail: "按一次弹出，再按一次收起";
+    status: root.hotkey-status;
+    ThemedButton {
+        label: root.hotkey-recording ? "按下新组合" : root.hotkey-display;
+        clicked => {
+            if (root.hotkey-recording) {
+                root.hotkey-cancel();
+            } else {
+                hotkey-scope.focus();
+                root.hotkey-start();
+            }
+        }
+    }
+
+    // 录制态的按键捕获域：ConfirmDialog 同款手法，进录制态时焦点交给它
+    hotkey-scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if (!root.hotkey-recording) {
+                reject
+            } else if (e.text == Key.Escape) {
+                // Esc 取消，旧绑定原样保留
+                root.hotkey-cancel();
+                accept
+            } else {
+                root.hotkey-captured(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+                accept
+            }
+        }
+        key-released(e) => {
+            if (root.hotkey-recording) {
+                root.hotkey-modifier-released(e.text);
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+}

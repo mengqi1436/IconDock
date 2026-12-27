@@ -2,8 +2,9 @@
 //!
 //! 读取规则（见方案 6.2 与 4.12）：
 //! - 文件不存在返回默认值（首次使用）。
-//! - 解析失败或 `schema_version` 无法处理时，把原文件改名为 `.bak`（已存在就覆盖），
-//!   返回默认值，并用 [`LoadOutcome::Recovered`] 告诉调用方"已从损坏恢复"。
+//! - 解析失败或 `schema_version` 无法处理时，把原文件改名为 `.bak`（第一代备份
+//!   已存在则写 `.bak2`，旧 `.bak2` 被覆盖，保留两代），返回默认值，
+//!   并用 [`LoadOutcome::Recovered`] 告诉调用方"已从损坏恢复"。
 //! - 版本比最新版还新视为无法处理：老程序读不懂新格式，宁可恢复默认也不读一半。
 //!
 //! 写入规则：先写同目录的临时文件，再改名覆盖目标，避免写一半断电损坏配置。
@@ -101,12 +102,6 @@ pub fn save_layout(dir: &Path, layout: &Layout) -> Result<(), StorageError> {
     write_json(&dir.join(LAYOUT_FILE), layout)
 }
 
-/// 读取一个 JSON 文件，不做任何损坏恢复。导入导出的数据用这个。
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
-    let text = read_text(path)?;
-    serde_json::from_str(&text).map_err(StorageError::Serialize)
-}
-
 /// 原子写一个 JSON 文件：先写同目录临时文件，再改名覆盖。
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StorageError> {
     let json = serde_json::to_string_pretty(value)?;
@@ -116,13 +111,6 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), StorageErr
         source,
     })?;
     std::fs::rename(&tmp, path).map_err(|source| StorageError::Write {
-        path: path.to_owned(),
-        source,
-    })
-}
-
-fn read_text(path: &Path) -> Result<String, StorageError> {
-    std::fs::read_to_string(path).map_err(|source| StorageError::Read {
         path: path.to_owned(),
         source,
     })
@@ -160,14 +148,23 @@ fn load_typed<T: DeserializeOwned + Default>(path: &Path) -> Result<LoadOutcome<
     }
 }
 
-/// 损坏文件的备份路径：原名加 `.bak`，例如 `layout.json.bak`。
+/// 损坏文件的备份路径：首选原名加 `.bak`，例如 `layout.json.bak`。
+/// 第一代备份已存在时退到 `.bak2`（旧 `.bak2` 被覆盖），保住第一代不被冲掉。
 fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(".bak");
-    path.with_file_name(name)
+    let with_suffix = |suffix: &str| {
+        let mut name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        name.push(suffix);
+        path.with_file_name(name)
+    };
+    let first = with_suffix(".bak");
+    if first.exists() {
+        with_suffix(".bak2")
+    } else {
+        first
+    }
 }
 
 /// 解析并迁移到最新版本。`Err(())` 表示内容无法使用，调用方走恢复流程。
@@ -180,12 +177,10 @@ fn parse_and_migrate<T: DeserializeOwned>(text: &str) -> Result<T, ()> {
 /// 每一步迁移：输入某个版本的 `Value`，输出版本加一的 `Value`。必须是纯函数。
 type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, ()>;
 
-/// 迁移步骤表。`MIGRATIONS[n]` 把版本 n 迁移到 n+1，`MIGRATIONS` 的长度必须等于
-/// [`LATEST_SCHEMA_VERSION`]。当前最新版本是 1，还没有任何迁移步骤；
-/// 引入版本 2 时在这里加一个 `migrate_1_to_2` 纯函数，并为它写单元测试。
-///
-/// 表为空时 [`migrate_value`] 的循环体不会执行，所以变异测试里改循环条件与计数的
-/// 那几个变异体现在杀不死，属于暂时不可达。表里有了步骤之后要补上逐级迁移的测试。
+/// 迁移步骤表。第 0 项把版本 1 迁移到 2，第 n 项把版本 n+1 迁移到 n+2；表的长度
+/// 必须等于 [`LATEST_SCHEMA_VERSION`] - 1（最低发布版本是 1，版本 0 从未发布）。
+/// 当前最新版本是 1，还没有任何迁移步骤；引入版本 2 时在这里加一个
+/// `migrate_1_to_2` 纯函数（表长变 1），并为它写单元测试。
 static MIGRATIONS: &[MigrationStep] = &[];
 
 /// 把一个 `Value` 迁移到最新版本。
@@ -193,7 +188,17 @@ static MIGRATIONS: &[MigrationStep] = &[];
 /// - 版本号缺失、不是数字或超出范围：无法处理。
 /// - 版本小于最新：按 `MIGRATIONS` 逐级迁移。
 /// - 版本等于最新：原样通过。
-fn migrate_value(mut value: serde_json::Value) -> Result<serde_json::Value, ()> {
+fn migrate_value(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+    migrate_with(value, MIGRATIONS, LATEST_SCHEMA_VERSION)
+}
+
+/// 按给定迁移表把一个 `Value` 迁到 `latest` 版本。表的第 n 项（从 0 数）
+/// 把版本 n+1 迁到 n+2，所以当前版本为 v 时取下标 v-1。
+fn migrate_with(
+    mut value: serde_json::Value,
+    table: &[MigrationStep],
+    latest: u32,
+) -> Result<serde_json::Value, ()> {
     let mut current = u32::try_from(
         value
             .get("schema_version")
@@ -201,14 +206,14 @@ fn migrate_value(mut value: serde_json::Value) -> Result<serde_json::Value, ()> 
             .ok_or(())?,
     )
     .map_err(|_| ())?;
-    while current < LATEST_SCHEMA_VERSION {
-        let step = MIGRATIONS
-            .get(usize::try_from(current).map_err(|_| ())?)
-            .ok_or(())?;
+    while current < latest {
+        // 当前版本 v 取下标 v-1（第 0 项迁 1 到 2）；版本 0 从未发布，下溢即无法处理
+        let index = usize::try_from(current.checked_sub(1).ok_or(())?).map_err(|_| ())?;
+        let step = table.get(index).ok_or(())?;
         value = step(value)?;
         current += 1;
     }
-    if current == LATEST_SCHEMA_VERSION {
+    if current == latest {
         Ok(value)
     } else {
         // 版本比最新还新：老程序不认识，无法处理
@@ -276,7 +281,8 @@ mod tests {
         let path = dir.join("data.json");
         write_json(&path, &serde_json::json!({ "v": 1 })).expect("首次写入不应失败");
         write_json(&path, &serde_json::json!({ "v": 2 })).expect("覆盖写入不应失败");
-        let value: serde_json::Value = read_json(&path).expect("读取不应失败");
+        let text = std::fs::read_to_string(&path).expect("读取不应失败");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("解析不应失败");
         assert_eq!(value["v"], 2);
         drop(guard);
     }
@@ -332,22 +338,33 @@ mod tests {
     }
 
     #[test]
-    fn backup_overwrites_an_existing_backup() {
+    fn backup_keeps_the_first_generation() {
         let (_guard, dir) = tmp_dir();
         let bak = dir.join("layout.json.bak");
         std::fs::write(&bak, "旧备份").expect("写入不应失败");
-        std::fs::write(dir.join(LAYOUT_FILE), "新损坏").expect("写入不应失败");
+        let broken = "新损坏";
+        std::fs::write(dir.join(LAYOUT_FILE), broken).expect("写入不应失败");
 
-        load_layout(&dir).expect("读取不应失败");
-        let content = std::fs::read_to_string(&bak).expect("读取备份不应失败");
-        assert_eq!(content, "新损坏", "已存在的备份应被覆盖");
+        let outcome = load_layout(&dir).expect("读取不应失败");
+        let (_value, backup) = outcome.as_parts();
+        assert_eq!(
+            backup.expect("应有备份"),
+            dir.join("layout.json.bak2"),
+            "第一代备份还在时退到 .bak2"
+        );
+        // 第一代备份原样保留，这次的坏文件进了第二代
+        let first = std::fs::read_to_string(&bak).expect("读取备份不应失败");
+        assert_eq!(first, "旧备份", "已存在的第一代备份不应被覆盖");
+        let second = std::fs::read_to_string(dir.join("layout.json.bak2")).expect("读取不应失败");
+        assert_eq!(second, broken, "坏文件应进 .bak2");
     }
 
     #[test]
     fn backup_failure_is_reported() {
         let (_guard, dir) = tmp_dir();
-        // 备份路径被一个目录占着，改名会失败
+        // 两级备份路径都被目录占着，改名必然失败
         std::fs::create_dir(dir.join("layout.json.bak")).expect("创建目录不应失败");
+        std::fs::create_dir(dir.join("layout.json.bak2")).expect("创建目录不应失败");
         std::fs::write(dir.join(LAYOUT_FILE), "损坏").expect("写入不应失败");
 
         let error = load_layout(&dir).expect_err("备份失败要报错");
@@ -393,6 +410,96 @@ mod tests {
         // 缺版本、非数字版本
         assert!(migrate_value(serde_json::json!({})).is_err());
         assert!(migrate_value(serde_json::json!({ "schema_version": null })).is_err());
+    }
+
+    // ---- migrate_with 的假表测试：每个步骤往 "marks" 数组追加一个标记， ----
+    // ---- 结果数组的内容与顺序证明哪些步骤按什么顺序执行过。 ----
+
+    fn push_mark(
+        mut value: serde_json::Value,
+        mark: &'static str,
+    ) -> Result<serde_json::Value, ()> {
+        value
+            .as_object_mut()
+            .expect("测试输入应是对象")
+            .entry("marks")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .expect("marks 应是数组")
+            .push(serde_json::json!(mark));
+        Ok(value)
+    }
+
+    /// 假迁移步骤：版本 1 到 2。
+    fn fake_1_to_2(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+        push_mark(value, "1->2")
+    }
+
+    /// 假迁移步骤：版本 2 到 3。
+    fn fake_2_to_3(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+        push_mark(value, "2->3")
+    }
+
+    #[test]
+    fn migrate_with_runs_the_step_for_a_version_one_file() {
+        // 版本 1 的文件、表 [1→2]、最新版本 2：第 0 项应被取到并执行
+        let value = serde_json::json!({ "schema_version": 1 });
+        let migrated = migrate_with(value, &[fake_1_to_2], 2).expect("v1 应迁到 v2");
+        assert_eq!(
+            migrated["marks"],
+            serde_json::json!(["1->2"]),
+            "1→2 的步骤应执行过：{migrated}"
+        );
+    }
+
+    #[test]
+    fn migrate_with_rejects_version_zero() {
+        // 版本 0 从未发布：没有迁移起点，必须判无法处理（不能下溢取到表末尾之外）
+        let value = serde_json::json!({ "schema_version": 0 });
+        assert!(migrate_with(value, &[fake_1_to_2], 2).is_err());
+    }
+
+    #[test]
+    fn migrate_with_runs_the_steps_in_order() {
+        // 版本 1 的文件、表 [1→2, 2→3]、最新版本 3：两个步骤按先后顺序都执行
+        let value = serde_json::json!({ "schema_version": 1 });
+        let migrated =
+            migrate_with(value, &[fake_1_to_2, fake_2_to_3], 3).expect("v1 应逐级迁到 v3");
+        assert_eq!(
+            migrated["marks"],
+            serde_json::json!(["1->2", "2->3"]),
+            "两个步骤应按先后顺序执行：{migrated}"
+        );
+    }
+
+    #[test]
+    fn migrate_with_rejects_a_table_missing_a_step() {
+        // 表缺后一步（只有 1→2 但最新版本是 3）：迁到一半取不到步骤，判无法处理
+        let value = serde_json::json!({ "schema_version": 1 });
+        assert!(migrate_with(value, &[fake_1_to_2], 3).is_err());
+    }
+
+    /// 前面几条用的是假表。这两条盯着真实的表与真实的版本号：版本号往前走而忘了写
+    /// 迁移步骤时，红的要是测试，不是用户的旧文件被判成损坏。
+
+    #[test]
+    fn migration_table_length_matches_the_latest_version() {
+        // 第 n 项把版本 n+1 迁到 n+2，所以表长必须等于最新版本减一
+        assert_eq!(
+            MIGRATIONS.len(),
+            (LATEST_SCHEMA_VERSION - 1) as usize,
+            "迁移表有 {} 项，但最新版本是 {LATEST_SCHEMA_VERSION}：每两个相邻版本之间都要有一步",
+            MIGRATIONS.len()
+        );
+    }
+
+    #[test]
+    fn the_first_published_version_always_migrates_to_the_latest() {
+        let value = serde_json::json!({ "schema_version": 1 });
+        assert!(
+            migrate_value(value).is_ok(),
+            "最低发布版本（1）的文件经真实的迁移表升不到最新版本"
+        );
     }
 
     #[test]

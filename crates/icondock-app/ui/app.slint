@@ -8,11 +8,12 @@
 import { EdgeHotzone } from "edge_zone.slint";
 import {
     Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch, ToolOption,
-    ThemedButton, PlusIcon, SearchIcon, CloseIcon, TextInputField, MenuEntry, ContextMenu,
-    SystemToolIcon, MenuIcon, SlideSwitch, OptionChip, SegmentedControl, CheckBox,
+    ThemedButton, PlusIcon, SearchIcon, TextInputField, MenuEntry, ContextMenu,
+    SystemToolIcon, MenuIcon,
 } from "common.slint";
 import { AddWindow } from "add_window.slint";
 import { PropsWindow } from "props_window.slint";
+import { SettingsPop } from "settings_pop.slint";
 
 // 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件；
 // 添加与属性窗口从 Rust 侧独立创建，也要从这里转发导出
@@ -259,356 +260,6 @@ component EntryCell inherits Rectangle {
     }
 }
 
-// 设置气泡：右上角三横线呼出的小卡片，点外面或点叉收起。
-// 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438）。
-// 几项都改立即生效并保存
-// 家族色卡：一张小预览（卡底=家族当前变体的面板底、居中一颗 accent 圆点）加家族名标签。
-// 交互手法从 OptionChip 派生，选中表达同一签名：中性填充加文字分色，不画描边。
-// 没复用 SegmentedControl：它的注释写明"选项多于三段或文字长时不用它"。
-component FamilyCard inherits Rectangle {
-    in property <color> card;
-    in property <color> dot;
-    in property <string> label;
-    in property <bool> selected;
-    callback picked();
-
-    width: 60px;
-    height: 54px;
-    border-radius: 8px;
-    background: ta.has-hover ? Theme.hover : root.selected ? Theme.selected-bg : transparent;
-    animate background { duration: 150ms; }
-
-    ta := TouchArea {
-        clicked => { root.picked(); }
-        mouse-cursor: pointer;
-    }
-    VerticalLayout {
-        padding-top: 4px;
-        padding-bottom: 2px;
-        spacing: 3px;
-        alignment: center;
-        // 预览卡：近白的浅色底放在白气泡上看不出边界，给一条既有卡片语言的细边
-        Rectangle {
-            width: 52px;
-            height: 30px;
-            border-radius: 6px;
-            background: root.card;
-            border-width: 1px;
-            border-color: Theme.border;
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                border-radius: 5px;
-                background: root.dot;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-        }
-        Text {
-            text: root.label;
-            font-size: 11px;
-            color: root.selected ? Theme.text : Theme.text-dim;
-            horizontal-alignment: center;
-        }
-    }
-}
-
-component SettingsPop inherits PopupWindow {
-    in-out property <int> theme;
-    // 配色行：四张家族色卡（0 蓝 1 紫 2 绿 3 橙），预览数据由 Rust 按当前变体写入
-    in property <[FamilySwatch]> families;
-    in-out property <int> color-family;
-    in-out property <bool> autostart;
-    in-out property <bool> hide-icons;
-    // 图标档位（逻辑像素），选中态直接跟生效值比
-    in property <int> icon-size;
-    // 热键录制中：捕获域持有焦点；点外面直接关掉气泡的路径感知不到关闭，
-    // 复位靠超时与面板显隐兜底（panel_ui::reset_hotkey_recording）
-    in-out property <bool> hotkey-recording;
-    in property <string> hotkey-display;
-    in property <string> hotkey-status;
-    // 系统工具组：15 项的勾选状态由 Rust 在打开气泡与切换时写入
-    in property <[ToolOption]> tools;
-    callback theme-picked(int);
-    callback family-picked(int);
-    callback autostart-toggled(bool);
-    callback hide-icons-toggled(bool);
-    callback icon-size-picked(int);
-    callback tool-toggled(string, bool);
-    callback hotkey-start();
-    callback hotkey-cancel();
-    callback hotkey-captured(string, bool, bool, bool, bool);
-    callback hotkey-modifier-released(string);
-
-    width: 320px;
-    height: 540px;
-    close-policy: PopupClosePolicy.close-on-click-outside;
-
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: 12px;
-        background: Theme.window-bg;
-        border-width: 1px;
-        border-color: Theme.border;
-        clip: true;
-
-        // 内容超过气泡高度时纵向滚动：系统工具组加入后内容明显变长
-        Flickable {
-            width: 100%;
-            height: 100%;
-
-        VerticalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 10px;
-            padding-bottom: 8px;
-            spacing: 0px;
-
-            // 标题行：设置 + 收起
-            HorizontalLayout {
-                height: 32px;
-                Text {
-                    text: "设置";
-                    font-size: 15px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 9999px;
-                    background: pop-close.has-hover ? Theme.hover : transparent;
-                    animate background { duration: 150ms; }
-                    pop-close := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            // 录制中点叉先收掉录制态再关，Rust 侧的标志才有机会清
-                            if (root.hotkey-recording) {
-                                root.hotkey-cancel();
-                            }
-                            root.close();
-                        }
-                    }
-                    // 只给尺寸不给坐标，界面库把它摆到容器正中
-                    CloseIcon {}
-                }
-            }
-
-            // 主题：分段控件，只决定所选配色用亮变体还是暗变体
-            HorizontalLayout {
-                height: 45px;
-                Text {
-                    text: "主题";
-                    font-size: 14px;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SegmentedControl {
-                    current: root.theme;
-                    options: ["跟随系统", "浅色", "深色"];
-                    picked(index) => { root.theme-picked(index); }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 配色：四张家族色卡，卡的预览跟当前亮暗变体走
-            HorizontalLayout {
-                height: 56px;
-                Text {
-                    text: "配色";
-                    font-size: 14px;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                HorizontalLayout {
-                    spacing: 4px;
-                    for family[i] in root.families: FamilyCard {
-                        card: family.card;
-                        dot: family.dot;
-                        label: family.label;
-                        selected: i == root.color-family;
-                        picked => { root.family-picked(i); }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 开机自启
-            HorizontalLayout {
-                height: 50px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: "开机自启"; font-size: 14px; color: Theme.text; }
-                    Text { text: "登录系统后自动运行"; font-size: 12px; color: Theme.text-dim; }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SlideSwitch {
-                    checked: root.autostart;
-                    toggled(on) => { root.autostart-toggled(on); }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 隐藏桌面图标
-            HorizontalLayout {
-                height: 50px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: "隐藏桌面图标"; font-size: 14px; color: Theme.text; }
-                    Text { text: "关闭开关或退出时恢复"; font-size: 12px; color: Theme.text-dim; }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SlideSwitch {
-                    checked: root.hide-icons;
-                    toggled(on) => { root.hide-icons-toggled(on); }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 图标大小：固定四档（拍板）
-            HorizontalLayout {
-                height: 45px;
-                Text {
-                    text: "图标大小";
-                    font-size: 14px;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                HorizontalLayout {
-                    spacing: 4px;
-                    OptionChip {
-                        label: "32";
-                        selected: root.icon-size == 32;
-                        picked => { root.icon-size-picked(32); }
-                    }
-                    OptionChip {
-                        label: "48";
-                        selected: root.icon-size == 48;
-                        picked => { root.icon-size-picked(48); }
-                    }
-                    OptionChip {
-                        label: "64";
-                        selected: root.icon-size == 64;
-                        picked => { root.icon-size-picked(64); }
-                    }
-                    OptionChip {
-                        label: "96";
-                        selected: root.icon-size == 96;
-                        picked => { root.icon-size-picked(96); }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 全局热键：点更改进录制态，录完立即试注册
-            HorizontalLayout {
-                height: 50px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: "全局热键"; font-size: 14px; color: Theme.text; }
-                    Text { text: "唤出面板的快捷键"; font-size: 12px; color: Theme.text-dim; }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                ThemedButton {
-                    label: root.hotkey-recording ? "按下新组合" : root.hotkey-display;
-                    clicked => {
-                        if (root.hotkey-recording) {
-                            root.hotkey-cancel();
-                        } else {
-                            hotkey-scope.focus();
-                            root.hotkey-start();
-                        }
-                    }
-                }
-            }
-            // 注册失败与不可用键的红字；没有内容时不占高
-            Text {
-                height: root.hotkey-status == "" ? 0px : 18px;
-                text: root.hotkey-status;
-                font-size: 12px;
-                color: Theme.danger;
-                vertical-alignment: center;
-            }
-            Rectangle { height: 1px; background: Theme.border; }
-
-            // 系统工具：两列勾选。勾掉的不再出现在系统工具分页（方案 4.6），
-            // 切换立即保存并刷新面板。两列的行列坐标手算，不走布局容器
-            Text {
-                height: 26px;
-                text: "系统工具";
-                font-size: 14px;
-                color: Theme.text;
-                vertical-alignment: center;
-            }
-            tools-grid := Rectangle {
-                height: Math.ceil(root.tools.length / 2) * 30px;
-                for tool[i] in root.tools: Rectangle {
-                    x: (Math.mod(i, 2) == 0) ? 0px : 148px;
-                    y: Math.floor(i / 2) * 30px;
-                    width: 144px;
-                    height: 28px;
-                    background: row-ta.has-hover ? Theme.hover : transparent;
-                    animate background { duration: 150ms; }
-                    row-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.tool-toggled(tool.key, !tool.enabled); }
-                    }
-                    HorizontalLayout {
-                        padding-left: 4px;
-                        spacing: 8px;
-                        alignment: center;
-                        CheckBox { checked: tool.enabled; }
-                        Text {
-                            text: tool.name;
-                            font-size: 12px;
-                            color: Theme.text;
-                            vertical-alignment: center;
-                            overflow: TextOverflow.elide;
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-
-        // 录制态的按键捕获域：ConfirmDialog 同款手法，进录制态时焦点交给它
-        hotkey-scope := FocusScope {
-            width: 0px;
-            height: 0px;
-            key-pressed(e) => {
-                if (!root.hotkey-recording) {
-                    reject
-                } else if (e.text == Key.Escape) {
-                    // Esc 取消，旧绑定原样保留
-                    root.hotkey-cancel();
-                    accept
-                } else {
-                    root.hotkey-captured(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
-                    accept
-                }
-            }
-            key-released(e) => {
-                if (root.hotkey-recording) {
-                    root.hotkey-modifier-released(e.text);
-                    accept
-                } else {
-                    reject
-                }
-            }
-        }
-    }
-}
-
 // 通用确认框（关机、重启、睡眠、休眠、注销等有后果的动作）。
 // 样式是官网的工具卡片：圆角 18、实底、一圈细线。
 // 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438），
@@ -625,14 +276,15 @@ component ConfirmDialog inherits PopupWindow {
     in property <string> message <=> message-label.text;
 
     Rectangle {
-        border-radius: 18px;
+        border-radius: Theme.radius-lg;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
+        clip: true;
 
         VerticalLayout {
-            padding: 24px;
-            spacing: 12px;
+            padding: Theme.space-24;
+            spacing: Theme.space-12;
             Text {
                 text: root.title;
                 font-size: 17px;
@@ -646,7 +298,7 @@ component ConfirmDialog inherits PopupWindow {
                 vertical-stretch: 1;
             }
             HorizontalLayout {
-                spacing: 12px;
+                spacing: Theme.space-12;
                 Rectangle { horizontal-stretch: 1; }
                 ThemedButton {
                     label: "取消";
@@ -683,21 +335,22 @@ component RenameDialog inherits PopupWindow {
     callback cancelled();
 
     width: 360px;
-    height: 208px;
+    height: 200px;
     close-policy: PopupClosePolicy.no-auto-close;
 
     in property <string> title;
     in-out property <string> value <=> rename-edit.text;
 
     Rectangle {
-        border-radius: 18px;
+        border-radius: Theme.radius-lg;
         background: Theme.window-bg;
         border-width: 1px;
         border-color: Theme.border;
+        clip: true;
 
         VerticalLayout {
-            padding: 24px;
-            spacing: 12px;
+            padding: Theme.space-24;
+            spacing: Theme.space-12;
             Text {
                 text: root.title;
                 font-size: 17px;
@@ -708,8 +361,9 @@ component RenameDialog inherits PopupWindow {
                 placeholder: "输入新名称";
                 accepted(text) => { root.confirmed(text); }
             }
+            Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
-                spacing: 12px;
+                spacing: Theme.space-12;
                 Rectangle { horizontal-stretch: 1; }
                 ThemedButton {
                     label: "取消";
@@ -813,7 +467,8 @@ export component App inherits Window {
     // ---- 设置（右上角三横线呼出的小气泡）----
     // 主题值与 Rust 的 Theme 枚举对应：0 跟随系统 1 浅色 2 深色
     in-out property <int> settings-theme;
-    // 配色行：四张家族色卡的预览数据与当前选中家族（0 蓝 1 紫 2 绿 3 橙）
+    // 配色行：十二张家族色卡的预览数据与当前选中家族（序号是家族在
+    // ColorFamily::ALL 里的位置，0 苹果蓝 1 紫丁香 …，见 icondock-core model.rs）
     in property <[FamilySwatch]> color-families;
     in-out property <int> settings-color-family;
     in-out property <bool> settings-autostart;
@@ -832,6 +487,8 @@ export component App inherits Window {
     callback settings-opened();
     // 系统工具组的模型与切换（Rust 在打开气泡与切换时同步）
     in property <[ToolOption]> settings-tools;
+    // 设置气泡的当前页：0 主题、1 配色、2 通用、3 工具
+    in-out property <int> settings-page;
     callback settings-tool-toggled(string, bool);
     callback settings-hotkey-start();
     callback settings-hotkey-cancel();
@@ -930,7 +587,8 @@ export component App inherits Window {
                             root.tab-drag-active = true;
                             root.tab-drag-from = i;
                         }
-                        // 落点：按"芯片高加间距"换算成行号，与 Rust tab_drop_index 同式
+                        // 落点：按"芯片高加间距"换算成行号：(y - 首端留白) / (芯片高 + 间距)
+                        // 向下取整，clamp 到分页数内
                         root.tab-drag-indicator = Math.clamp(
                             Math.floor((y - root.tab-pad) / (root.tab-h + root.tab-gap)),
                             0, root.tabs.length - 1);
@@ -1014,7 +672,7 @@ export component App inherits Window {
                             root.tab-drag-active = true;
                             root.tab-drag-from = i;
                         }
-                        // 落点：按"芯片宽加间距"换算成列号，与 Rust tab_drop_index 同式
+                        // 落点：按"芯片宽加间距"换算成列号：同上式，沿 x 轴算
                         root.tab-drag-indicator = Math.clamp(
                             Math.floor((x - root.tab-pad) / (root.tab-w + root.tab-gap)),
                             0, root.tabs.length - 1);
@@ -1376,10 +1034,12 @@ export component App inherits Window {
         }
     }
 
-    // 设置气泡（右上角三横线呼出）：紧贴标签栏下方，宽 320，点外面或点叉收起
+    // 设置气泡（右上角三横线呼出）：紧贴标签栏下方，宽 336，点外面或点叉收起
     settings-pop := SettingsPop {
-        x: root.tab-bar-left ? 8px : Math.max(8px, root.width - self.width - 8px);
-        y: root.tab-bar-left ? 8px : root.tab-bar-h + 6px;
+        page <=> root.settings-page;
+        avail-h: root.height - (root.tab-bar-left ? 0px : root.tab-bar-h) - 2 * Theme.space-8;
+        x: root.tab-bar-left ? Theme.space-8 : Math.max(Theme.space-8, root.width - self.width - Theme.space-8);
+        y: root.tab-bar-left ? Theme.space-8 : root.tab-bar-h + Theme.space-8;
         theme <=> root.settings-theme;
         families: root.color-families;
         color-family <=> root.settings-color-family;

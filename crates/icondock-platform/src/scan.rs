@@ -255,3 +255,64 @@ pub(crate) fn shell_item_path(target: &Target) -> Option<String> {
 pub(crate) fn icon_flags() -> windows::Win32::UI::Shell::SIIGBF {
     windows::Win32::UI::Shell::SIIGBF_ICONONLY | windows::Win32::UI::Shell::SIIGBF_BIGGERSIZEOK
 }
+
+#[cfg(test)]
+mod tests {
+    use super::walk_lnk;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// 在系统临时目录下建一个以进程号区分的子目录（同号重跑先清旧目录），测完由
+    /// 各用例自己删除；断言失败残留的目录会在同进程下次重跑时被清掉。
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("icondock-walk-lnk-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("建临时目录不应失败");
+        dir
+    }
+
+    fn sorted(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn nested_lnk_files_are_collected() {
+        let dir = temp_dir("nested");
+        let sub = dir.join("子目录").join("更深层");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(dir.join("顶层.lnk"), b"").unwrap();
+        fs::write(sub.join("深层.lnk"), b"").unwrap();
+        let mut out = Vec::new();
+        walk_lnk(&dir, &mut out);
+        assert_eq!(
+            sorted(out),
+            sorted(vec![dir.join("顶层.lnk"), sub.join("深层.lnk")]),
+            "嵌套子目录里的 .lnk 应当全部收集"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn uppercase_extension_is_collected() {
+        let dir = temp_dir("upper");
+        fs::write(dir.join("大写.LNK"), b"").unwrap();
+        let mut out = Vec::new();
+        walk_lnk(&dir, &mut out);
+        assert_eq!(out, vec![dir.join("大写.LNK")], "大写 .LNK 也应当收集");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn non_lnk_files_are_skipped() {
+        let dir = temp_dir("other");
+        fs::write(dir.join("文档.ln2"), b"").unwrap();
+        fs::write(dir.join("文本.txt"), b"").unwrap();
+        fs::write(dir.join("无扩展名"), b"").unwrap();
+        let mut out = Vec::new();
+        walk_lnk(&dir, &mut out);
+        assert!(out.is_empty(), "非 .lnk 文件不应当收集，实际收集到 {out:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

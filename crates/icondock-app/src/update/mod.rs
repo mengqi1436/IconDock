@@ -8,7 +8,6 @@
 //!
 //! 对外接口：
 //! - [`spawn`]：后台线程常驻检查（尊重设置的 auto_update 开关）；
-//! - [`check_once`]：手动检查一次（托盘"检查更新"菜单用，不看 auto_update）；
 //! - [`ApplyArgs::parse`] + [`run_apply_update`]：main.rs 最开头的更新器模式分支。
 
 mod apply;
@@ -152,18 +151,6 @@ pub fn spawn(
             }
         })
         .expect("更新检查线程创建失败")
-}
-
-/// 手动检查一次（托盘"检查更新"菜单）。同步执行一轮，适合放进临时线程跑；
-/// 与 [`spawn`] 不同，它不看 auto_update 开关——用户主动点"检查更新"
-/// 属于明确意图。托盘菜单由后续里程碑接入，在那之前没有调用方。
-#[allow(dead_code)]
-pub fn check_once(
-    config: &UpdateConfig,
-    on_event: &EventHandler,
-    panel_hidden: PanelHiddenCheck,
-) -> RoundOutcome {
-    updater::run_once_with_embedded_key(config, &mut make_io(config, &panel_hidden), on_event)
 }
 
 fn make_io(config: &UpdateConfig, panel_hidden: &PanelHiddenCheck) -> DefaultUpdateIo {

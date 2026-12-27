@@ -407,7 +407,7 @@ try {
     Record '全屏结束后恢复热区' (Wait-Log '全屏结束：热区已恢复' 5000) ''
 }
 finally {
-    # IconDock 目前没有退出入口，直接结束进程。运行中标记因此会遗留，下面按原样还原
+    # 托盘菜单有「退出」，但这里为了保留运行现场统一直接结束进程。运行中标记因此会遗留，下面按原样还原
     if ($app -and -not $app.HasExited) { $app.Kill(); [void]$app.WaitForExit(5000) }
     if ($null -eq $savedMark) { Remove-Item $runningMark -ErrorAction SilentlyContinue } else { [IO.File]::WriteAllBytes($runningMark, $savedMark) }
     if ($null -eq $savedGeometry) { Remove-Item $geometryFile -ErrorAction SilentlyContinue } else { [IO.File]::WriteAllBytes($geometryFile, $savedGeometry) }

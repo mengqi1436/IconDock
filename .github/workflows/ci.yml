@@ -39,13 +39,15 @@ jobs:
       - name: 测试
         run: cargo test --workspace --locked
 
-      - name: 发布构建
-        run: cargo build --release --locked
+      # 核对的只是"产物不依赖 VC++ 运行库"，这由 .cargo/config.toml 的 +crt-static 决定，
+      # 调试版同样生效。完整优化的发布构建要十分钟，发布产物在 release.yml 里另行核对
+      - name: 构建
+        run: cargo build --locked
 
       # 产物不能依赖系统的 VC++ 运行库。脚本自己解析 PE，不依赖 dumpbin
       - name: 核对导入表
         shell: pwsh
-        run: ./scripts/check-imports.ps1 target/release/IconDock.exe
+        run: ./scripts/check-imports.ps1 target/debug/IconDock.exe
 
   # 变异测试：慢（按小时计），只在每周一定时或手动触发，不进日常 push/PR 检查。
   mutants:

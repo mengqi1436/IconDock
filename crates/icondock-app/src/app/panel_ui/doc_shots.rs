@@ -28,8 +28,8 @@ use icondock_core::platform::{LibrarySource, RgbaIcon, ScannedTarget};
 use super::actions::system_entry_id;
 use super::grid::{GRID_PAD, TAB_BAR_H};
 use super::snapshots::{
-    build_panel, draw_stable, fill_icons_with, install_platform, PanelWindows, ADD_HEIGHT,
-    ADD_WIDTH, PANEL_HEIGHT, PANEL_WIDTH, PROPS_HEIGHT, PROPS_WIDTH,
+    build_panel, draw_stable, fill_icons_with, install_platform, write_png, PanelWindows,
+    ADD_HEIGHT, ADD_WIDTH, PANEL_HEIGHT, PANEL_WIDTH, PROPS_HEIGHT, PROPS_WIDTH,
 };
 use crate::App;
 
@@ -123,22 +123,6 @@ fn 生成文档截图() {
             &windows.main,
             &out,
             "context-menu",
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-    }
-
-    // 标签栏在左侧，图标 96
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let (app, windows, demo) = panel(dir.path(), TabBarPos::Left, 96, Theme::Light);
-        show(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        app.invoke_tab_selected(1);
-        fill(&demo, 96);
-        shot(
-            &windows.main,
-            &out,
-            "tab-bar-left",
             PANEL_WIDTH,
             PANEL_HEIGHT,
         );
@@ -244,7 +228,15 @@ fn show(window: &MinimalSoftwareWindow, width: u32, height: u32) {
 fn shot(window: &MinimalSoftwareWindow, out: &Path, name: &str, width: u32, height: u32) {
     let full = draw_stable(window, name, width * RENDER, height * RENDER);
     let path = out.join(format!("{name}.png"));
-    write_png(&path, &halve(&full));
+    // 这些图要进仓库，压到最高一档并逐行自适应过滤：同样无损，体积不到默认设置的一半
+    let (w, h, bytes) = halve(&full);
+    write_png(
+        &path,
+        (w, h, &bytes),
+        png::ColorType::Rgba,
+        png::Compression::Best,
+        png::AdaptiveFilterType::Adaptive,
+    );
     eprintln!(
         "[文档截图] {name} {}x{} → {}",
         width * 2,
@@ -279,18 +271,6 @@ fn halve(full: &SharedPixelBuffer<PremultipliedRgbaColor>) -> (u32, u32, Vec<u8>
         }
     }
     (w, h, bytes)
-}
-
-/// 写 PNG。这些图要进仓库，压到最高一档并逐行自适应过滤：同样无损，体积不到默认设置的一半
-fn write_png(path: &Path, (w, h, bytes): &(u32, u32, Vec<u8>)) {
-    let file = std::fs::File::create(path).expect("建图片文件不应失败");
-    let mut encoder = png::Encoder::new(file, *w, *h);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Best);
-    encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
-    let mut writer = encoder.write_header().expect("写 PNG 头不应失败");
-    writer.write_image_data(bytes).expect("写 PNG 数据不应失败");
 }
 
 fn out_dir() -> PathBuf {

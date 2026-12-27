@@ -173,6 +173,100 @@ fn compare_names_is_total_order_and_pinyin() {
     assert_eq!(sorted, pinyin);
 }
 
+/// 名称比较是全序的属性测试：自反、反对称、传递。语料覆盖空串、ASCII、中文、混合、
+/// 大小写变体，用固定种子（DefaultHasher 派生递增计数）确定性生成，结果可复现。
+/// 传递性同时约束主路径（CompareStringEx）与兜底路径（逐字节比较）的整体一致。
+#[test]
+fn compare_names_total_order_property() {
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let p = platform();
+
+    // 确定性伪随机：每轮把递增计数喂给 DefaultHasher，种子固定序列固定
+    let mut hasher = DefaultHasher::new();
+    let mut counter = 0u64;
+    let mut next = move || {
+        counter += 1;
+        counter.hash(&mut hasher);
+        hasher.finish()
+    };
+
+    let fragments = [
+        "",
+        "a",
+        "A",
+        "z",
+        "7",
+        "zip",
+        "ZIP",
+        "IconDock",
+        "icondock",
+        "ICONDOCK",
+        "微",
+        "信",
+        "钉钉",
+        "微信",
+        "WeChat",
+        "wechat",
+        "Visual Studio",
+        "vscode",
+        "0",
+        "！",
+    ];
+    let mut names: Vec<String> = vec![
+        String::new(),
+        "a".to_owned(),
+        "微信".to_owned(),
+        "Visual Studio Code".to_owned(),
+        "7-Zip".to_owned(),
+    ];
+    while names.len() < 200 {
+        let first = fragments[(next() as usize) % fragments.len()];
+        let second = fragments[(next() as usize) % fragments.len()];
+        let mut name = String::new();
+        name.push_str(first);
+        name.push_str(second);
+        names.push(name);
+    }
+
+    // 自反：cmp(a, a) == Equal
+    for a in &names {
+        assert_eq!(
+            p.compare_names(a, a),
+            Ordering::Equal,
+            "自反失败：{a:?} 与自身比较不是 Equal"
+        );
+    }
+
+    // 反对称：全部有序对，方向必须互逆
+    for a in &names {
+        for b in &names {
+            assert_eq!(
+                p.compare_names(a, b),
+                p.compare_names(b, a).reverse(),
+                "反对称失败：{a:?} / {b:?}"
+            );
+        }
+    }
+
+    // 传递：抽 20000 个三元组，a<=b 且 b<=c 则 a<=c
+    for _ in 0..20_000 {
+        let a = &names[(next() as usize) % names.len()];
+        let b = &names[(next() as usize) % names.len()];
+        let c = &names[(next() as usize) % names.len()];
+        if p.compare_names(a, b) != Ordering::Greater && p.compare_names(b, c) != Ordering::Greater
+        {
+            assert_ne!(
+                p.compare_names(a, c),
+                Ordering::Greater,
+                "传递失败：{a:?} <= {b:?} <= {c:?} 但 {a:?} > {c:?}"
+            );
+        }
+    }
+}
+
 /// 版本号不小于 19045（本机基线），语言非空，数据目录落在正确的环境变量根下。
 #[test]
 fn system_info_and_data_dirs() {

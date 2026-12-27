@@ -22,10 +22,9 @@ fn monitors_survive_concurrent_callers() {
         .collect();
     for handle in handles {
         for result in handle.join().expect("线程不应 panic") {
-            assert_eq!(
-                result.expect("并发调用时也应枚举到显示器"),
-                1,
-                "本机只有一块显示器"
+            assert!(
+                result.expect("并发调用时也应枚举到显示器") >= 1,
+                "至少要枚举到一块显示器"
             );
         }
     }

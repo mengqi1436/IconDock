@@ -2135,7 +2135,6 @@ name = "icondock-platform"
 version = "0.1.0"
 dependencies = [
  "icondock-core",
- "png 0.17.16",
  "windows 0.101.0",
 ]
 

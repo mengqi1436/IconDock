@@ -4,8 +4,9 @@
 // 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
 
 // 主题：dark 是唯一的亮暗开关（分段控件选中块等个别组件还依赖它），15 个颜色
-// token 由 Rust 按（配色家族, 亮暗）从 core 的常量表写入——蓝/紫/绿/橙四家族
-// ×亮暗共八组色值集中在一处（icondock-core model.rs 的 THEME_TABLE），换色只改表。
+// token 由 Rust 按（配色家族, 亮暗）从 core 的常量表写入，换色只改表
+// （icondock-core model.rs）：原创四套各有亮暗两组，在 THEME_TABLE；参考站来的
+// 八套各只有本色一组，在 SITE_TABLE，由原站的五个色值派生。
 // 下面的默认值是蓝家族深色，只兜"写入前"的空档；正常启动 attach 一进来就会写入。
 // 色值取自苹果官网的设计规范：只有一种强调色，其余是白、羊皮纸灰与近黑；
 // 靠表面的明暗和留白分层，不用阴影与渐变。颜色字面量是 #RRGGBBAA，透明度在最后两位。
@@ -43,13 +44,29 @@ export global Theme {
     in property <color> danger: #ff453a;
     // 失效角标的底
     in property <color> warning: #ff9f0a;
+
+    // 圆角三档（固定值，不由 Rust 写入）：sm 给弹窗内部的紧凑控件（分段控件槽、表单字段、
+    // 菜单行悬停块、色卡、添加窗口的图标格），md 给贴着触发点浮起的外壳（右键菜单、设置气泡），
+    // lg 给有标题条的卡片式容器（确认框、重命名框、添加与属性窗口）
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 12px;
+    out property <length> radius-lg: 18px;
+    // 间距四档：跨组件共用的内边距、条目间距与行内间距，各处只引用、不另写字面量
+    out property <length> space-4: 4px;
+    out property <length> space-8: 8px;
+    out property <length> space-12: 12px;
+    out property <length> space-24: 24px;
 }
 
-// 配色家族的色卡数据：四张卡（苹果蓝/紫丁香/鼠尾草/琥珀橙）的预览色由 Rust
-// 按（家族, 当前亮暗变体）从 core 常量表写入，切亮暗时整批重建
+// 配色家族的色卡数据（照 BairesDev AI Colors 的卡：一排色点加名字）。每张卡的五个色点
+// 由 Rust 给：从参考站来的八套就是原站的五个色值，原创四套按（家族, 当前亮暗变体）
+// 从 core 常量表取，切亮暗时整批重建
 export struct FamilySwatch {
-    card: color,
-    dot: color,
+    c0: color,
+    c1: color,
+    c2: color,
+    c3: color,
+    c4: color,
     label: string,
 }
 
@@ -114,7 +131,9 @@ export component OptionChip inherits Rectangle {
     }
 }
 
-// 勾选框：勾上时底色是操作蓝
+// 勾选框：勾上时底色是强调色，勾号用强调色块上的前景色（on-primary，深色强调配白、
+// 浅色强调配深）。勾号用路径画，不靠字体里的字形——
+// 字形在不同渲染环境下可能缺字，路径在任何环境都画得出来
 export component CheckBox inherits Rectangle {
     in property <bool> checked;
 
@@ -125,17 +144,22 @@ export component CheckBox inherits Rectangle {
     border-color: root.checked ? Theme.accent : Theme.border;
     background: root.checked ? Theme.accent : Theme.button;
     animate background, border-color { duration: 150ms; }
-    Text {
-        text: "✓";
-        font-size: 12px;
-        color: #ffffff;
+    Path {
         visible: root.checked;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        x: 3px;
+        y: 4px;
+        width: 12px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        stroke: Theme.on-primary;
+        stroke-width: 1.8px;
+        fill: transparent;
+        commands: "M 2 5 L 4.6 7.6 L 10 2";
     }
 }
 
-// 滑块开关：设置页用。开时轨道是操作蓝、圆点靠右；关时轨道是细线灰、圆点靠左
+// 滑块开关：设置页用。开时轨道是强调色、圆点靠右；关时轨道是细线灰、圆点靠左
 export component SlideSwitch inherits Rectangle {
     in-out property <bool> checked;
     callback toggled(bool);
@@ -156,29 +180,31 @@ export component SlideSwitch inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.checked ? parent.width - self.width - 2px : 2px;
         border-radius: 9px;
-        background: #ffffff;
+        // 开着时圆点落在强调色的轨道上，跟着 on-primary 走，浅色的强调色才压得住深色圆点
+        background: root.checked ? Theme.on-primary : #ffffff;
         animate x { duration: 150ms; }
     }
 }
 
-// 分段控件：一条槽里并排几段，选中的一段落在浮起的白块上（苹果系统设置的三选一）。
-// 段宽固定，文字短标签用；选项多于三段或文字长时不用它
+// 分段控件：一条槽里并排几段，选中的一段落在浮起的白块上（苹果系统设置的分区导航）。
+// 撑满父容器的宽、各段等分；选项多于三段或文字长时不用它
 export component SegmentedControl inherits Rectangle {
     in-out property <int> current;
     in property <[string]> options;
     callback picked(int);
 
-    height: 30px;
-    width: options-row.preferred-width + 4px;
-    border-radius: 8px;
+    height: 32px;
+    width: 100%;
+    border-radius: Theme.radius-sm;
     background: Theme.tile;
 
     options-row := HorizontalLayout {
         padding: 2px;
         spacing: 2px;
         for option[i] in root.options: Rectangle {
-            height: 26px;
-            width: 68px;
+            height: 28px;
+            // 等分：槽宽减去两侧内边距与段间距离
+            width: (root.width - 4px - (root.options.length - 1) * 2px) / root.options.length;
             border-radius: 6px;
             background: i == root.current
                 ? (Theme.dark ? #ffffff2e : #ffffff)
@@ -186,7 +212,7 @@ export component SegmentedControl inherits Rectangle {
             animate background { duration: 150ms; }
             Text {
                 text: option;
-                font-size: 13px;
+                font-size: 14px;
                 color: i == root.current ? Theme.text : Theme.text-dim;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -217,7 +243,7 @@ export component TextInputField inherits Rectangle {
     height: 36px;
     // 宽不足 1 像素时文本输入元素拿不到焦点
     min-width: 1px;
-    border-radius: root.pill ? 9999px : 8px;
+    border-radius: root.pill ? 9999px : Theme.radius-sm;
     border-width: 1px;
     border-color: field.has-focus ? Theme.accent : Theme.border;
     background: Theme.button;
@@ -439,7 +465,7 @@ component LogoffGlyph inherits Rectangle {
         commands: "M5 11H13V13H5V16L0 12L5 8V11ZM3.99927 18H6.70835C8.11862 19.2447 9.97111 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C9.97111 4 8.11862 4.75527 6.70835 6H3.99927C5.82368 3.57111 8.72836 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C8.72836 22 5.82368 20.4289 3.99927 18Z";
     }
 }
-// 按动作类系统工具的标识分发图标。kinds 见 SystemTool::slug。
+// 按动作类系统工具的标识分发图标。kinds 见 SystemTool::as_key。
 // 其余标识（此电脑、回收站等）系统里有真图标，不会走到这里；真走到了就画一个点占位
 export component SystemToolIcon inherits Rectangle {
     in property <string> kind;
@@ -532,9 +558,9 @@ component MenuRow inherits Rectangle {
     height: root.entry.line ? 9px : 28px;
 
     if root.entry.line: Rectangle {
-        x: 10px;
+        x: Theme.space-8;
         y: 4px;
-        width: parent.width - 20px;
+        width: parent.width - 2 * Theme.space-8;
         height: 1px;
         background: Theme.border;
     }
@@ -544,21 +570,31 @@ component MenuRow inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        border-radius: 8px;
+        border-radius: Theme.radius-sm;
         background: row-ta.has-hover ? Theme.hover : transparent;
         opacity: root.entry.enabled ? 1.0 : 0.4;
         animate background { duration: 100ms; }
         HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 12px;
-            spacing: 6px;
-            Text {
+            padding-left: Theme.space-8;
+            padding-right: Theme.space-12;
+            spacing: Theme.space-4;
+            // 勾号位 16 宽，各行的文字才对得齐；勾号照 CheckBox 用路径画，
+            // 不靠字体字形——字形可能缺字，路径在任何环境都画得出来
+            Rectangle {
                 width: 16px;
-                text: root.entry.checked ? "✓" : "";
-                font-size: 13px;
-                color: Theme.accent;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                Path {
+                    visible: root.entry.checked;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 10px;
+                    viewbox-width: 12;
+                    viewbox-height: 10;
+                    stroke: Theme.accent;
+                    stroke-width: 1.8px;
+                    fill: transparent;
+                    commands: "M 2 5 L 4.6 7.6 L 10 2";
+                }
             }
             Text {
                 text: root.entry.title;
@@ -593,14 +629,15 @@ export component ContextMenu inherits PopupWindow {
     height: rows.preferred-height;
 
     Rectangle {
-        border-radius: 12px;
+        border-radius: Theme.radius-md;
         background: Theme.menu-bg;
         border-width: 1px;
         border-color: Theme.border;
         clip: true;
 
         rows := VerticalLayout {
-            padding: 4px;
+            padding: Theme.space-4;
+            spacing: 0px;
             for e in root.entries: MenuRow {
                 entry: e;
                 picked(action) => {

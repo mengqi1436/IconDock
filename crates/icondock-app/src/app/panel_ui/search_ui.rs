@@ -1,11 +1,12 @@
 //! 搜索覆盖层的结果生成（方案 4.5）。
 //!
-//! 匹配与排序规则全部来自 `icondock_core::search`（`NameIndex` + `search_library`
+//! 匹配与排序规则全部来自 `icondock_core`（`NameIndex` 匹配、`sort_pinned_first`
 //! 的"已加入分页的在前，其余按名称"）；这里只加两件事：
 //! 每个 `LibraryItem` 的名称索引缓存（打字每键一次，不能每次重建全部拼音索引），
 //! 和 50 条的显示上限。
 
 use icondock_core::library::LibraryItem;
+use icondock_core::ordering::sort_pinned_first;
 use icondock_core::platform::Platform;
 use icondock_core::search::NameIndex;
 
@@ -30,7 +31,8 @@ pub fn search_with_limit(
     if query.trim().is_empty() {
         return Vec::new();
     }
-    let mut hits: Vec<usize> = library
+    // 先带上条目引用收集（core 的 sort_pinned_first 按条目取名字，经由这个引用借用）
+    let mut hits: Vec<(usize, &LibraryItem)> = library
         .iter()
         .enumerate()
         .filter(|(i, item)| {
@@ -40,14 +42,15 @@ pub fn search_with_limit(
             }
             slot.as_ref().expect("上面刚填充").matches(query)
         })
-        .map(|(i, _)| i)
         .collect();
-    // 排序复用 core：取出条目名与 in_tabs 按 library 下标比较
-    hits.sort_by(|&a, &b| {
-        let (item_a, item_b) = (&library[a], &library[b]);
-        let pinned = item_b.in_tabs.cmp(&item_a.in_tabs);
-        pinned.then_with(|| platform.compare_names(&item_a.name, &item_b.name))
-    });
+    // 排序复用 core：已加入分页的在前，其余按名称（稳定，同名不乱跳）
+    sort_pinned_first(
+        &mut hits,
+        |(_, item)| item.in_tabs,
+        |(_, item)| item.name.as_str(),
+        platform,
+    );
+    let mut hits: Vec<usize> = hits.into_iter().map(|(index, _)| index).collect();
     hits.truncate(MAX_HITS);
     hits
 }

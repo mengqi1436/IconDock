@@ -268,7 +268,16 @@ pub fn run(platform: Arc<dyn Platform>, requests: Arc<ShowRequest>) -> Result<()
                 return;
             };
             if let Some(app) = app_weak.upgrade() {
-                panel::show(&app, platform.as_ref(), &store, source);
+                // 热键是切换键：面板已经显示着就收起。可见性只有主线程问得到，
+                // 所以这个判断放在取请求的地方，不放发请求的热键回调里
+                match panel::action_for(source, panel::panel_visible()) {
+                    panel::PanelAction::Show => {
+                        panel::show(&app, platform.as_ref(), &store, source);
+                    }
+                    panel::PanelAction::Hide => {
+                        panel::hide(&app, platform.as_ref(), &store, source.name());
+                    }
+                }
             }
         });
     }

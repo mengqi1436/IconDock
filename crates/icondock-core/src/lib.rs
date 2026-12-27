@@ -18,13 +18,14 @@
 //!    "添加"窗口的类型与开关筛选用 [`library::filter_items`]。
 //! 4. 用户的所有整理动作走 [`layout_ops`]：分页与条目的增删移排序、
 //!    目标显示设置（一处改、全部分页生效）、应用库隐藏、失效条目的重新定位、
-//!    [`layout_ops::prune_orphans`] 清理孤儿、[`layout_ops::export_json`] /
-//!    [`layout_ops::import_bundle`] 导出导入（导入按目标标识匹配本机应用库）。
+//!    [`layout_ops::prune_orphans`] 清理孤儿。导出导入（[`layout_ops::export_json`] /
+//!    [`layout_ops::import_bundle`]，导入按目标标识匹配本机应用库）已实现但还没接进界面。
 //! 5. 改完用 [`storage::save_layout`] 与 [`storage::save_settings`] 原子写回；
 //!    保存布局前用 [`model::Settings::sync_panel`] 把设置里的面板项同步进去。
-//! 6. 面板打字搜索用 [`search::search_library`]（[`search::NameIndex`] 负责
-//!    规范化、英文缩写、拼音与多音字白名单匹配，[`ordering`] 负责
-//!    "已加入分页的在前"）；纯名称排序用 [`ordering::sort_by_name`]。
+//! 6. 面板打字搜索在界面层组合（app 侧 `search_ui::search_with_limit`）：
+//!    [`search::NameIndex`] 负责规范化、英文缩写、拼音与多音字白名单匹配，
+//!    [`ordering::sort_pinned_first`] 负责"已加入分页的在前"；
+//!    纯名称排序用 [`ordering::sort_by_name`]。
 //! 7. [`model`] 是所有数据的家：布局（[`model::Layout`]）、设置
 //!    （[`model::Settings`]）与短 ID 生成（[`model::IdGenerator`]）。
 //!

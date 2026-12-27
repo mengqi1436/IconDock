@@ -194,6 +194,7 @@ pub fn install(
             eprintln!("[热键] 全屏暂停期间按下热键，不响应");
             return;
         }
+        // 发的是"切换"请求：面板隐藏着就显示，显示着就隐藏，由主线程按当下的可见性决定
         requests.request(ShowSource::Hotkey);
     }));
 

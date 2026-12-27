@@ -61,8 +61,8 @@ pub fn placement(
 ) -> Point {
     let scale = effective_scale(monitor.scale_factor);
     let size = clamp_logical_size(logical);
-    let phys_w = (size.width * scale).round() as i32;
-    let phys_h = (size.height * scale).round() as i32;
+    let phys_w = physical_pixels(size.width, scale) as i32;
+    let phys_h = physical_pixels(size.height, scale) as i32;
 
     if let Some(geometry) = remembered {
         if geometry.monitor_bounds == monitor.bounds
@@ -140,6 +140,12 @@ pub(crate) fn effective_scale(scale: f64) -> f64 {
     }
 }
 
+/// 逻辑尺寸乘缩放，四舍五入成物理像素。落位（[`placement`]）与
+/// `panel::show` 下发窗口尺寸共用这一条换算，两边不会差出一个 round。
+pub(crate) fn physical_pixels(logical: f64, scale: f64) -> f64 {
+    (logical * scale).round()
+}
+
 /// `inner` 是否完整落在 `bounds` 里（允许贴边）。
 fn fits_in(inner: &Rect, bounds: &Rect) -> bool {
     inner.x >= bounds.x
@@ -164,9 +170,9 @@ pub trait GeometryStore {
 
 /// 写到 `<config>/panel-geometry.json` 的实现。
 ///
-/// 本 crate 的 `[dependencies]` 按约束不能改、没有 serde_json，所以这里对自产的
-/// 固定格式（扁平对象、数字字段）做了最小手写编解码。文件损坏、字段缺失或
-/// 数值非法时一律当作没有记忆（方案 4.12 的"解析失败恢复默认"）。
+/// 这里是有意的手写编解码：容错语义要精确控制（缺字段、坏数字一律当作没有记忆，
+/// 方案 4.12 的"解析失败恢复默认"），格式也只有自产自销这一家。换 serde_json
+/// 试过一轮：等价对齐后行数反而更多、容错比手写更严（见 slice-5 报告的任务 4），所以不换。
 #[derive(Debug, Clone)]
 pub struct JsonGeometryStore {
     path: PathBuf,
@@ -308,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn effective_scale_falls_back_to_one_on_invalid_values() {
+        // 正常值原样返回，零、负数、NaN、正负无穷一律按 100% 处理。
+        // panel_shown 的窗口缩放读数也走这条兜底（f32 转 f64 后判断，结果一致）
+        assert_eq!(effective_scale(1.5), 1.5);
+        assert_eq!(effective_scale(0.0), 1.0);
+        assert_eq!(effective_scale(-1.25), 1.0);
+        assert_eq!(effective_scale(f64::NAN), 1.0);
+        assert_eq!(effective_scale(f64::INFINITY), 1.0);
+        assert_eq!(effective_scale(f64::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
     fn first_placement_centers_on_the_monitor() {
         let position = placement(&primary_1080p(), None, DEFAULT_LOGICAL_SIZE);
         // (1920-720)/2 = 600，(1080-520)/2 = 280
@@ -444,6 +462,26 @@ mod tests {
         );
         // 没有任何显示器时返回 None
         assert!(monitor_for_point(&[], None).is_none());
+    }
+
+    /// 旧手写实现的典型产物（format! 写整数不带小数点）必须读出同样的值
+    #[test]
+    fn legacy_format_sample_still_decodes_the_same() {
+        let text = r#"{"version":1,"monitor_x":0,"monitor_y":0,"monitor_w":1920,"monitor_h":1080,"rel_x":0.25,"rel_y":0.125,"width":720,"height":520}"#;
+        let decoded = decode(text).expect("旧格式样本必须可读");
+        assert_eq!(
+            decoded.monitor_bounds,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080
+            }
+        );
+        assert_eq!(decoded.rel_x, 0.25);
+        assert_eq!(decoded.rel_y, 0.125);
+        assert_eq!(decoded.width, 720.0);
+        assert_eq!(decoded.height, 520.0);
     }
 
     #[test]

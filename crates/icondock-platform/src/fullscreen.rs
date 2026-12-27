@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, WS_CAPTION, WS_THICKFRAME,
 };
 
-use crate::util::utf16_buf_to_string;
+use crate::util::{to_rect, utf16_buf_to_string};
 use icondock_core::platform::Rect;
 
 /// 前台窗口是不是全屏程序。查询失败按"不是全屏"处理。
@@ -151,16 +151,6 @@ pub(crate) fn is_fullscreen(
         return false;
     }
     !(has_caption || has_thickframe)
-}
-
-/// RECT → 契约的 Rect。
-fn to_rect(r: &RECT) -> Rect {
-    Rect {
-        x: r.left,
-        y: r.top,
-        width: r.right - r.left,
-        height: r.bottom - r.top,
-    }
 }
 
 #[cfg(test)]

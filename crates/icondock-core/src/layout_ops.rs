@@ -163,11 +163,14 @@ pub fn move_entry(
     Ok(())
 }
 
-/// 按名称给一个分页里的条目排序。名称是"显示覆盖，没有就用目标默认名"。
+/// 按名称给一个分页里的条目排序。名称与界面显示名同一套三级规则：
+/// "显示覆盖、扫描名、目标默认名"，`scanned_names` 就是扫描名来源
+/// （键是 [`Target::identity_key()`]，与界面层 `UiState.scanned_names` 同一个表）。
 /// 稳定排序：名称相同的条目保持原顺序。
 pub fn sort_tab_by_name(
     layout: &mut Layout,
     tab_id: &str,
+    scanned_names: &HashMap<String, String>,
     platform: &dyn Platform,
 ) -> Result<(), LayoutError> {
     let tab = layout
@@ -181,7 +184,12 @@ pub fn sort_tab_by_name(
                 .entries
                 .get(entry_id)
                 .and_then(|entry| layout.targets.get(&entry.target))
-                .map(|target| target.display_name(None))
+                .map(|target| {
+                    let scanned = scanned_names
+                        .get(&target.identity_key())
+                        .map(String::as_str);
+                    target.display_name(scanned)
+                })
                 .unwrap_or_default();
             (entry_id.clone(), name)
         })
@@ -647,7 +655,7 @@ mod tests {
         let e_sys =
             add_target_to_tab(&mut layout, &tab, &system(SystemTool::Lock), &mut ids).expect("");
 
-        sort_tab_by_name(&mut layout, &tab, &platform).expect("排序不应失败");
+        sort_tab_by_name(&mut layout, &tab, &HashMap::new(), &platform).expect("排序不应失败");
         let order: Vec<&str> = layout
             .find_tab(&tab)
             .expect("")
@@ -664,8 +672,64 @@ mod tests {
         assert_eq!(order[2], e_a.as_str(), "同名的原始条目保持后到");
         assert_eq!(order[3], e_sys.as_str(), "锁定 最后");
         assert_eq!(
-            sort_tab_by_name(&mut layout, "tab-none", &platform),
+            sort_tab_by_name(&mut layout, "tab-none", &HashMap::new(), &platform),
             Err(LayoutError::TabNotFound("tab-none".to_owned()))
+        );
+    }
+
+    #[test]
+    fn sort_tab_by_name_uses_the_scanned_name() {
+        let platform = platform();
+        let mut layout = Layout::default();
+        let mut ids = new_ids();
+        let tab = create_tab(&mut layout, &mut ids);
+        // 商店应用：目标默认名是 AUMID 末段 "App"，扫描名才是界面显示的"计算器"
+        let appx = Target::Appx {
+            aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned(),
+            display: Display::default(),
+        };
+        let e_appx = add_target_to_tab(&mut layout, &tab, &appx, &mut ids).expect("");
+        let e_lnk =
+            add_target_to_tab(&mut layout, &tab, &lnk("C:\\chrome.lnk"), &mut ids).expect("");
+
+        let scanned_names = HashMap::from([
+            (appx.identity_key(), "计算器".to_owned()),
+            (lnk("C:\\chrome.lnk").identity_key(), "Chrome".to_owned()),
+        ]);
+        sort_tab_by_name(&mut layout, &tab, &scanned_names, &platform).expect("排序不应失败");
+        let order: Vec<&str> = layout
+            .find_tab(&tab)
+            .expect("")
+            .entries
+            .iter()
+            .map(String::as_str)
+            .collect();
+        // fake 的比较是小写码点序：显示名 "Chrome" < "计算器"。按目标默认名排
+        // 则 "app" < "chrome"，计算器会排到最前——所以 Chrome 在前证明用了扫描名。
+        assert_eq!(order, vec![e_lnk.as_str(), e_appx.as_str()]);
+
+        // 显示覆盖仍优先于扫描名：把快捷方式改名为"龙"（码点 U+9F99 大于
+        // "计"的 U+8BA1），排序应按覆盖名把它排到最后。
+        let lnk_id = layout.entries[&e_lnk].target.clone();
+        let mut display = layout.targets[&lnk_id]
+            .display()
+            .expect("应有 display")
+            .clone();
+        display.name = Some("龙".to_owned());
+        update_target_display(&mut layout, &lnk_id, display).expect("改显示名不应失败");
+        sort_tab_by_name(&mut layout, &tab, &scanned_names, &platform).expect("排序不应失败");
+        let order: Vec<&str> = layout
+            .find_tab(&tab)
+            .expect("")
+            .entries
+            .iter()
+            .map(String::as_str)
+            .collect();
+        // 覆盖名"龙" > "计算器"，计算器在前；若还按扫描名 Chrome 排，快捷方式应在前
+        assert_eq!(
+            order,
+            vec![e_appx.as_str(), e_lnk.as_str()],
+            "按覆盖名龙排最后：{order:?}"
         );
     }
 
@@ -1045,6 +1109,150 @@ mod tests {
         assert!(
             !layout.targets.contains_key("t-ghost"),
             "悬空目标本体不存在"
+        );
+    }
+
+    /// 固定种子的 xorshift64*（种子非 0），随机序列测试不引依赖用。
+    fn next_random(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// 八成取真实 id，两成取幽灵 id：Err 路径保持常被踩到。
+    fn pick_id(state: &mut u64, ghost: &str, reals: &[String]) -> String {
+        if !reals.is_empty() && next_random(state) % 10 < 8 {
+            reals[(next_random(state) % reals.len() as u64) as usize].clone()
+        } else {
+            ghost.to_owned()
+        }
+    }
+
+    #[test]
+    fn random_operation_sequences_keep_the_promised_invariants() {
+        let platform = platform();
+        let mut layout = Layout::default();
+        let mut ids = new_ids();
+        let mut state = 0x5851_5C00_1234_5678u64;
+        // 目标路径池：有限集合，让"复用已有目标 ID"的分支也被踩到
+        const POOL: [&str; 5] = [
+            "C:\\a.lnk",
+            "C:\\b.lnk",
+            "C:\\c.lnk",
+            "C:\\d.lnk",
+            "C:\\e.lnk",
+        ];
+        // 见证清单：成功加入分页、且此后没人删过的条目
+        let mut witnessed: Vec<(String, String)> = Vec::new();
+        // Err 路径的命中数：序列必须踩到足够多的失败分支，否则性质一形同虚设
+        let mut err_count: usize = 0;
+
+        for step in 0..150 {
+            let before = layout.clone();
+            let real_tabs: Vec<String> = layout.tabs.iter().map(|t| t.id.clone()).collect();
+            let real_entries: Vec<String> = layout.entries.keys().cloned().collect();
+
+            let mut failed = false;
+            match next_random(&mut state) % 8 {
+                0 => {
+                    create_tab(&mut layout, &mut ids);
+                }
+                1 => {
+                    let tab = pick_id(&mut state, "tab-ghost", &real_tabs);
+                    let which = next_random(&mut state) % POOL.len() as u64;
+                    let target = lnk(POOL[which as usize]);
+                    match add_target_to_tab(&mut layout, &tab, &target, &mut ids) {
+                        Ok(entry) => witnessed.push((entry, tab)),
+                        Err(_) => failed = true,
+                    }
+                }
+                2 => {
+                    let entry = pick_id(&mut state, "e-ghost", &real_entries);
+                    let to_tab = pick_id(&mut state, "tab-ghost", &real_tabs);
+                    let to_index = (next_random(&mut state) % 8) as usize;
+                    match move_entry(&mut layout, &entry, &to_tab, to_index) {
+                        Ok(()) => {
+                            for witness in &mut witnessed {
+                                if witness.0 == entry {
+                                    witness.1 = to_tab.clone();
+                                }
+                            }
+                        }
+                        Err(_) => failed = true,
+                    }
+                }
+                3 => {
+                    let entry = pick_id(&mut state, "e-ghost", &real_entries);
+                    match remove_entry(&mut layout, &entry) {
+                        Ok(()) => witnessed.retain(|(e, _)| e != &entry),
+                        Err(_) => failed = true,
+                    }
+                }
+                4 => {
+                    let tab = pick_id(&mut state, "tab-ghost", &real_tabs);
+                    match delete_tab(&mut layout, &tab) {
+                        Ok(()) => witnessed.retain(|(_, t)| t != &tab),
+                        Err(_) => failed = true,
+                    }
+                }
+                5 => {
+                    let tab = pick_id(&mut state, "tab-ghost", &real_tabs);
+                    let to_index = (next_random(&mut state) % 8) as usize;
+                    if move_tab(&mut layout, &tab, to_index).is_err() {
+                        failed = true;
+                    }
+                }
+                6 => {
+                    let entry = pick_id(&mut state, "e-ghost", &real_entries);
+                    let which = next_random(&mut state) % POOL.len() as u64;
+                    let target = lnk(POOL[which as usize]);
+                    if relocate_entry(&mut layout, &entry, &target, &mut ids).is_err() {
+                        failed = true;
+                    }
+                }
+                _ => {
+                    let tab = pick_id(&mut state, "tab-ghost", &real_tabs);
+                    if sort_tab_by_name(&mut layout, &tab, &HashMap::new(), &platform).is_err() {
+                        failed = true;
+                    }
+                }
+            }
+
+            // 承诺一：返回 Err 的操作不改动布局
+            if failed {
+                err_count += 1;
+                assert_eq!(layout, before, "第 {step} 步返回 Err 却改动了布局");
+            }
+            // 承诺二：分页 id 两两不同
+            let tab_ids: HashSet<&str> = layout.tabs.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(
+                tab_ids.len(),
+                layout.tabs.len(),
+                "第 {step} 步后分页 id 重复"
+            );
+            // 承诺三：成功加入且无人删除的条目仍在分页 entries 里
+            witnessed.retain(|(entry, tab)| {
+                if !layout.entries.contains_key(entry) {
+                    return false; // 已被删，见证结束
+                }
+                match layout.find_tab(tab) {
+                    Some(t) => {
+                        assert!(
+                            t.entries.contains(entry),
+                            "第 {step} 步后条目 {entry} 不在分页 {tab} 的 entries 里"
+                        );
+                        true
+                    }
+                    None => false, // 分页已删，见证结束
+                }
+            });
+        }
+        assert!(
+            err_count >= 20,
+            "150 步里只踩到 {err_count} 次 Err，失败分支覆盖不足"
         );
     }
 }

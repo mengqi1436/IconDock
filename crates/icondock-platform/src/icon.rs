@@ -66,6 +66,32 @@ fn system_tool_parsing_name(tool: SystemTool) -> Option<&'static str> {
     }
 }
 
+/// 图标请求尺寸的尝试顺序：从「不小于请求值的最接近阶梯尺寸」起向上取完阶梯，
+/// 阶梯里没有请求值时把请求值追到最后（直接请求原值）。
+fn ladder_sizes(size: u32) -> Vec<u32> {
+    let from_ladder = LADDER.iter().copied().find(|&s| s >= size);
+    let mut sizes: Vec<u32> = match from_ladder {
+        Some(s) => LADDER.iter().copied().filter(|&s2| s2 >= s).collect(),
+        None => vec![size],
+    };
+    if !sizes.contains(&size) {
+        sizes.push(size);
+    }
+    sizes
+}
+
+/// BGRA -> RGBA；shell 图标常常不带 alpha，全 0 时强制不透明（W3 实测行为）。
+/// as_chunks 把字节按 4 个一组切成 [u8; 4]，避免手写下标。
+fn bgra_to_rgba(pixels: &mut [u8]) {
+    let all_zero_alpha = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+    for p in pixels.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+        if all_zero_alpha {
+            p[3] = 255;
+        }
+    }
+}
+
 /// 按 shell 项路径取图标并转成正好 `size × size` 的 RGBA8。取不到返回 `Ok(None)`。
 fn extract_rgba(item_path: &str, size: u32) -> PlatformResult<Option<RgbaIcon>> {
     // 安全性：全程只写本地缓冲；HBITMAP 在所有出口都 DeleteObject
@@ -93,14 +119,7 @@ fn extract_rgba(item_path: &str, size: u32) -> PlatformResult<Option<RgbaIcon>> 
         };
 
         // 从"不小于 size 的最接近阶梯尺寸"开始向上请求，都失败时直接请求 size
-        let from_ladder = LADDER.iter().copied().find(|&s| s >= size);
-        let mut sizes: Vec<u32> = match from_ladder {
-            Some(s) => LADDER.iter().copied().filter(|&s2| s2 >= s).collect(),
-            None => vec![size],
-        };
-        if !sizes.contains(&size) {
-            sizes.push(size);
-        }
+        let sizes = ladder_sizes(size);
 
         let mut hbmp = None;
         for &s in &sizes {
@@ -166,15 +185,8 @@ fn extract_rgba(item_path: &str, size: u32) -> PlatformResult<Option<RgbaIcon>> 
             return Ok(None);
         }
 
-        // BGRA -> RGBA；shell 图标常常不带 alpha，全 0 时强制不透明（W3 实测行为）。
-        // as_chunks 把字节按 4 个一组切成 [u8; 4]，避免手写下标
-        let all_zero_alpha = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
-        for p in pixels.as_chunks_mut::<4>().0 {
-            p.swap(0, 2);
-            if all_zero_alpha {
-                p[3] = 255;
-            }
-        }
+        // BGRA -> RGBA；shell 图标常常不带 alpha，全 0 时强制不透明（W3 实测行为）
+        bgra_to_rgba(&mut pixels);
 
         // 请求尺寸与实际尺寸不一致时缩放到正好 size × size
         let result = if w == size && h == size {
@@ -256,11 +268,43 @@ pub(crate) fn resize_box(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::resize_box;
+    use super::{bgra_to_rgba, ladder_sizes, resize_box};
 
     /// 生成 1×1 测试像素。
     fn px(r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
         vec![r, g, b, a]
+    }
+
+    #[test]
+    fn ladder_sizes_starts_at_nearest_ladder_step() {
+        // 请求值恰在阶梯：从该级起向上全取
+        assert_eq!(ladder_sizes(32), vec![32, 48, 64, 96, 128, 192, 256]);
+        // 阶梯顶：只剩一级
+        assert_eq!(ladder_sizes(256), vec![256]);
+        // 阶梯内取一级
+        assert_eq!(ladder_sizes(96), vec![96, 128, 192, 256]);
+    }
+
+    #[test]
+    fn ladder_sizes_appends_exact_size_when_not_on_ladder() {
+        // 阶梯中没有 33：从 48 起向上，最后追加精确值
+        assert_eq!(ladder_sizes(33), vec![48, 64, 96, 128, 192, 256, 33]);
+        // 超过阶梯顶：直接请求原值
+        assert_eq!(ladder_sizes(257), vec![257]);
+    }
+
+    #[test]
+    fn bgra_to_rgba_forces_opaque_when_all_alpha_zero() {
+        let mut pixels = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        bgra_to_rgba(&mut pixels);
+        assert_eq!(pixels, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+
+    #[test]
+    fn bgra_to_rgba_keeps_alpha_and_swaps_only_red_blue() {
+        let mut pixels = vec![10, 20, 30, 200, 0, 0, 0, 1];
+        bgra_to_rgba(&mut pixels);
+        assert_eq!(pixels, vec![30, 20, 10, 200, 0, 0, 0, 1]);
     }
 
     #[test]

@@ -1,0 +1,16 @@
+// 设置弹窗通用页的"开机自启"设置行。页面组合在 general.slint，行组件在 setting_row.slint
+import { SlideSwitch } from "../common.slint";
+import { SettingRow } from "setting_row.slint";
+
+// 开机自启：开关的选中态跟页面转来的值，切换通过回调交给页面
+export component AutostartSetting inherits SettingRow {
+    in-out property <bool> autostart;
+    callback autostart-toggled(bool);
+
+    label: "开机自启";
+    detail: "登录系统后自动运行";
+    SlideSwitch {
+        checked: root.autostart;
+        toggled(on) => { root.autostart-toggled(on); }
+    }
+}

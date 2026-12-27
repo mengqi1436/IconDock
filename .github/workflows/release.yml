@@ -81,6 +81,12 @@ jobs:
       - name: 构建
         run: cargo build --release --locked
 
+      # 发出去的产物不能依赖系统的 VC++ 运行库（与 ci.yml 核对的是同一个脚本，那边核对的
+      # 是调试版产物）。脚本自己解析 PE，不依赖 dumpbin
+      - name: 核对导入表
+        shell: pwsh
+        run: ./scripts/check-imports.ps1 target/release/IconDock.exe
+
       # ---- 代码签名（可选）：signtool 来自镜像预装的 Windows SDK
       # （Windows2022-Readme.md：Installed Windows SDKs 10.0.22621.0 / 10.0.26100.0 等，
       # signtool.exe 在 <SDK>\bin\<版本>\x64\ 下），取版本号最高的一个。 ----
