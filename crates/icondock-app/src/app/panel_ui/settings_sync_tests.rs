@@ -13,7 +13,10 @@ use slint::platform::{PointerEventButton, WindowEvent};
 
 use slint::Model;
 
-use super::snapshots::{build_panel, install_platform, show_window, PANEL_HEIGHT, PANEL_WIDTH};
+use super::snapshots::{
+    build_panel, build_panel_with_autostart, install_platform, show_window, PANEL_HEIGHT,
+    PANEL_WIDTH,
+};
 use super::test_support::layout_with;
 
 /// 切主题后选中态跟随实际生效的主题：写回的是按设置算出的规范索引，
@@ -164,4 +167,51 @@ fn 录制中切页先发出热键取消() {
     click(nav_segment_center(3));
     assert_eq!(cancels.get(), 1, "非录制态切页不该再发取消");
     assert_eq!(app.get_settings_page(), 3, "第二次点击应当切到工具页");
+}
+
+/// 启动时以真实 Run 值为准：安装器没勾开机自启（Run 值不存在）而配置里还是默认的
+/// true 时，界面与设置都要显示关，并把同步结果持久化，配置不再残留错误的值。
+#[test]
+fn 启动时未自启的真实状态覆盖配置默认开() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, _windows, _platform) =
+        build_panel(dir.path(), &layout_with(3), &Settings::default(), &[]);
+
+    assert!(
+        !app.get_settings_autostart(),
+        "Run 值不存在时界面开关应当显示关"
+    );
+    let synced = super::dispatch(|st| st.settings.autostart).expect("面板应当已初始化");
+    assert!(!synced, "Run 值不存在时设置应当同步为关");
+    let saved = icondock_core::storage::load_settings(dir.path())
+        .expect("读设置不应失败")
+        .into_value()
+        .autostart;
+    assert!(!saved, "同步后的值应当持久化到 settings.json");
+}
+
+/// 反向：配置里是关、但 Run 值确实存在（例如安装器勾了开机自启）时，启动后显示开。
+#[test]
+fn 启动时真实自启状态覆盖配置里的关() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let settings = Settings {
+        autostart: false,
+        ..Settings::default()
+    };
+    let (app, _windows, _platform) =
+        build_panel_with_autostart(dir.path(), &layout_with(3), &settings, &[], true);
+
+    assert!(
+        app.get_settings_autostart(),
+        "Run 值存在时界面开关应当显示开"
+    );
+    let synced = super::dispatch(|st| st.settings.autostart).expect("面板应当已初始化");
+    assert!(synced, "Run 值存在时设置应当同步为开");
+    let saved = icondock_core::storage::load_settings(dir.path())
+        .expect("读设置不应失败")
+        .into_value()
+        .autostart;
+    assert!(saved, "同步后的值应当持久化到 settings.json");
 }

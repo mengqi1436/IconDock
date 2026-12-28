@@ -2246,6 +2246,9 @@ pub fn attach(
     // 气泡档位芯片的选中态都会落在合法档之外（写路径之外的另一半兜底）
     settings.icon_size = model::nearest_icon_size(settings.icon_size as i32);
     settings.sync_panel(&mut layout.panel);
+    // 开机自启以注册表实际值为准：安装器没勾选（不写 Run 值）或用户手动删了值，
+    // 配置里残留的 true 不能当作真的开着；读不到时保持配置原值。
+    sync_autostart_with_platform(&mut settings, platform.as_ref(), &config_dir);
 
     let hibernate_ok = platform.hibernate_available();
 
@@ -2397,6 +2400,28 @@ fn load_or_recover(config_dir: &std::path::Path) -> (Settings, Layout) {
         }
     };
     (settings, layout)
+}
+
+/// 启动时用真实开机自启状态校准设置：与配置不同就以实际 Run 值为准，同步内存设置
+/// 并持久化到 settings.json。读取失败时不崩溃、保持配置原值；写盘失败只记日志，
+/// 内存里的设置仍按实际状态生效（界面回写读的是同步后的 settings）。
+fn sync_autostart_with_platform(
+    settings: &mut Settings,
+    platform: &dyn Platform,
+    config_dir: &std::path::Path,
+) {
+    match platform.autostart_enabled() {
+        Ok(actual) if actual != settings.autostart => {
+            settings.autostart = actual;
+            if let Err(error) = storage::save_settings(config_dir, settings) {
+                eprintln!("[设置] 同步开机自启状态后保存失败：{error}");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("[设置] 读取开机自启状态失败：{error}；沿用设置中的值");
+        }
+    }
 }
 
 /// 设置全部界面回调。每个回调只做转发，逻辑在 `UiState` 的方法里（可测）。

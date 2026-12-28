@@ -224,6 +224,18 @@ pub(super) fn build_panel(
     settings: &Settings,
     scan: &[ScannedTarget],
 ) -> (App, PanelWindows, Arc<FakePlatform>) {
+    build_panel_with_autostart(dir, layout, settings, scan, false)
+}
+
+/// 同 [`build_panel`]，但可指定假平台里真实的开机自启状态（即 HKCU Run 值是否存在）。
+/// 默认 [`build_panel`] 用 false，对应 Run 值不存在。
+pub(super) fn build_panel_with_autostart(
+    dir: &Path,
+    layout: &Layout,
+    settings: &Settings,
+    scan: &[ScannedTarget],
+    autostart: bool,
+) -> (App, PanelWindows, Arc<FakePlatform>) {
     storage::save_layout(dir, layout).expect("写布局不应失败");
     storage::save_settings(dir, settings).expect("写设置不应失败");
 
@@ -233,6 +245,7 @@ pub(super) fn build_panel(
             local: dir.to_path_buf(),
             logs: dir.to_path_buf(),
         }),
+        autostart,
         ..FakeState::default()
     }));
     // 把上一个面板留下的记录清掉：先取走再建，这次创建的就全是本面板的
