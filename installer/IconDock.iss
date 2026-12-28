@@ -507,7 +507,7 @@ procedure DirBrowseClick(Sender: TObject);
 var
   Chosen: String;
 begin
-  if BrowseForFolder(ExpandConstant('{cm:ChooseDirTitle}'), Chosen) then
+  if BrowseForFolder(ExpandConstant('{cm:ChooseDirTitle}'), Chosen, False) then
     DirEditBox.Text := Chosen;
 end;
 
