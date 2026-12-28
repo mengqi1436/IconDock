@@ -69,7 +69,7 @@ export component ColorFamilySetting inherits VerticalLayout {
         font-size: 14px;
         color: Theme.text;
     }
-    // 行列坐标手算，不走嵌套布局容器（同工具页的网格）
+    // 行列坐标手算，不走嵌套布局容器
     Rectangle {
         height: Math.ceil(root.families.length / 3) * 60px - 4px;
         for family[i] in root.families: FamilyCard {

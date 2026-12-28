@@ -393,100 +393,29 @@ export component MenuIcon inherits Rectangle {
 // ---- 动作类系统工具的矢量图标 ----
 // 这些工具没有可取图标的 shell 对象（锁定、睡眠、关机、重启、休眠、注销）。
 // 图形数据取自 Remix Icon 开源系列（iconfont 有同款收录）的 line 线性版，
-// 24×24 视窗统一风格；着色统一走 tint，由 SystemToolIcon 分发。
-component LockGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M19 10H20C20.5523 10 21 10.4477 21 11V21C21 21.5523 20.5523 22 20 22H4C3.44772 22 3 21.5523 3 21V11C3 10.4477 3.44772 10 4 10H5V9C5 5.13401 8.13401 2 12 2C15.866 2 19 5.13401 19 9V10ZM5 12V20H19V12H5ZM11 14H13V18H11V14ZM17 10V9C17 6.23858 14.7614 4 12 4C9.23858 4 7 6.23858 7 9V10H17Z";
-    }
-}
-component SleepGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M10 7C10 10.866 13.134 14 17 14C18.9584 14 20.729 13.1957 21.9995 11.8995C22 11.933 22 11.9665 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C12.0335 2 12.067 2 12.1005 2.00049C10.8043 3.27098 10 5.04157 10 7ZM4 12C4 16.4183 7.58172 20 12 20C15.0583 20 17.7158 18.2839 19.062 15.7621C18.3945 15.9187 17.7035 16 17 16C12.0294 16 8 11.9706 8 7C8 6.29648 8.08133 5.60547 8.2379 4.938C5.71611 6.28423 4 8.9417 4 12Z";
-    }
-}
-component PowerGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M6.26489 3.80698L7.41191 5.44558C5.34875 6.89247 4 9.28873 4 12C4 16.4183 7.58172 20 12 20C16.4183 20 20 16.4183 20 12C20 9.28873 18.6512 6.89247 16.5881 5.44558L17.7351 3.80698C20.3141 5.61559 22 8.61091 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 8.61091 3.68594 5.61559 6.26489 3.80698ZM11 12V2H13V12H11Z";
-    }
-}
-component RestartGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M18.5374 19.5674C16.7844 21.0831 14.4993 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 14.1361 21.3302 16.1158 20.1892 17.7406L17 12H20C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20C14.1502 20 16.1022 19.1517 17.5398 17.7716L18.5374 19.5674Z";
-    }
-}
-component HibernateGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M11 11V13L5.67257 19H11V21H3V19L8.32557 13H3V11H11ZM21 3V5L15.6726 11H21V13H13V11L18.3256 5H13V3H21Z";
-    }
-}
-component LogoffGlyph inherits Rectangle {
-    in property <color> tint: Theme.text-dim;
-    background: transparent;
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: root.tint;
-        commands: "M5 11H13V13H5V16L0 12L5 8V11ZM3.99927 18H6.70835C8.11862 19.2447 9.97111 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C9.97111 4 8.11862 4.75527 6.70835 6H3.99927C5.82368 3.57111 8.72836 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C8.72836 22 5.82368 20.4289 3.99927 18Z";
-    }
-}
-// 按动作类系统工具的标识分发图标。kinds 见 SystemTool::as_key。
-// 其余标识（此电脑、回收站等）系统里有真图标，不会走到这里；真走到了就画一个点占位
+// 24×24 视窗统一风格；未知 kind 的 commands 为空串，不画任何图形。
 export component SystemToolIcon inherits Rectangle {
     in property <string> kind;
     background: transparent;
-    // 统一操作蓝：同一系列线性图形配同一颜色，避免杂色显得混乱
-    if root.kind == "lock": LockGlyph { tint: Theme.accent; }
-    if root.kind == "sleep": SleepGlyph { tint: Theme.accent; }
-    if root.kind == "shutdown": PowerGlyph { tint: Theme.accent; }
-    if root.kind == "reboot": RestartGlyph { tint: Theme.accent; }
-    if root.kind == "hibernate": HibernateGlyph { tint: Theme.accent; }
-    if root.kind == "logoff": LogoffGlyph { tint: Theme.accent; }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        // 统一操作蓝：同一系列线性图形配同一颜色，避免杂色显得混乱
+        fill: Theme.accent;
+        commands: 
+            root.kind == "lock" ? "M19 10H20C20.5523 10 21 10.4477 21 11V21C21 21.5523 20.5523 22 20 22H4C3.44772 22 3 21.5523 3 21V11C3 10.4477 3.44772 10 4 10H5V9C5 5.13401 8.13401 2 12 2C15.866 2 19 5.13401 19 9V10ZM5 12V20H19V12H5ZM11 14H13V18H11V14ZM17 10V9C17 6.23858 14.7614 4 12 4C9.23858 4 7 6.23858 7 9V10H17Z"
+            : root.kind == "sleep" ? "M10 7C10 10.866 13.134 14 17 14C18.9584 14 20.729 13.1957 21.9995 11.8995C22 11.933 22 11.9665 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C12.0335 2 12.067 2 12.1005 2.00049C10.8043 3.27098 10 5.04157 10 7ZM4 12C4 16.4183 7.58172 20 12 20C15.0583 20 17.7158 18.2839 19.062 15.7621C18.3945 15.9187 17.7035 16 17 16C12.0294 16 8 11.9706 8 7C8 6.29648 8.08133 5.60547 8.2379 4.938C5.71611 6.28423 4 8.9417 4 12Z"
+            : root.kind == "shutdown" ? "M6.26489 3.80698L7.41191 5.44558C5.34875 6.89247 4 9.28873 4 12C4 16.4183 7.58172 20 12 20C16.4183 20 20 16.4183 20 12C20 9.28873 18.6512 6.89247 16.5881 5.44558L17.7351 3.80698C20.3141 5.61559 22 8.61091 22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 8.61091 3.68594 5.61559 6.26489 3.80698ZM11 12V2H13V12H11Z"
+            : root.kind == "reboot" ? "M18.5374 19.5674C16.7844 21.0831 14.4993 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 14.1361 21.3302 16.1158 20.1892 17.7406L17 12H20C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20C14.1502 20 16.1022 19.1517 17.5398 17.7716L18.5374 19.5674Z"
+            : root.kind == "hibernate" ? "M11 11V13L5.67257 19H11V21H3V19L8.32557 13H3V11H11ZM21 3V5L15.6726 11H21V13H13V11L18.3256 5H13V3H21Z"
+            : root.kind == "logoff" ? "M5 11H13V13H5V16L0 12L5 8V11ZM3.99927 18H6.70835C8.11862 19.2447 9.97111 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C9.97111 4 8.11862 4.75527 6.70835 6H3.99927C5.82368 3.57111 8.72836 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C8.72836 22 5.82368 20.4289 3.99927 18Z"
+            : "";
+    }
 }
 
 // 设置页系统工具组的一项：key 与 SystemTool::as_key 一致
-export struct ToolOption {
-    key: string,
-    name: string,
-    enabled: bool,
-}
-
 // 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。
 export struct UiTab {
     id: string,
@@ -614,12 +543,14 @@ component MenuRow inherits Rectangle {
 }
 
 // 右键菜单：一张圆角小卡片，每行一项。界面库自带的菜单外观跟随系统风格而不是本主题，
-// 深色面板上会是一块白，所以自己画。点一项就触发 picked 并收起，点卡片以外也收起。
+// 深色面板上会是一块白，所以自己画。默认点一项就触发 picked 并收起，点卡片以外也收起；
+// action >= keep-open-from 的项触发后不自动收起（系统工具勾选项连续勾选）。
 // 键盘导航没有：库里自带的菜单同样没有。
 // 弹出层不能重复创建，所以每个菜单位置各建一个实例，由调用方设置 x、y
 export component ContextMenu inherits PopupWindow {
     close-policy: PopupClosePolicy.close-on-click-outside;
     in property <[MenuEntry]> entries;
+    in property <int> keep-open-from: 2147483647;
     callback picked(int);
 
     // 尺寸要写在弹出层自己身上：显示时它被当成一个独立窗口的根来实例化，
@@ -642,8 +573,13 @@ export component ContextMenu inherits PopupWindow {
             for e in root.entries: MenuRow {
                 entry: e;
                 picked(action) => {
+                    // 先触发 picked 再按 keep-open-from 决定收不收：反过来先 close 会让弹窗条目
+                    // 销毁，后一句 root.picked 从行上溯不到根而被静默跳过（实测 y<keep-open-from 全丢动作）。
+                    // 会重建 entries 的工具勾选走 keep-open 分支，后面没有 close()，两边互不踩坏。
                     root.picked(action);
-                    root.close();
+                    if (action < root.keep-open-from) {
+                        root.close();
+                    }
                 }
             }
         }

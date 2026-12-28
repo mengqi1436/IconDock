@@ -1,16 +1,15 @@
 // 设置弹窗的外壳：标题、分区导航、内容区。这里只管定位、显隐与切页，并把状态与回调
 // 接到面板主窗口上。每个设置是一个模块（settings/ 目录下的 *_setting.slint）；主题页与
-// 通用页各由一个页模块把本页的设置组合起来（theme_page.slint、general.slint），配色页与
-// 工具页各只有一个设置，直接放在这里
+// 通用页各由一个页模块把本页的设置组合起来（theme_page.slint、general.slint），配色页
+// 只有一个设置，直接放在这里（系统工具勾选在「系统工具」标签右键菜单）
 import {
-    Theme, FamilySwatch, ToolOption, SegmentedControl, CloseIcon,
+    Theme, FamilySwatch, SegmentedControl, CloseIcon,
 } from "common.slint";
 import { ThemePage } from "settings/theme_page.slint";
 import { ColorFamilySetting } from "settings/color_family_setting.slint";
 import { GeneralPage } from "settings/general.slint";
-import { SystemToolsSetting } from "settings/system_tools_setting.slint";
 
-// 设置气泡（右上角三横线呼出）：顶部一条分段导航分四页（主题、配色、通用、工具），每页一屏放完；
+// 设置气泡（右上角三横线呼出）：顶部一条分段导航分三页（主题、配色、通用），每页一屏放完；
 // 面板缩到很小时只有内容区滚动，标题与导航留在原位。行的规格统一：单行 56、带说明 64，
 // 行间一条细线，左右各留 16。切页时气泡高度不变（按最高的一页定高），内容不跳
 export component SettingsPop inherits PopupWindow {
@@ -29,16 +28,14 @@ export component SettingsPop inherits PopupWindow {
     in-out property <bool> hotkey-recording;
     in property <string> hotkey-display;
     in property <string> hotkey-status;
-    // 系统工具组：15 项的勾选状态由 Rust 在打开气泡与切换时写入
-    in property <[ToolOption]> tools;
     // 气泡可占的高度：面板可缩放并记住尺寸，所以由实例按面板当下的高算出，不绑定就是 0
     in property <length> avail-h;
-    // 当前页：0 主题、1 配色、2 通用、3 工具。关掉再打开停在上一页
+    // 当前页：0 主题、1 配色、2 通用。关掉再打开停在上一页
     in-out property <int> page;
     // 标题行与分区导航合占的高（上留白 8 + 标题 40 + 间距 4 + 导航 32 + 间距 16）
     property <length> head-h: 100px;
     // 内容区的高，按最高的一页定：配色页 = 标签 20 + 间距 8 + 四行卡 236 = 264
-    // （主题页 113、通用页 259、工具页 188）。余下的落在页底，各页底部留白才均匀
+    // （主题页 113、通用页 259）。余下的落在页底，各页底部留白才均匀
     property <length> body-h: 264px;
     callback theme-picked(int);
     callback family-picked(int);
@@ -46,7 +43,6 @@ export component SettingsPop inherits PopupWindow {
     callback tray-icon-toggled(bool);
     callback hide-icons-toggled(bool);
     callback icon-size-picked(int);
-    callback tool-toggled(string, bool);
     callback hotkey-start();
     callback hotkey-cancel();
     callback hotkey-captured(string, bool, bool, bool, bool);
@@ -106,13 +102,13 @@ export component SettingsPop inherits PopupWindow {
             }
         }
 
-        // 分区导航：主题、配色、通用、工具，撑满内容宽、四段等分
+        // 分区导航：主题、配色、通用，撑满内容宽、三段等分
         SegmentedControl {
             x: 16px;
             y: 52px;
             width: 304px;
             current: root.page;
-            options: ["主题", "配色", "通用", "工具"];
+            options: ["主题", "配色", "通用"];
             picked(index) => {
                 // 录制热键时切页：录制态留在隐藏的页里会让按键捕获悬空，先收掉
                 if (root.hotkey-recording) {
@@ -122,7 +118,7 @@ export component SettingsPop inherits PopupWindow {
             }
         }
 
-        // 内容区：四页叠在同一位置，按当前页显示。面板缩到很小时只有这里滚动，
+        // 内容区：三页叠在同一位置，按当前页显示。面板缩到很小时只有这里滚动，
         // 标题与分区导航留在原位；下留白 12 在滚动区之外，滚到底时最后一行不贴边。
         // 定位与显隐在这里给，页模块只管自己的内容
         Flickable {
@@ -172,14 +168,6 @@ export component SettingsPop inherits PopupWindow {
                         root.hotkey-captured(text, ctrl, alt, shift, win);
                     }
                     hotkey-modifier-released(text) => { root.hotkey-modifier-released(text); }
-                }
-
-                SystemToolsSetting {
-                    x: 16px;
-                    width: parent.width - 32px;
-                    visible: root.page == 3;
-                    tools: root.tools;
-                    tool-toggled(key, on) => { root.tool-toggled(key, on); }
                 }
             }
         }

@@ -35,6 +35,8 @@ mod menus;
 #[cfg(test)]
 mod open_location_tests;
 #[cfg(test)]
+mod property_tests;
+#[cfg(test)]
 mod scan_invalid_tests;
 #[cfg(test)]
 mod scrollbar_tests;
@@ -48,9 +50,13 @@ mod snapshots;
 #[cfg(test)]
 mod swatch_tests;
 #[cfg(test)]
+mod tab_create_tests;
+#[cfg(test)]
 mod tab_scroll_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tool_menu_tests;
 #[cfg(test)]
 mod tool_reorder_tests;
 #[cfg(test)]
@@ -84,9 +90,9 @@ use crate::geometry::JsonGeometryStore;
 use crate::hotkey::{self, CaptureOutcome, HotkeyHandle};
 use crate::panel::PopupCounter;
 use crate::App;
+use crate::FamilySwatch;
 use crate::Theme;
-use crate::{AddRow, AddWindow, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
-use crate::{FamilySwatch, ToolOption};
+use crate::{AddRow, AddWindow, MenuEntry, PropsWindow, SearchHit, UiEntry, UiRow, UiTab};
 
 use actions::{tool_slug, SYSTEM_ENTRY_PREFIX};
 use icons::{icon_key_for, IconCache, IconKey};
@@ -170,7 +176,7 @@ struct UiState {
     hits_model: Rc<VecModel<SearchHit>>,
     /// 配色页的十二张家族色卡（apply_look 重建：参考站八套始终是原站五色，原创四套按当前亮暗变体）
     color_swatches_model: Rc<VecModel<FamilySwatch>>,
-    settings_tools_model: Rc<VecModel<ToolOption>>,
+    tab_menu_model: Rc<VecModel<MenuEntry>>,
     /// 覆盖层命中项对应的 `library` 下标
     hits_library_index: Vec<usize>,
 
@@ -901,7 +907,7 @@ impl UiState {
     fn prepare_tab_menu(&mut self, index: usize) {
         let is_system = index == 0;
         self.menu_ctx = MenuCtx::Tab(index);
-        self.with_app(|app| app.set_tab_is_system(is_system));
+        self.sync_tab_menu_model(is_system);
     }
 
     /// 菜单动作分派（4.7 + 分页空白处/标签扩展项）。
@@ -919,6 +925,12 @@ impl UiState {
                 return;
             }
             None => {}
+        }
+        // 系统工具标签菜单的 15 个勾选项同样不看 menu_ctx（编号段独立，点哪项切哪项）
+        if let Some(tool) = menus::tool_menu_action(act) {
+            let on = !self.settings.is_tool_enabled(tool);
+            self.set_tool_enabled_setting(tool, on);
+            return;
         }
         match self.menu_ctx.clone() {
             MenuCtx::Entry(entry_id) => self.entry_menu_action(&entry_id, act),
@@ -979,17 +991,11 @@ impl UiState {
                 });
             }
             action::CHANGE_ICON => {
-                let Some(target) = find_target(&self.layout, entry_id) else {
+                let Some(target) = self.editable_target(entry_id) else {
                     return;
                 };
-                if target.display().is_none() {
-                    return;
-                }
-                self.popups.push();
-                let picked = self
-                    .platform
-                    .pick_file("图标|*.png;*.ico;*.bmp;*.jpg;*.jpeg|所有文件|*.*");
-                self.popups.pop();
+                let picked =
+                    self.pick_file_popup("图标|*.png;*.ico;*.bmp;*.jpg;*.jpeg|所有文件|*.*");
                 if let Ok(Some(path)) = picked {
                     let Some(target_id) =
                         self.layout.entries.get(entry_id).map(|e| e.target.clone())
@@ -1053,15 +1059,10 @@ impl UiState {
                 }
             }
             action::RELOCATE => {
-                let Some(target) = find_target(&self.layout, entry_id) else {
-                    return;
-                };
-                if target.display().is_none() {
+                if self.editable_target(entry_id).is_none() {
                     return;
                 }
-                self.popups.push();
-                let picked = self.platform.pick_file("程序|*.exe;*.lnk|所有文件|*.*");
-                self.popups.pop();
+                let picked = self.pick_file_popup("程序|*.exe;*.lnk|所有文件|*.*");
                 if let Ok(Some(path)) = picked {
                     // 选中的文件按类型归类：.lnk 是快捷方式，其余是文件，不能一律当成快捷方式
                     let Some(new_target) = actions::target_from_dropped(&path, path.is_dir())
@@ -1088,7 +1089,31 @@ impl UiState {
         }
     }
 
+    /// 取有显示设置的条目目标（改图标、重新定位共用前置检查）。
+    fn editable_target(&self, entry_id: &str) -> Option<Target> {
+        let target = find_target(&self.layout, entry_id)?;
+        target.display().is_some().then(|| target.clone())
+    }
+
+    /// 在弹窗计数保护下弹出文件选择框，避免选文件期间面板触发失焦隐藏。
+    fn pick_file_popup(
+        &self,
+        filter: &str,
+    ) -> icondock_core::platform::PlatformResult<Option<PathBuf>> {
+        self.popups.push();
+        let picked = self.platform.pick_file(filter);
+        self.popups.pop();
+        picked
+    }
+
     fn tab_menu_action(&mut self, index: usize, act: i32) {
+        // 新建分页与添加窗口不需要目标标签 id，系统工具标签（下标 0 无 tab_id）右键菜单里也有这两项
+        if act == action::NEW_TAB {
+            return self.create_tab();
+        }
+        if act == action::OPEN_ADD_WINDOW {
+            return self.open_add_window();
+        }
         let Some(tab_id) = self.tab_id_at(index) else {
             return;
         };
@@ -1104,18 +1129,8 @@ impl UiState {
                     app.invoke_show_rename();
                 });
             }
-            action::TAB_DELETE => {
-                if layout_ops::delete_tab(&mut self.layout, &tab_id).is_ok() {
-                    self.current = TabRef::System;
-                    self.persist();
-                    self.refresh_tabs();
-                    self.refresh_rows();
-                }
-            }
-            action::OPEN_ADD_WINDOW => self.open_add_window(),
-            action::NEW_TAB => {
-                let id = layout_ops::create_tab(&mut self.layout, &mut self.ids);
-                self.current = TabRef::Tab(id);
+            action::TAB_DELETE if layout_ops::delete_tab(&mut self.layout, &tab_id).is_ok() => {
+                self.current = TabRef::System;
                 self.persist();
                 self.refresh_tabs();
                 self.refresh_rows();
@@ -1176,7 +1191,9 @@ impl UiState {
                 display.name = Some(name);
                 if actions::update_display(&mut self.layout, &target_id, display).is_ok() {
                     self.persist();
+                    self.rebuild_library();
                     self.refresh_rows();
+                    self.refresh_add_rows();
                 }
             }
         }
@@ -1449,33 +1466,61 @@ impl UiState {
         self.persist_settings();
     }
 
-    /// 设置气泡的系统工具勾选组：按设置里的勾选状态重建 15 项模型。
-    /// 打开气泡与切换勾选时各调一次。
-    fn sync_tools_setting_model(&self) {
-        let rows: Vec<ToolOption> = SystemTool::ALL
-            .iter()
-            .map(|tool| ToolOption {
-                key: tool.as_key().into(),
-                name: tool.display_name().into(),
-                enabled: self.settings.is_tool_enabled(*tool),
-            })
-            .collect();
-        self.settings_tools_model.set_vec(rows);
+    /// 标签右键菜单模型：系统工具标签给「添加/新建分页/分隔线 + 15 个工具勾选项」，
+    /// 普通标签给原有五项（重命名/删除/分隔线/添加/新建分页）。
+    fn sync_tab_menu_model(&self, is_system: bool) {
+        let item = |title: &str, action: i32| MenuEntry {
+            title: title.into(),
+            action,
+            enabled: true,
+            checked: false,
+            line: false,
+        };
+        let line = || MenuEntry {
+            title: "".into(),
+            action: 0,
+            enabled: false,
+            checked: false,
+            line: true,
+        };
+        let mut rows = Vec::new();
+        if is_system {
+            rows.push(item("添加", action::OPEN_ADD_WINDOW));
+            rows.push(item("新建分页", action::NEW_TAB));
+            rows.push(line());
+        } else {
+            rows.push(item("重命名", action::TAB_RENAME));
+            rows.push(item("删除", action::TAB_DELETE));
+            rows.push(line());
+            rows.push(item("添加", action::OPEN_ADD_WINDOW));
+            rows.push(item("新建分页", action::NEW_TAB));
+        }
+        if is_system {
+            rows.extend(
+                SystemTool::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tool)| MenuEntry {
+                        title: tool.display_name().into(),
+                        action: action::TOOL_TOGGLE_FIRST + i as i32,
+                        enabled: true,
+                        checked: self.settings.is_tool_enabled(*tool),
+                        line: false,
+                    }),
+            );
+        }
+        self.tab_menu_model.set_vec(rows);
     }
 
-    /// 勾选/取消一个系统工具：立即保存并刷新网格（系统工具分页的内容就是勾选集）。
-    fn set_tool_enabled_setting(&mut self, key: &str, on: bool) {
-        // 设置气泡传来的 key 不带前缀，补上后走与条目 ID 同一条解析
-        let Some(tool) = actions::system_tool_of(&format!("{SYSTEM_ENTRY_PREFIX}{key}")) else {
-            return;
-        };
+    /// 勾选/取消一个系统工具：立即保存并刷新网格与菜单模型（系统工具分页的内容就是勾选集）。
+    fn set_tool_enabled_setting(&mut self, tool: SystemTool, on: bool) {
         if self.settings.is_tool_enabled(tool) == on {
             return;
         }
         self.settings.set_tool_enabled(tool, on);
         self.persist_settings();
         self.refresh_rows();
-        self.sync_tools_setting_model();
+        self.sync_tab_menu_model(matches!(self.menu_ctx, MenuCtx::Tab(0)));
     }
 
     // ---- 设置项：全局热键（2026-12-25 拍板）----
@@ -2256,12 +2301,12 @@ pub fn attach(
     let rows_model = Rc::new(VecModel::from(Vec::new()));
     let hits_model = Rc::new(VecModel::from(Vec::new()));
     let color_swatches_model = Rc::new(VecModel::from(Vec::new()));
-    let settings_tools_model = Rc::new(VecModel::from(Vec::new()));
+    let tab_menu_model = Rc::new(VecModel::from(Vec::new()));
     app.set_tabs(ModelRc::from(tabs_model.clone()));
     app.set_rows(ModelRc::from(rows_model.clone()));
     app.set_search_hits(ModelRc::from(hits_model.clone()));
     app.set_color_families(ModelRc::from(color_swatches_model.clone()));
-    app.set_settings_tools(ModelRc::from(settings_tools_model.clone()));
+    app.set_tab_menu_entries(ModelRc::from(tab_menu_model.clone()));
 
     // 添加窗口与属性窗口：常驻（hide 只是藏起来），句柄保存在 UiState 里
     let add_win = AddWindow::new()?;
@@ -2297,7 +2342,7 @@ pub fn attach(
         rows_model,
         hits_model,
         color_swatches_model,
-        settings_tools_model,
+        tab_menu_model,
         hits_library_index: Vec::new(),
         icon_cache: IconCache::new(),
         icon_failed: std::collections::HashSet::new(),
@@ -2326,7 +2371,7 @@ pub fn attach(
         props_ctx: None,
     };
     st.apply_look();
-    st.sync_tools_setting_model();
+    st.sync_tab_menu_model(true);
     app.set_settings_theme(theme_index(st.settings.theme));
     app.set_settings_color_family(family_index(st.settings.color_family));
     app.set_settings_autostart(st.settings.autostart);
@@ -2433,7 +2478,7 @@ fn install_callbacks(app: &App) {
         dispatch(|st| st.prepare_tab_menu(index.max(0) as usize));
     });
     app.on_tab_create_requested(|| {
-        dispatch(|st| st.menu_action(action::NEW_TAB));
+        dispatch(|st| st.create_tab());
     });
     app.on_tab_rename_requested(|index| {
         dispatch(|st| st.tab_menu_action(index.max(0) as usize, action::TAB_RENAME));
@@ -2446,7 +2491,10 @@ fn install_callbacks(app: &App) {
             let Some(tab_id) = st.tab_id_at(from.max(0) as usize) else {
                 return; // 系统工具分页固定第一，不参与排序
             };
-            let to = (to.max(0) as usize).saturating_sub(1); // 目标下标换算回 tabs 下标
+            // off-by-one：to 是界面标签下标（0=系统工具，普通页从 1 起），layout.tabs 不含系统工具，
+            // 故落点插入下标 = to-1（indicator=0 时 saturating_sub 落到 0，即系统工具之后的第一位）。
+            // move_tab 先 remove 再 insert，此处差 1 换算与界面列号一一对应，不可删改方向
+            let to = (to.max(0) as usize).saturating_sub(1);
             if layout_ops::move_tab(&mut st.layout, &tab_id, to).is_ok() {
                 st.persist();
                 st.refresh_tabs();
@@ -2491,14 +2539,10 @@ fn install_callbacks(app: &App) {
     app.on_settings_icon_size_changed(|size| {
         dispatch(|st| st.set_icon_size_setting(size));
     });
-    app.on_settings_tool_toggled(|key, on| {
-        dispatch(move |st| st.set_tool_enabled_setting(&key, on));
-    });
     // 热键录制：开始与取消在气泡内，按键捕获域把 text 与修饰位交给这里判定
     app.on_settings_opened(|| {
         dispatch(|st| {
             st.sync_hotkey_recording_on_open();
-            st.sync_tools_setting_model();
         });
     });
     app.on_settings_hotkey_start(|| {

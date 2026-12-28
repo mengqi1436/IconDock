@@ -28,6 +28,9 @@ pub mod action {
     pub const BLANK_NEW_TAB: i32 = 23;
     // 退出入口不只在托盘菜单：设置里可以把托盘图标关掉，关掉之后从这里退出
     pub const BLANK_QUIT: i32 = 24;
+
+    // 系统工具标签右键菜单里 15 个工具勾选项的起始编号，31..=45 按 SystemTool::ALL 顺序一一对应
+    pub const TOOL_TOGGLE_FIRST: i32 = 31;
 }
 
 /// 需要看"上次右键的是谁"才能分派的动作编号。只给测试核对编号不重叠用。
@@ -67,6 +70,17 @@ pub enum BlankMenuAction {
     SortByName,
     NewTab,
     Quit,
+}
+
+/// 系统工具标签右键菜单里的工具勾选项动作，不看 `menu_ctx` 直接分派。
+/// 31..=45 按 `SystemTool::ALL` 顺序映射；其余编号返回 `None`。
+pub fn tool_menu_action(act: i32) -> Option<SystemTool> {
+    if act < action::TOOL_TOGGLE_FIRST {
+        return None;
+    }
+    SystemTool::ALL
+        .get((act - action::TOOL_TOGGLE_FIRST) as usize)
+        .copied()
 }
 
 /// 一个条目右键菜单的可用项。系统工具分页的条目（不是 `Target`）不走这里，
@@ -154,6 +168,124 @@ mod tests {
             blank_menu_action(action::BLANK_QUIT),
             Some(BlankMenuAction::Quit)
         );
+    }
+
+    #[test]
+    fn 工具菜单编号段不与其它动作重号且十五个工具一一对应() {
+        assert_eq!(SystemTool::ALL.len(), 15);
+        for (i, tool) in SystemTool::ALL.into_iter().enumerate() {
+            let act = action::TOOL_TOGGLE_FIRST + i as i32;
+            assert_eq!(
+                tool_menu_action(act),
+                Some(tool),
+                "第 {i} 个工具应映射到 {act}"
+            );
+            assert!(
+                !CONTEXT_DEPENDENT_ACTIONS.contains(&act),
+                "工具菜单动作 {act} 与条目或标签菜单重号"
+            );
+            assert_eq!(
+                blank_menu_action(act),
+                None,
+                "工具菜单动作 {act} 被当成空白菜单动作"
+            );
+        }
+        for end in [0, 14, 24, 30, 46, 99, -1] {
+            assert_eq!(tool_menu_action(end), None, "{end} 不在工具菜单编号段内");
+        }
+        for contextual in CONTEXT_DEPENDENT_ACTIONS {
+            assert_eq!(tool_menu_action(contextual), None);
+        }
+    }
+
+    #[test]
+    fn 菜单动作编号全域互斥且与slint菜单字面量一致() {
+        // 属性：任意整数编号上 blank / tool / 依赖上下文 三类分派互斥，工具段严格一一对应
+        let mut state = 0x4D45_4E55u64;
+        let candidates = (0..2000)
+            .map(|i| match i {
+                0 => i32::MIN,
+                1 => i32::MAX,
+                2..=202 => i - 102,
+                _ => {
+                    state ^= state >> 12;
+                    state ^= state << 25;
+                    state ^= state >> 27;
+                    state.wrapping_mul(0x2545_F491_4F6C_DD1D) as i32
+                }
+            })
+            .collect::<Vec<_>>();
+        for act in candidates {
+            let is_blank = blank_menu_action(act).is_some();
+            let is_tool = tool_menu_action(act).is_some();
+            let is_ctx = CONTEXT_DEPENDENT_ACTIONS.contains(&act);
+            assert!(
+                u8::from(is_blank) + u8::from(is_tool) + u8::from(is_ctx) <= 1,
+                "动作 {act} 被多个类别同时认领"
+            );
+            if let Some(tool) = tool_menu_action(act) {
+                let idx = act - action::TOOL_TOGGLE_FIRST;
+                assert!((0..15).contains(&idx));
+                assert_eq!(
+                    tool,
+                    SystemTool::ALL[idx as usize],
+                    "工具编号须按 ALL 顺序一一对应"
+                );
+            }
+        }
+        assert!(blank_menu_action(action::TOOL_TOGGLE_FIRST).is_none());
+        for (act, want) in [
+            (action::BLANK_ADD, BlankMenuAction::OpenAddWindow),
+            (action::BLANK_SORT_BY_NAME, BlankMenuAction::SortByName),
+            (action::BLANK_NEW_TAB, BlankMenuAction::NewTab),
+            (action::BLANK_QUIT, BlankMenuAction::Quit),
+        ] {
+            assert_eq!(
+                blank_menu_action(act),
+                Some(want),
+                "blank 动作 {act} 映射串位"
+            );
+        }
+
+        // Slint 自绘菜单硬编码 action 与 Rust 常量同步：分隔线 action=0 且 line=true，业务项反之
+        let slint = include_str!("../../../ui/app.slint");
+        let entries_of = |marker: &str| -> Vec<(i32, bool)> {
+            let start = slint.find(marker).expect("找到菜单定义");
+            let rest = &slint[start..];
+            let body = &rest[rest.find("entries: [").unwrap()..];
+            let body = &body[..body.find("];").unwrap()];
+            body.split('{')
+                .filter(|part| part.contains("action:"))
+                .map(|part| {
+                    let after = part.split_once("action:").unwrap().1.trim_start();
+                    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    (digits.parse().unwrap(), part.contains("line: true"))
+                })
+                .collect()
+        };
+        let blank = entries_of("blank-menu := ContextMenu");
+        let mut blank_acts: Vec<i32> = blank.iter().map(|x| x.0).filter(|&a| a != 0).collect();
+        blank_acts.sort();
+        assert_eq!(blank_acts, vec![21, 22, 23, 24]);
+        for (act, line) in &blank {
+            assert_eq!(
+                *line,
+                *act == 0,
+                "分隔线/业务项的 action 与 line 标志不一致"
+            );
+            assert_eq!(blank_menu_action(*act).is_some(), *act != 0);
+        }
+        let entry = entries_of("entry-menu := ContextMenu");
+        assert!(entry.iter().any(|x| x.0 != 0));
+        for (act, line) in entry {
+            assert_eq!(line, act == 0, "entry-menu 分隔线标志");
+            assert!(
+                act == 0 || CONTEXT_DEPENDENT_ACTIONS.contains(&act),
+                "entry-menu 编号 {act} 不在上下文集合"
+            );
+            assert_eq!(tool_menu_action(act), None);
+            assert_eq!(blank_menu_action(act), None);
+        }
     }
 
     fn target_of(tool: SystemTool) -> Target {

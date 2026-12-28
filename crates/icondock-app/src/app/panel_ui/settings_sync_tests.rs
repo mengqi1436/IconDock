@@ -79,54 +79,139 @@ fn 切配色后选中态跟随实际生效的家族() {
     );
 }
 
-/// 勾选系统工具按界面传来的 key 解析到对应工具并落库，未知键原样忽略。
-/// 这条查找与条目 ID 的解析（actions::system_tool_of）共用同一条路径，
-/// 这里锁住两边不分叉
+/// 系统工具右键菜单模型按 `SystemTool::ALL` 顺序给出标题与动作编号，
+/// 勾选切换立即落库并回写菜单模型的 checked（不是初始字面量快照）。
 #[test]
-fn 勾选系统工具按界面键解析并回写勾选态() {
+fn 系统工具菜单模型标题勾选态实时刷新并落库() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(3), &Settings::default(), &[]);
 
-    // 勾上"运行"：设置生效，气泡模型里那一项的勾选态跟着翻
-    app.invoke_settings_tool_toggled("run".into(), true);
+    let run_idx = SystemTool::ALL
+        .iter()
+        .position(|t| *t == SystemTool::Run)
+        .expect("运行工具在 ALL 里") as i32;
+    let run_act = super::menus::action::TOOL_TOGGLE_FIRST + run_idx;
+    // 运行默认未勾选：点一次勾上
+    app.invoke_menu_action(run_act);
+    super::dispatch(|st| st.prepare_tab_menu(0)).expect("面板应当已初始化");
+    let row_at = run_idx as usize + 3; // 前三行是添加、新建分页、分隔线
     let state = super::dispatch(|st| {
-        let mut run_enabled = None;
-        for i in 0..st.settings_tools_model.row_count() {
-            if let Some(row) = st.settings_tools_model.row_data(i) {
-                if row.key == "run" {
-                    run_enabled = Some(row.enabled);
-                }
-            }
-        }
-        (st.settings.is_tool_enabled(SystemTool::Run), run_enabled)
+        let row = st
+            .tab_menu_model
+            .row_data(row_at)
+            .expect("运行工具在菜单模型里");
+        (st.settings.is_tool_enabled(SystemTool::Run), row)
     })
     .expect("面板应当已初始化");
     assert!(state.0, "勾选应当写进设置");
-    assert_eq!(state.1, Some(true), "气泡模型的勾选态应当跟着翻");
-
-    // 取消勾选同样生效
-    app.invoke_settings_tool_toggled("run".into(), false);
+    assert!(state.1.checked, "菜单模型的勾选态应当跟着翻成开");
+    assert_eq!(state.1.title.as_str(), SystemTool::Run.display_name());
+    assert_eq!(state.1.action, run_act);
+    assert!(state.1.enabled && !state.1.line);
+    let saved = icondock_core::storage::load_settings(dir.path())
+        .expect("读设置不应失败")
+        .into_value();
     assert!(
-        !super::dispatch(|st| st.settings.is_tool_enabled(SystemTool::Run))
-            .expect("面板应当已初始化")
+        saved.is_tool_enabled(SystemTool::Run),
+        "勾选应当持久化到 settings.json"
     );
 
-    // key 没有对应工具时原样忽略，不改任何设置
-    app.invoke_settings_tool_toggled("不存在".into(), true);
-    assert!(
-        !super::dispatch(|st| st.settings.is_tool_enabled(SystemTool::Run))
-            .expect("面板应当已初始化"),
-        "未知键不应当改动设置"
-    );
+    // 再点一次取消勾选同样生效并回写
+    app.invoke_menu_action(run_act);
+    let state = super::dispatch(|st| {
+        let row = st
+            .tab_menu_model
+            .row_data(row_at)
+            .expect("运行工具在菜单模型里");
+        (st.settings.is_tool_enabled(SystemTool::Run), row.checked)
+    })
+    .expect("面板应当已初始化");
+    assert_eq!(state, (false, false));
+
+    // 后 15 行顺序与 SystemTool::ALL 完全一致，每项动作编号都是 TOOL_TOGGLE_FIRST + 下标
+    super::dispatch(|st| {
+        assert_eq!(st.tab_menu_model.row_count(), SystemTool::ALL.len() + 3);
+        for (i, tool) in SystemTool::ALL.iter().enumerate() {
+            let row = st.tab_menu_model.row_data(3 + i).expect("15 行齐全");
+            assert_eq!(row.title.as_str(), tool.display_name());
+            assert_eq!(
+                row.action,
+                super::menus::action::TOOL_TOGGLE_FIRST + i as i32
+            );
+            assert_eq!(row.checked, st.settings.is_tool_enabled(*tool));
+        }
+    })
+    .expect("面板应当已初始化");
 }
 
 /// 分区导航第 `index` 段的中心（面板坐标）。气泡挂在面板右上：x = 720-336-8 = 376、
 /// y = 标签栏高 52 + 8 = 60（见 app.slint 里 settings-pop 的定位）；导航在气泡内
-/// (16, 52)、304 宽四段等分（槽两侧内边距 2、段间 2、段宽 73.5，见 SegmentedControl）
+/// (16, 52)、304 宽三段等分（槽两侧内边距 2、段间 2，见 SegmentedControl）
 fn nav_segment_center(index: usize) -> slint::LogicalPosition {
-    slint::LogicalPosition::new(376.0 + 18.0 + index as f32 * 75.5 + 36.75, 60.0 + 68.0)
+    let option_w = (304.0 - 4.0 - 2.0 * 2.0) / 3.0;
+    slint::LogicalPosition::new(
+        376.0 + 16.0 + 2.0 + index as f32 * (option_w + 2.0) + option_w / 2.0,
+        60.0 + 68.0,
+    )
+}
+
+/// 设置弹窗只有主题、配色、通用三页：三段都能点中，越界页码 3 不再有选中分段块。
+#[test]
+fn 设置只有三页且没有工具页() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let settings = Settings {
+        theme: icondock_core::model::Theme::Light,
+        ..Settings::default()
+    };
+    let (app, windows, _) = build_panel(dir.path(), &layout_with(3), &settings, &[]);
+    show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+    app.invoke_open_settings();
+
+    let click = |pos: slint::LogicalPosition| {
+        windows.main.dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        windows.main.dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+    };
+    for page in 0..3 {
+        click(nav_segment_center(page));
+        assert_eq!(
+            app.get_settings_page(),
+            page as i32,
+            "点击第 {page} 段应当切到该页"
+        );
+    }
+
+    // 浅色下选中分段的底是纯白 #ffffff（未选中段是半透明 Theme.tile），数导航带里的纯白像素：
+    // 有效页码 0..2 各有一块选中底；页码 3 不属于任何分段时一块都不该有
+    let white_in_nav = |page: i32| {
+        app.set_settings_page(page);
+        let shot = super::snapshots::panel_shot(
+            &windows.main,
+            &format!("settings-three-pages-{page}"),
+            true,
+        );
+        super::snapshots::count_pixels(&shot, 392, 114, 695, 142, |p| {
+            p.r >= 250 && p.g >= 250 && p.b >= 250
+        })
+    };
+    for page in 0..3 {
+        assert!(
+            white_in_nav(page) > 500,
+            "第 {page} 页应当有选中的导航分段块"
+        );
+    }
+    assert!(
+        white_in_nav(3) < 50,
+        "页码 3 不应再对应任何设置分段（工具页已移除）"
+    );
 }
 
 /// 录制中切页要先发取消回调（settings_pop.slint 分区导航 picked 的分支）。
@@ -164,9 +249,9 @@ fn 录制中切页先发出热键取消() {
 
     // 录制标志为假时切页不再发取消
     app.set_settings_hotkey_recording(false);
-    click(nav_segment_center(3));
+    click(nav_segment_center(1));
     assert_eq!(cancels.get(), 1, "非录制态切页不该再发取消");
-    assert_eq!(app.get_settings_page(), 3, "第二次点击应当切到工具页");
+    assert_eq!(app.get_settings_page(), 1, "第二次点击应当切到配色页");
 }
 
 /// 启动时以真实 Run 值为准：安装器没勾开机自启（Run 值不存在）而配置里还是默认的

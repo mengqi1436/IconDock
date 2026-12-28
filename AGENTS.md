@@ -9,9 +9,9 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - `icondock-platform/src/lib.rs` 是**逐项 re-export**：新增 pub 函数必须手动加进 use 列表，否则调用方 E0425。
 - `icondock-app` 是 bin-only crate：测试跑 `cargo test -p icondock-app --bins -- --skip 生成文档截图`（`--skip` 与过滤词都必须放在 `--` 之后，跳过它是为了不覆盖 docs/screenshots 产物；跑完看结果行里的通过数，别只看退出码）。
 - 网格/标签栏几何常量唯一来源是 `icondock-app/src/app/panel_ui/grid.rs`，`ui/app.slint` 只引用属性（`apply_look` 写入），不另写数值。
-- 设置弹窗**每个设置一个文件**：`ui/settings/*_setting.slint`（继承行组件 `setting_row.slint`，右侧控件写在实例体里经 `@children` 落位）。`theme_page.slint`、`general.slint` 组合本页设置并转发回调；配色页与工具页各只有一个设置，外壳 `ui/settings_pop.slint` 直接放。外壳只管标题、分区导航（主题/配色/通用/工具，页码 0–3）与定位，Rust 侧只认外壳这一层。新增设置：新建设置文件 + 在所属页文件登记一个块。
+- 设置弹窗**每个设置一个文件**：`ui/settings/*_setting.slint`（继承行组件 `setting_row.slint`，右侧控件写在实例体里经 `@children` 落位）。`theme_page.slint`、`general.slint` 组合本页设置并转发回调；配色页只有一个设置，外壳 `ui/settings_pop.slint` 直接放。外壳只管标题、分区导航（主题/配色/通用，页码 0–2）与定位，Rust 侧只认外壳这一层。新增设置：新建设置文件 + 在所属页文件登记一个块。系统工具勾选不在设置弹窗里，而在「系统工具」标签（下标 0）的右键菜单：菜单由 Rust `sync_tab_menu_model` 生成（添加/新建分页/分隔线 + 15 个工具项），工具项动作编号 31..=45（`menus::tool_menu_action` 不看 `menu_ctx` 直接分派），`ContextMenu` 的 `keep-open-from`（`tab-menu` 设为 31）让这些项点击只切勾选态、不收菜单；普通标签 tab-menu、entry-menu、blank-menu 仍点一项立即关。
 - 配色家族在 `icondock-core/src/model.rs` 分两类：原创四套在 `THEME_TABLE`（各有亮暗两组 15 个 token）；参考站（BairesDev AI Colors）八套在 `SITE_TABLE`（存原站五色、强调色下标、`on-primary`、本色亮暗，token 由 `site_tokens` 派生），**只有本色一组、不随主题三值变**，色卡显示原站五色（`source_colors`）。**原站色值逐字照搬，不许稀释或手调**。加原创家族要同步改枚举、`ALL`、`display_name`、表里两组值；加原站配色要登记 `SITE_TABLE` 并补测试里的 `SITE_COLORS` 钉子。对比度由 `every_family_is_readable_in_both_variants` 锁定（主文字 ≥7、次要文字/强调色/主按钮文字 ≥3.9；青碧强调色豁免到 3.3）。原创色卡的色点在 `panel_ui::build_swatches` 从 token 取（别取亮变体与强调色同值的 `primary_bg`）；强调色块上的勾号与开关圆点用 `Theme.on-primary`，别写死白色。快照里数色块上的勾号/圆点只数色块内部（见 `snapshots.rs` 的 `count_toward_ink`）。
-- 手算坐标的网格里（工具页、配色页），子元素要**在实例上显式给 `width`/`height`**：放进 `Rectangle` 的组件若只在内部声明尺寸，会被父容器拉伸盖掉。
+- 手算坐标的网格里（配色页等），子元素要**在实例上显式给 `width`/`height`**：放进 `Rectangle` 的组件若只在内部声明尺寸，会被父容器拉伸盖掉。
 
 ## 构建、测试、交付（每次更改完毕后必做）
 
@@ -36,7 +36,7 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 
 - `%` 不是取模运算符（Parse error），用 `Math.mod(x, y)`；回调参数不支持下划线占位（`edited(_)` 语法错）。
 - key-pressed 的 `e.text` 在 Alt/Ctrl/Win 按下时也带字符：字符分支必须过滤 `e.modifiers.alt/control/meta`（Shift 放行给大写），否则单击 Alt 凭空触发搜索。
-- Flickable/固定高度的网格行（如工具页的 `system_tools_setting.slint` 勾选网格）用手算坐标（`Math.mod(i,3)` 选列、`Math.floor(i/3)` 选行），不走布局容器。
+- Flickable/固定高度的网格行（如配色页的色卡网格）用手算坐标（`Math.mod(i,3)` 选列、`Math.floor(i/3)` 选行），不走布局容器。
 - 可滚动的 `Flickable` 若视口是手算坐标的 `Rectangle`，**必须在 Flickable 上显式写 `content-height`**（视口 `height` 引用它）：Slint 1.19 自动计算只合并布局类型子元素，不写时 `content-height` 等于自身高度，滚轮与拖动全被丢弃。验证要派发 `WindowEvent::PointerScrolled` 比较前后画面。
 - 面板网格与添加窗口列表在 Flickable 旁放常显 `ScrollBar`（`common.slint`，内容超过一屏才画）：滑块画在列表右缘内边距里、不收窄条目；面板那处的 `visible` 写在外层包装容器上（写实例上会盖掉组件内「不足一屏不画」的条件）。
 - 新增组件/struct 记得加进 `ui/app.slint` 头部的 import 列表。
@@ -46,7 +46,7 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - 盒式布局里固定高度的控件（开关、芯片、按钮）默认贴交叉轴起点，在行里会偏上：要垂直居中就用一层 `VerticalLayout { alignment: center }` 包住（设置页的 `SettingRow` 把它做成了 `@children` 插槽）。
 - 别拿字体字形当图标（勾选框、右键菜单勾选列、添加窗口选中记号曾用 `"✓"`，已全部换成 `Path`）：快照环境不渲染字形，勾号落点无从验证；小图标一律用 `Path` 画。
 - 快照必须是确定性的：假图标的颜色按条目在待填清单里的序号决定，清单要按格子位置排序（`fill_icons_with`），不能直接迭代哈希表（迭代顺序每个进程不同，同一份代码两次出图会不一样）。改界面前后各出一次快照，除有意改动的位置外应逐字节相同；新增可见元素时给它加像素断言，并用「临时藏起来确认断言会红」验证断言有效。
-- 回调里先收自己的状态，再调会重建 `for` 模型的 Rust 回调（`entry-dropped`、刷新行模型之类），顺序不能反（拖动松手的 `activated` 是样板）。Slint 生成的回调里每条访问根属性的语句都从当前格子经弱引用上溯到根，行模型一重建格子就被释放，上溯失败整条语句被跳过：复位写在后面会留在画面上（指示线）或停在真（`drag-active`，下一次单击被当成拖动放手）。快照里用 `PointerPressed`、`PointerMoved`（挪出 6 像素阈值）、`PointerReleased` 能走完整的拖动手势，这类复位只有走手势才测得到，直接调 `entry_drag_move` 加 `entry_drop` 测不到。
+- 回调里先收自己的状态，再调会重建 `for` 模型的 Rust 回调（`entry-dropped`、刷新行模型之类），顺序不能反（拖动松手的 `activated` 是样板）。Slint 生成的回调里每条访问根属性的语句都从当前格子经弱引用上溯到根，行模型一重建格子就被释放，上溯失败整条语句被跳过：复位写在后面会留在画面上（指示线）或停在真（`drag-active`，下一次单击被当成拖动放手）。`PopupWindow` 里同理且更狠：菜单行回调若先 `root.close()` 再 `root.picked()`，弹窗一关后一句 `picked` 根本发不出去（实测普通动作全丢）；反过来先 `picked` 再按 `keep-open-from` 判断 `close()`，要求会重建菜单模型的动作落在不收菜单的分支里。快照里用 `PointerPressed`、`PointerMoved`（挪出 6 像素阈值）、`PointerReleased` 能走完整的拖动手势，这类复位只有走手势才测得到，直接调 `entry_drag_move` 加 `entry_drop` 测不到。
 - 顶部标签栏横向条带：`Flickable` 鼠标平移超 8 像素会抢走标签事件使拖动排序失效，故条带写 `interactive: false` + `mouse-drag-pan-enabled: false`；滚轮与拖动用 `TouchArea` 自己实现，且滚轮 `TouchArea` 必须声明在标签循环**之前**（否则会吞标签点击）。`content-width` 必须显式写，落点算式不再减 `tab-pad`。条带空白（`tab-pan`）包在 `WindowMoveArea` 里：空白按下拖动=移动窗口、单击=收搜索、滚轮=平移条带、标签拖动=排序并存（契约见 `tab_scroll_tests.rs`）。
 - 别让界面元素按「失去焦点」自我销毁（弹出物抢焦点时销毁输入框会导致焦点落空、打字即搜索失效）。搜索栏只在查询词为空时按 Esc 或单击面板空白处收起；空白收回时先把焦点交还给打字处理域（焦点不在输入框里就不动，免得打断重命名）。
 
@@ -67,7 +67,7 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - 应用库的扫描来源是开始菜单两级（递归收 `.lnk`）、桌面两级（只收顶层 `.lnk`）和 `shell:AppsFolder`；桌面快捷方式与开始菜单指向同一程序时在扫描层去重（开始菜单优先）。扫描主体 `scan_dirs` 的目录与解析器都是参数，测试用临时目录驱动，不在测试里取 known folder。新增来源要同步三处：`LibrarySource`、`scan_dirs`、面板侧的来源计数日志（`summarize_sources`）。
 - `IShellLinkW::GetPath` 取快捷方式目标要用默认标志（让 shell 展开环境变量），别用 `SLGP_RAWPATH`：Windows 自带程序的快捷方式目标写成 `%windir%\system32\cmd.exe`、`%comspec%`，原始写法拿去判断存在性永远是不存在，本机 42 条系统程序（命令提示符、PowerShell、任务管理器、各种管理工具）被整批判成失效，在添加窗口里既不显示也搜不到（2026-12-28）。验证 W3 当初数的「43 个失效」就是它，曾当成与本机吻合写进设计文档。失效条目在添加窗口里默认整条隐藏，"某个系统程序搜不到"先查失效判定。测试里用 `SetPath("%ComSpec%")` 加 `IPersistFile::Save` 就能造出目标带环境变量的真实 `.lnk`。
 - `GetWindowSubclass` 的静态导入在无 manifest 的测试二进制里报 `STATUS_ENTRYPOINT_NOT_FOUND`（SetWindowSubclass/DefSubclassProc 没问题）；守卫幂等标记用 SetPropW/GetPropW。
-- 动作类系统工具图标：Remix Icon line 版矢量数据（24×24）写在 common.slint，统一 `Theme.accent`；`SystemTool::ALL` 15 个工具执行层齐全，勾选集在设置 `enabled_tools`（设置页"系统工具"组）。这个向量的顺序就是系统工具分页里的显示顺序（拖动改它，`Settings::move_tool`），新勾选的排在末尾；工具页的勾选列表仍按 `SystemTool::ALL` 排。
+- 动作类系统工具图标：Remix Icon line 版矢量数据（24×24）写在 common.slint，统一 `Theme.accent`；`SystemTool::ALL` 15 个工具执行层齐全，勾选集在设置 `enabled_tools`（勾选入口在「系统工具」标签右键菜单）。这个向量的顺序就是系统工具分页里的显示顺序（拖动改它，`Settings::move_tool`），新勾选的排在末尾；标签右键菜单里的勾选列表仍按 `SystemTool::ALL` 排。
 
 ## 安装包与自动更新
 
