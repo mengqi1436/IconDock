@@ -500,7 +500,6 @@ begin
   DirChangeButton.Visible := False;
   DirEditBox.Visible := True;
   DirBrowseButton.Visible := True;
-  DirEditBox.SetFocus();
 end;
 
 // 点"浏览…"：选中的目录写回编辑框
