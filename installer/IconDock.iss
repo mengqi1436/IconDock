@@ -390,13 +390,13 @@ var
   // 才写 Run 值，没改就不动（避免覆盖用户在程序里改过的开关）
   gInitialStartupChecked: Boolean;
   // 首页自建控件；静默安装不创建，保持 nil
-  DirPathLabel: TNewLabel;
-  DirChangeButton: TButton;
+  DirPathLabel: TNewStaticText;
+  DirChangeButton: TNewButton;
   DirEditBox: TEdit;
-  DirBrowseButton: TButton;
+  DirBrowseButton: TNewButton;
   StartupCheckBox: TNewCheckBox;
   DesktopCheckBox: TNewCheckBox;
-  LicenseButton: TButton;
+  LicenseButton: TNewButton;
 
 function NormalizeDir(Dir: String): String;
 begin
@@ -525,7 +525,7 @@ end;
 procedure BuildWelcomePage();
 var
   BaseLeft, RowTop, RowGap, RightEdge: Integer;
-  LicenseLabel: TNewLabel;
+  LicenseLabel: TNewStaticText;
 begin
   WizardForm.WelcomeLabel1.Caption := ExpandConstant('{cm:WelcomeTitle}');
   WizardForm.WelcomeLabel2.Caption := ExpandConstant('{cm:WelcomeDesc}');
@@ -537,14 +537,14 @@ begin
   RightEdge := WizardForm.WelcomePage.Width - ScaleX(24);
 
   // 安装位置：默认显示当前路径与"更改…"，点开后换成编辑框与"浏览…"
-  DirPathLabel := TNewLabel.Create(WizardForm);
+  DirPathLabel := TNewStaticText.Create(WizardForm);
   DirPathLabel.Parent := WizardForm.WelcomePage;
   DirPathLabel.Left := BaseLeft;
   DirPathLabel.Top := RowTop;
   DirPathLabel.AutoSize := True;
   DirPathLabel.Caption := ExpandConstant('{cm:InstallTo}') + '：' + WizardDirValue;
 
-  DirChangeButton := TButton.Create(WizardForm);
+  DirChangeButton := TNewButton.Create(WizardForm);
   DirChangeButton.Parent := WizardForm.WelcomePage;
   DirChangeButton.Width := ScaleX(84);
   DirChangeButton.Height := ScaleY(24);
@@ -561,7 +561,7 @@ begin
   DirEditBox.Text := WizardDirValue;
   DirEditBox.Visible := False;
 
-  DirBrowseButton := TButton.Create(WizardForm);
+  DirBrowseButton := TNewButton.Create(WizardForm);
   DirBrowseButton.Parent := WizardForm.WelcomePage;
   DirBrowseButton.Width := ScaleX(84);
   DirBrowseButton.Height := ScaleY(24);
@@ -590,14 +590,14 @@ begin
   DesktopCheckBox.Checked := gDesktopChecked;
 
   // 许可协议：小字说明加"查看协议"按钮（GPL-3.0 全文同时随程序装到 {app}\LICENSE）
-  LicenseLabel := TNewLabel.Create(WizardForm);
+  LicenseLabel := TNewStaticText.Create(WizardForm);
   LicenseLabel.Parent := WizardForm.WelcomePage;
   LicenseLabel.Left := BaseLeft;
   LicenseLabel.Top := RowTop + RowGap * 3 + ScaleY(6);
   LicenseLabel.AutoSize := True;
   LicenseLabel.Caption := ExpandConstant('{cm:AgreeLicense}');
 
-  LicenseButton := TButton.Create(WizardForm);
+  LicenseButton := TNewButton.Create(WizardForm);
   LicenseButton.Parent := WizardForm.WelcomePage;
   LicenseButton.Width := ScaleX(96);
   LicenseButton.Height := ScaleY(24);
