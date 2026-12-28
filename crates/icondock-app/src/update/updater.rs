@@ -146,6 +146,12 @@ impl UpdateIo for DefaultUpdateIo {
         for arg in SILENT_INSTALL_ARGS {
             command.arg(arg);
         }
+        // 静默升级失败时客户端只看得到 spawn 成功，现场无从查证：让 Inno 把安装日志
+        // 写到安装包旁边（同名覆盖，不累积）
+        command.arg(format!(
+            "/LOG={}",
+            installer.with_file_name("install.log").display()
+        ));
         command
             .spawn()
             .map(|_| ())
