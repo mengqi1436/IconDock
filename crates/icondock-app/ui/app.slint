@@ -429,6 +429,13 @@ export component App inherits Window {
     in property <bool> tab-bar-left;
     // 搜索
     in-out property <string> search-query;
+    // 顶部标签栏的搜索入口是否展开：默认收起成放大镜图标，单击图标、直接打字或
+    // 单击面板空白处置真（内容为空时）；按 Esc（内容为空）或单击空白处收回；
+    // 查询词非空时始终保持展开
+    in-out property <bool> search-open;
+    // 搜索输入框当前是否持有键盘焦点（由输入框回报）。收回搜索栏前据此决定要不要
+    // 把焦点还给打字处理域
+    in-out property <bool> search-field-focused;
     in property <[SearchHit]> search-hits;
     in-out property <int> search-selected;
     // 菜单上下文（右键触发时 Rust 先设置，再同步弹出）
@@ -463,6 +470,10 @@ export component App inherits Window {
     in-out property <bool> tab-drag-active;
     in-out property <int> tab-drag-from;
     in-out property <int> tab-drag-indicator;
+    // 顶部标签条带的横向滚动（左侧模式没有条带，属性恒为 0；条带把自己的几何报上来）
+    in-out property <length> tab-strip-offset;
+    out property <length> tab-strip-width;
+    out property <length> tab-strip-content-width;
 
     // ---- 设置（右上角三横线呼出的小气泡）----
     // 主题值与 Rust 的 Theme 枚举对应：0 跟随系统 1 浅色 2 深色
@@ -535,6 +546,17 @@ export component App inherits Window {
     }
     public function show-rename() {
         rename-pop.show();
+    }
+    // 单击面板空白处：查询词为空时把搜索栏收回成图标。
+    // 输入框随收起被销毁，收回前先把键盘焦点交还给打字处理域，否则焦点落空、打字没反应；
+    // 焦点不在输入框里（正在重命名分页等）就不动，免得打断别的输入。
+    public function collapse-search() {
+        if (root.search-query == "") {
+            if (root.search-field-focused) {
+                key-scope.focus();
+            }
+            root.search-open = false;
+        }
     }
     // 设置气泡的打开入口（快照测试用；正常由三横线按钮直接弹出）
     public function open-settings() {
@@ -652,61 +674,203 @@ export component App inherits Window {
                 padding-top: (root.tab-bar-h - root.tab-h) / 2;
                 padding-bottom: (root.tab-bar-h - root.tab-h) / 2;
                 spacing: root.tab-gap;
-                for tab[t] in root.tabs: TabButton {
-                    label: tab.name;
-                    is-system: tab.is-system;
-                    current: t == root.current-tab;
-                    index: t;
-                    width: root.tab-w;
-                    drag-from: root.tab-drag-active && root.tab-drag-from == t;
-                    drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
-                    drop-indicator: root.tab-drag-indicator;
-                    selected(t) => { root.tab-selected(t); }
-                    context(i, x, y) => {
-                        root.tab-context-requested(i);
-                        root.menu-x = x - (root.tab-bar-left ? root.tab-bar-w : 0px);
-                        root.menu-y = y - (root.tab-bar-left ? 0px : root.tab-bar-h);
-                        tab-menu.show();
+
+                // 标签条带：分页多到放不下时横向滚动，芯片永远保持完整宽度。
+                // 随剩余宽度伸缩，右侧的弹性空白、搜索框与设置入口留在条带外面不动
+                tab-flick := Flickable {
+                    // 条带要占满标签区：剩余宽度按 stretch 比例分给条带与右边的弹性空白，
+                    // 取一个悬殊的比例让空白缩到不足一像素（两者之和不变，搜索框位置不动）
+                    horizontal-stretch: 1000;
+                    height: root.tab-h;
+                    // 内容宽度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
+                    // 下面的视口是手算坐标的 Rectangle，不算数。不写的话内容宽恒等于自身宽，
+                    // 滚轮与拖动都被当成无事可做。取"标签加加号的总宽"与条带宽的较大者：
+                    // 内容不满一屏时不该滚
+                    content-width: Math.max(tab-flick.width,
+                        root.tabs.length * (root.tab-w + root.tab-gap) + root.tab-h + root.tab-pad);
+                    content-height: root.tab-h;
+                    // 拖动与滚轮都交给下面的 TouchArea：Flickable 自带的鼠标平移会在按下后
+                    // 延迟转发、超出 8 像素就抢走子元素的事件，标签的拖动排序会整个失效
+                    interactive: false;
+                    mouse-drag-pan-enabled: false;
+                    content-x: -root.tab-strip-offset;
+
+                    // 条带的几何报给根组件：根的属性不能引用条件元素里的 id
+                    changed width => { root.tab-strip-width = tab-flick.width; }
+                    changed content-width => { root.tab-strip-content-width = tab-flick.content-width; }
+
+                    // 当前分页的芯片在条带内容坐标系里的左右边界
+                    private property <length> chip-left:
+                        root.current-tab * (root.tab-w + root.tab-gap);
+                    private property <length> chip-right: self.chip-left + root.tab-w;
+                    // 跟着当前分页走的变化：切到视野外的分页时把条带滚到让它的芯片完整可见，
+                    // 已经在视野里就原地不动
+                    private property <int> watched-tab: root.current-tab;
+                    changed watched-tab => {
+                        root.tab-strip-offset =
+                            tab-flick.chip-left >= root.tab-strip-offset
+                                ? (tab-flick.chip-right <= root.tab-strip-offset + tab-flick.width
+                                    ? root.tab-strip-offset
+                                    : tab-flick.chip-right - tab-flick.width)
+                                : tab-flick.chip-left;
                     }
-                    rename-tap(i) => { root.tab-rename-requested(i); }
-                    drag-update(i, x, y) => {
-                        if (!root.tab-drag-active) {
-                            root.tab-drag-active = true;
-                            root.tab-drag-from = i;
+
+                    // 视口：标签与加号同一坐标系，落点换算只认这一层。
+                    // x、y 必须写：只给尺寸的容器会被摆在视口正中
+                    tab-viewport := Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: tab-flick.content-width;
+                        height: root.tab-h;
+
+                        // 条带的空白处（声明在标签循环之前，标签的 TouchArea 在上面先拿到
+                        // 点击与拖动）：按下拖动左右滑；滚轮把纵向折算成横向
+                        tab-pan := TouchArea {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+                            property <bool> panning: false;
+                            property <bool> drag-moved: false;
+                            property <length> pan-from-x: 0px;
+                            property <length> pan-from-offset: 0px;
+                            // 只认按下与放手：移动事件也会走这个回调，带 kind: move
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) {
+                                    panning = true;
+                                    drag-moved = false;
+                                    // 视口随滚动平移，鼠标在条带坐标系里的位置要加回 content-x
+                                    pan-from-x = tab-pan.mouse-x + tab-flick.content-x;
+                                    pan-from-offset = root.tab-strip-offset;
+                                }
+                                if (e.kind == PointerEventKind.move) {
+                                    drag-moved = true;
+                                }
+                                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                    panning = false;
+                                    // 单击条带空白（没有拖动）：查询词为空时把搜索栏收回成图标
+                                    if (e.kind == PointerEventKind.up
+                                            && e.button == PointerEventButton.left
+                                            && !drag-moved) {
+                                        root.collapse-search();
+                                    }
+                                }
+                            }
+                            moved => {
+                                if (panning) {
+                                    root.tab-strip-offset = Math.clamp(
+                                        pan-from-offset - (tab-pan.mouse-x + tab-flick.content-x - pan-from-x),
+                                        0px, Math.max(0px, tab-flick.content-width - tab-flick.width));
+                                }
+                            }
+                            scroll-event(e) => {
+                                root.tab-strip-offset = Math.clamp(
+                                    root.tab-strip-offset - e.delta-y + e.delta-x,
+                                    0px, Math.max(0px, tab-flick.content-width - tab-flick.width));
+                                EventResult.accept
+                            }
                         }
-                        // 落点：按"芯片宽加间距"换算成列号：同上式，沿 x 轴算
-                        root.tab-drag-indicator = Math.clamp(
-                            Math.floor((x - root.tab-pad) / (root.tab-w + root.tab-gap)),
-                            0, root.tabs.length - 1);
+
+                        for tab[t] in root.tabs: TabButton {
+                            x: t * (root.tab-w + root.tab-gap);
+                            y: 0;
+                            width: root.tab-w;
+                            height: root.tab-h;
+                            label: tab.name;
+                            is-system: tab.is-system;
+                            current: t == root.current-tab;
+                            index: t;
+                            drag-from: root.tab-drag-active && root.tab-drag-from == t;
+                            drag-target: root.tab-drag-active && root.tab-drag-indicator == t && root.tab-drag-from != t;
+                            drop-indicator: root.tab-drag-indicator;
+                            selected(t) => { root.tab-selected(t); }
+                            context(i, x, y) => {
+                                root.tab-context-requested(i);
+                                root.menu-x = x - (root.tab-bar-left ? root.tab-bar-w : 0px)
+                                    + tab-flick.content-x;
+                                root.menu-y = y - (root.tab-bar-left ? 0px : root.tab-bar-h);
+                                tab-menu.show();
+                            }
+                            rename-tap(i) => { root.tab-rename-requested(i); }
+                            drag-update(i, x, y) => {
+                                if (!root.tab-drag-active) {
+                                    root.tab-drag-active = true;
+                                    root.tab-drag-from = i;
+                                }
+                                // 落点：按"芯片宽加间距"换算成列号。x 是条带内容坐标系里的
+                                // 位置（相对条带内容左端），滚动量已经由视口的平移扣掉
+                                root.tab-drag-indicator = Math.clamp(
+                                    Math.floor(x / (root.tab-w + root.tab-gap)),
+                                    0, root.tabs.length - 1);
+                            }
+                            drag-commit(i, to) => {
+                                root.tab-drag-active = false;
+                                root.tab-move-requested(i, to);
+                            }
+                        }
+                        // 新建分页：跟在最后一个标签后面，随标签一起滚动
+                        Rectangle {
+                            x: root.tabs.length * (root.tab-w + root.tab-gap);
+                            y: 0;
+                            width: root.tab-h;
+                            height: root.tab-h;
+                            border-radius: 9999px;
+                            background: plus-ta-top.has-hover ? Theme.hover : transparent;
+                            animate background { duration: 150ms; }
+                            plus-ta-top := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.tab-create-requested(); }
+                            }
+                            PlusIcon {}
+                        }
                     }
-                    drag-commit(i, to) => {
-                        root.tab-drag-active = false;
-                        root.tab-move-requested(i, to);
-                    }
-                }
-                // 新建分页
-                Rectangle {
-                    width: root.tab-h;
-                    border-radius: 9999px;
-                    background: plus-ta-top.has-hover ? Theme.hover : transparent;
-                    animate background { duration: 150ms; }
-                    plus-ta-top := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.tab-create-requested(); }
-                    }
-                    PlusIcon {}
                 }
                 // 弹性空白：把搜索栏与设置入口推到栏右
                 Rectangle { vertical-stretch: 1; }
-                // 常驻搜索栏（仅顶部栏模式）：单击即聚焦输入，与"打字即搜索"并存；
+                // 搜索入口（仅顶部栏模式）：默认收起成一个放大镜图标，单击图标或直接打字才展开；
+                // 展开后保持展开，内容为空时按 Esc 收起。不按"失去焦点"收起：弹出物（设置气泡）
+                // 抢走焦点时收起会销毁输入框，弹出物关闭后界面库把焦点还给已销毁的元素，焦点落空，
+                // 「打字即搜索」在下次唤出面板前都用不了。
                 // 文本与 root.search-query 双向绑定，两条输入路汇聚到同一个搜索状态
-                TextInputField {
+                if root.search-open || root.search-query != "": FocusScope {
                     width: 240px;
                     height: root.tab-bar-h - 12px;
-                    pill: true;
-                    placeholder: "搜工具、条目、网址";
-                    text <=> root.search-query;
-                    edited(t) => { root.search-query-changed(t); }
+                    // 展开即把键盘焦点交给输入框（用 FocusScope 包住才能在展开的那一拍聚焦）
+                    forward-focus: search-field;
+                    init => { self.focus(); }
+                    // 焦点在输入框里时 Esc 到不了铺满窗口的 Esc 处理域（它不是这里的祖先），
+                    // 由这一层先收搜索栏：内容为空就收起并把焦点还给 Esc 处理域，
+                    // 内容非空则原样上抛，交给原有的 Esc 分层去清搜索
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape && root.search-query == "") {
+                            root.search-open = false;
+                            key-scope.focus();
+                            accept
+                        } else {
+                            reject
+                        }
+                    }
+                    search-field := TextInputField {
+                        width: 240px;
+                        height: root.tab-bar-h - 12px;
+                        pill: true;
+                        placeholder: "搜工具、条目、网址";
+                        text <=> root.search-query;
+                        edited(t) => { root.search-query-changed(t); }
+                        changed has-focus => { root.search-field-focused = self.has-focus; }
+                    }
+                }
+                if !root.search-open && root.search-query == "": Rectangle {
+                    width: root.tab-h;
+                    height: root.tab-h;
+                    border-radius: 9999px;
+                    background: search-ta-top.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 150ms; }
+                    search-ta-top := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.search-open = true; }
+                    }
+                    SearchIcon {}
                 }
                 // 设置入口（栏右端）
                 Rectangle {
@@ -841,11 +1005,23 @@ export component App inherits Window {
                     blank-touch := TouchArea {
                         width: 100%;
                         height: 100%;
+                        // 按下之后移动过就不算单击（拖动滚动网格时松手不该收起搜索栏）
+                        property <bool> drag-moved: false;
                         pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) {
+                                drag-moved = false;
+                            }
+                            if (e.kind == PointerEventKind.move) {
+                                drag-moved = true;
+                            }
                             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
                                 root.menu-x = blank-touch.mouse-x;
                                 root.menu-y = blank-touch.mouse-y - flick.content-y;
                                 blank-menu.show();
+                            }
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left
+                                    && !drag-moved) {
+                                root.collapse-search();
                             }
                         }
                     }
@@ -1142,6 +1318,7 @@ export component App inherits Window {
             } else if (e.text != "" && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta) {
                 // 带修饰键的按键（Alt/Ctrl/Win）不是打字：单击 Alt 也会带着字符走到这里，
                 // 进搜索路由会把搜索栏凭空弹出来
+                root.search-open = true;
                 root.search-query = root.search-query + e.text;
                 root.search-query-changed(root.search-query);
                 accept

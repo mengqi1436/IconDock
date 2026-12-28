@@ -38,6 +38,8 @@ mod open_location_tests;
 mod scan_invalid_tests;
 #[cfg(test)]
 mod scrollbar_tests;
+#[cfg(test)]
+mod search_collapse_tests;
 mod search_ui;
 #[cfg(test)]
 mod settings_sync_tests;
@@ -45,6 +47,8 @@ mod settings_sync_tests;
 mod snapshots;
 #[cfg(test)]
 mod swatch_tests;
+#[cfg(test)]
+mod tab_scroll_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -1275,7 +1279,7 @@ impl UiState {
         self.refresh_rows();
     }
 
-    /// Esc 分层（确认框 > 重命名框 > 搜索 > 隐藏面板）。返回 true 表示已消费。
+    /// Esc 分层（确认框 > 重命名框 > 搜索 > 收起搜索栏 > 隐藏面板）。返回 true 表示已消费。
     fn handle_esc(&mut self) -> bool {
         if self.confirm_ctx.is_some() {
             self.confirm_cancelled();
@@ -1291,6 +1295,11 @@ impl UiState {
             .unwrap_or_default();
         if !query.is_empty() {
             self.clear_search();
+            return true;
+        }
+        // 内容已空但搜索入口还展开着：先收它，不往下走（否则面板直接被隐藏）
+        if self.with_app(|app| app.get_search_open()).unwrap_or(false) {
+            self.with_app(|app| app.set_search_open(false));
             return true;
         }
         false
