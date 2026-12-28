@@ -97,6 +97,25 @@ UninstallDisplayIcon={app}\IconDock.exe
 ; /O<绝对路径> 覆盖到独立目录。
 OutputDir=Output
 
+; ---- 向导皮肤（暗色）----
+; 图像区尺寸取自 Inno Setup 6.7.1 isetup.xml 的 WizardBackImageFile / WizardImageFile
+; 图像区表（默认字体 + WizardSizePercent 120,120 + WizardKeepAspectRatio=yes），
+; 唯独 250% 档按实际图像区出图：bg-250.png 是 1630x1181、brand-250.png 是 551x1055，
+; 而 6.7.1 文档表里的 1630x1148 与 534x1022 是文档错误（issrc whatsnew.htm：
+; "listed the wrong image area size at 250% DPI (wrong since 6.6.0 and 6.7.0,
+; respectively). It now lists 551x1055 and 1630x1181"），照文档表出图会被纵向拉伸约 3%。
+; 背景图按 100/125/150/175/200/250% 六档给全，品牌图给 100/175/250% 三档，
+; Setup 运行时自动挑最接近的一档。背景图只有底色与两条发丝线
+; （对应 dfm 里 Bevel1 的 y=58 与 Bevel 的 y=314），品牌图只在 Welcome 与
+; Finished 页左侧出现；图上不写版本号（版本由 /DAppVersion 注入）。
+; 皮肤不加任何 Win32 调用、不解包临时文件，静默安装路径不受影响。
+WizardStyle=modern dark hidebevels
+WizardBackColor=#0E1013
+WizardBackImageFile=assets\bg-100.png,assets\bg-125.png,assets\bg-150.png,assets\bg-175.png,assets\bg-200.png,assets\bg-250.png
+WizardImageFile=assets\brand-100.png,assets\brand-175.png,assets\brand-250.png
+WizardImageBackColor=#0E1013
+WizardSmallImageFile=
+
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "{#ChineseIslPrefix}{#ChineseIsl}"
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -355,6 +374,29 @@ begin
     Result := '0' + Result;
 end;
 
+// ============ 向导皮肤 ============
+// [Setup] 的 WizardStyle=modern dark hidebevels 已经把两条内置 bevel 隐藏了，
+// 这里再显式隐藏一遍（双保险），并收起右上角的小图位与左下角的小标签。
+// 首行静默守卫：静默安装没有向导界面，皮肤代码一行都不该跑。
+procedure ApplySkin();
+begin
+  if WizardSilent() then
+    Exit;
+  WizardForm.Bevel.Visible := False;
+  WizardForm.Bevel1.Visible := False;
+  WizardForm.BeveledLabel.Visible := False;
+  WizardForm.WizardSmallBitmapImage.Visible := False;
+end;
+
+// 只改一处：安装进度页的进度条压成一条细线（不改 Top/Left/Width）。
+procedure ApplyPageSkin(CurPageID: Integer);
+begin
+  if WizardSilent() then
+    Exit;
+  if CurPageID = wpInstalling then
+    WizardForm.ProgressGauge.Height := ScaleY(3);
+end;
+
 procedure InitializeWizard;
 begin
   // 旧安装目录：优先取 WizardForm.PrevAppDir（UsePreviousAppDir=yes 时由 Setup 在
@@ -372,6 +414,9 @@ begin
   gOldDir := NormalizeDir(gOldDir);
   gInitialStartupChecked := True; // 默认勾选（与 Tasks 定义一致）
   gInitialTaskCaptured := False;
+  // 皮肤：静默安装不显示向导，ApplySkin 自身也有守卫
+  if not WizardSilent() then
+    ApplySkin();
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -383,6 +428,12 @@ begin
   begin
     gInitialStartupChecked := WizardIsTaskSelected('startup');
     gInitialTaskCaptured := True;
+  end;
+  // 每页都重跑：Setup 切页时会重设控件状态
+  if not WizardSilent() then
+  begin
+    ApplySkin();
+    ApplyPageSkin(CurPageID);
   end;
 end;
 
