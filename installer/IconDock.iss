@@ -79,6 +79,10 @@ ShowLanguageDialog=auto
 ; 卸载时的进程处理在下方 [Code] InitializeUninstall 里做（Restart Manager
 ; 不管卸载路径）。
 OutputBaseFilename=IconDock-Setup-{#AppVersion}
+; 安装程序、安装向导与卸载器都用项目图标（不写 SetupIconFile 时 Inno Setup 用内置默认图标）
+SetupIconFile=..\crates\icondock-app\resources\IconDock.ico
+; 控制面板「应用和功能」的卸载条目显示程序图标，不交给 Windows 自选
+UninstallDisplayIcon={app}\IconDock.exe
 ; 编译产物目录：相对 SourcePath（installer\）的 installer\Output。CI 编译时用
 ; /O<绝对路径> 覆盖到独立目录。
 OutputDir=Output
