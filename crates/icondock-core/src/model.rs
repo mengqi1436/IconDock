@@ -1047,7 +1047,17 @@ pub struct Settings {
     /// 应用库的过滤规则（卸载、帮助、许可证等关键词）是否启用
     pub library_filter_enabled: bool,
     /// 系统工具分页里勾选的工具
+    #[serde(deserialize_with = "deserialize_enabled_tools")]
     pub enabled_tools: Vec<SystemTool>,
+}
+
+/// 手改的 settings.json 可能带重复工具：按首次出现顺序去重，保住「列表即显示顺序且无重复」不变量。
+fn deserialize_enabled_tools<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SystemTool>, D::Error> {
+    let list = Vec::<SystemTool>::deserialize(deserializer)?;
+    let mut seen = HashSet::new();
+    Ok(list.into_iter().filter(|tool| seen.insert(*tool)).collect())
 }
 
 impl Default for Settings {
@@ -1119,13 +1129,15 @@ impl Settings {
     /// 工具没勾选时什么都不做返回 `false`；顺序没变（落回原位）也返回 `false`，
     /// 变了返回 `true`（调用方只在 `true` 时保存设置）。
     pub fn move_tool(&mut self, tool: SystemTool, to_index: usize) -> bool {
-        let Some(from) = self.enabled_tools.iter().position(|t| *t == tool) else {
+        if !self.enabled_tools.contains(&tool) {
             return false;
-        };
+        }
+        let before = self.enabled_tools.clone();
+        let from = before.iter().position(|t| *t == tool).expect("已确认包含");
         self.enabled_tools.remove(from);
         let to = to_index.min(self.enabled_tools.len());
         self.enabled_tools.insert(to, tool);
-        from != to
+        self.enabled_tools != before
     }
 }
 
@@ -1349,51 +1361,35 @@ mod tests {
         assert_eq!(enabled, expected);
     }
 
+    /// 默认勾选的九项按序逗号拼接，便于把顺序断言写成一行字符串
+    const BASE9_KEYS: &str = concat!(
+        "this_pc,recycle_bin,settings,control_panel,task_manager,",
+        "lock,sleep,shutdown,reboot"
+    );
+
+    fn tool_keys(settings: &Settings) -> String {
+        settings
+            .enabled_tools
+            .iter()
+            .map(|t| t.as_key())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     #[test]
     fn settings_tool_toggle_appends_new_tool_at_the_end() {
         let mut settings = Settings::default();
         assert!(!settings.is_tool_enabled(SystemTool::Logoff));
         settings.set_tool_enabled(SystemTool::Logoff, true);
         assert!(settings.is_tool_enabled(SystemTool::Logoff));
-        // 新勾选的工具追加到末尾：enabled_tools 就是分页里的显示顺序，
-        // 顺序跟着用户勾选的先后走，不再回 ALL 的位置
-        let as_keys: Vec<&'static str> =
-            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
-        assert_eq!(
-            as_keys,
-            vec![
-                "this_pc",
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "task_manager",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-                "logoff",
-            ]
-        );
+        // 新勾选的工具追加到末尾：enabled_tools 就是分页里的显示顺序
+        assert_eq!(tool_keys(&settings), format!("{BASE9_KEYS},logoff"));
 
         // 再启用一项 ALL 里排在更前面的工具：仍然追加到末尾
         settings.set_tool_enabled(SystemTool::Hibernate, true);
-        let as_keys: Vec<&'static str> =
-            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
         assert_eq!(
-            as_keys,
-            vec![
-                "this_pc",
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "task_manager",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-                "logoff",
-                "hibernate",
-            ]
+            tool_keys(&settings),
+            format!("{BASE9_KEYS},logoff,hibernate")
         );
 
         // 重复启用不产生重复项
@@ -1407,82 +1403,42 @@ mod tests {
             1
         );
 
-        // 取消勾选：其余工具的相对顺序不动
+        // 取消勾选：其余工具的相对顺序不动；取消本来就没启用的也不出错
         settings.set_tool_enabled(SystemTool::Logoff, false);
         settings.set_tool_enabled(SystemTool::Hibernate, false);
-        let as_keys: Vec<&'static str> =
-            settings.enabled_tools.iter().map(|t| t.as_key()).collect();
-        assert_eq!(
-            as_keys,
-            vec![
-                "this_pc",
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "task_manager",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-            ]
-        );
-        // 取消一个本来就没启用的也不出错
+        assert_eq!(tool_keys(&settings), BASE9_KEYS);
         settings.set_tool_enabled(SystemTool::Run, false);
         assert!(!settings.is_tool_enabled(SystemTool::Run));
-    }
 
-    #[test]
-    fn settings_tool_reenable_appends_to_the_end() {
-        let keys = |settings: &Settings| -> Vec<&'static str> {
-            settings.enabled_tools.iter().map(|t| t.as_key()).collect()
-        };
-        let mut settings = Settings::default();
-
-        // 取消一个排在中间的工具再勾回来：追加到末尾，不插回原位置
-        settings.set_tool_enabled(SystemTool::TaskManager, false);
-        settings.set_tool_enabled(SystemTool::TaskManager, true);
+        // 取消中间一项再勾回来：追加到末尾；再勾最前面的项仍追加到末尾
+        let mut reenable = Settings::default();
+        reenable.set_tool_enabled(SystemTool::TaskManager, false);
+        assert!(!reenable.is_tool_enabled(SystemTool::TaskManager));
         assert_eq!(
-            keys(&settings),
-            vec![
-                "this_pc",
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-                "task_manager",
-            ]
+            tool_keys(&reenable),
+            "this_pc,recycle_bin,settings,control_panel,lock,sleep,shutdown,reboot"
         );
-
-        // 再勾一个 ALL 里排在最前面的：还是追加到末尾
-        settings.set_tool_enabled(SystemTool::ThisPc, false);
-        settings.set_tool_enabled(SystemTool::Logoff, true);
-        settings.set_tool_enabled(SystemTool::ThisPc, true);
+        reenable.set_tool_enabled(SystemTool::TaskManager, true);
         assert_eq!(
-            keys(&settings),
-            vec![
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-                "task_manager",
-                "logoff",
-                "this_pc",
-            ]
+            tool_keys(&reenable),
+            "this_pc,recycle_bin,settings,control_panel,lock,sleep,shutdown,reboot,task_manager"
         );
+        reenable.set_tool_enabled(SystemTool::ThisPc, false);
+        reenable.set_tool_enabled(SystemTool::Logoff, true);
+        reenable.set_tool_enabled(SystemTool::ThisPc, true);
+        assert_eq!(
+            tool_keys(&reenable),
+            concat!(
+                "recycle_bin,settings,control_panel,lock,sleep,shutdown,reboot,",
+                "task_manager,logoff,this_pc"
+            )
+        );
+        assert!(!reenable.is_tool_enabled(SystemTool::Run));
+        assert!(reenable.is_tool_enabled(SystemTool::TaskManager));
     }
 
     #[test]
     fn move_tool_reorders_with_move_entry_semantics() {
-        let keys = |settings: &Settings| -> Vec<&'static str> {
-            settings.enabled_tools.iter().map(|t| t.as_key()).collect()
-        };
-        // 造一份指定顺序的设置：列表顺序即分页显示顺序
         let with_order = |order: &[SystemTool]| Settings {
             enabled_tools: order.to_vec(),
             ..Settings::default()
@@ -1493,52 +1449,60 @@ mod tests {
             SystemTool::Shutdown,
             SystemTool::Reboot,
         ];
-
-        // 向前移：reboot 挪到最前
-        let mut settings = with_order(&four);
-        assert!(settings.move_tool(SystemTool::Reboot, 0));
-        assert_eq!(
-            keys(&settings),
-            vec!["reboot", "this_pc", "task_manager", "shutdown"]
-        );
-
-        // 向后移：与 move_entry 同语义（先移除再插入），a 移到下标 3 → [b,c,d,a]
-        let mut settings = with_order(&four);
-        assert!(settings.move_tool(SystemTool::ThisPc, 3));
-        assert_eq!(
-            keys(&settings),
-            vec!["task_manager", "shutdown", "reboot", "this_pc"]
-        );
-
-        // 越界贴着末尾
-        let mut settings = with_order(&four);
-        assert!(settings.move_tool(SystemTool::ThisPc, 99));
-        assert_eq!(
-            keys(&settings),
-            vec!["task_manager", "shutdown", "reboot", "this_pc"]
-        );
-
-        // 移动没勾选的工具：什么都不改，返回 false
-        let mut settings = with_order(&four);
-        assert!(!settings.move_tool(SystemTool::Hibernate, 0));
-        assert_eq!(
-            keys(&settings),
-            vec!["this_pc", "task_manager", "shutdown", "reboot"]
-        );
-
-        // 落回原位：顺序没变，返回 false
-        let mut settings = with_order(&four);
-        assert!(!settings.move_tool(SystemTool::Shutdown, 2));
-        assert_eq!(
-            keys(&settings),
-            vec!["this_pc", "task_manager", "shutdown", "reboot"]
-        );
+        // (名称, 初始顺序, 移动工具, 目标下标, 期望返回值, 期望顺序)
+        let cases = [
+            (
+                "向前移",
+                &four,
+                SystemTool::Reboot,
+                0,
+                true,
+                "reboot,this_pc,task_manager,shutdown",
+            ),
+            (
+                "向后移",
+                &four,
+                SystemTool::ThisPc,
+                3,
+                true,
+                "task_manager,shutdown,reboot,this_pc",
+            ),
+            (
+                "越界贴末尾",
+                &four,
+                SystemTool::ThisPc,
+                99,
+                true,
+                "task_manager,shutdown,reboot,this_pc",
+            ),
+            (
+                "未勾选不动",
+                &four,
+                SystemTool::Hibernate,
+                0,
+                false,
+                "this_pc,task_manager,shutdown,reboot",
+            ),
+            (
+                "落回原位",
+                &four,
+                SystemTool::Shutdown,
+                2,
+                false,
+                "this_pc,task_manager,shutdown,reboot",
+            ),
+        ];
+        for (name, init, tool, to, ok, expected) in cases {
+            let mut settings = with_order(init);
+            assert_eq!(settings.move_tool(tool, to), ok, "{name} 返回值");
+            assert_eq!(tool_keys(&settings), expected, "{name} 顺序");
+        }
 
         // 只有一项时怎么移都不变
         let mut settings = with_order(&[SystemTool::ThisPc]);
         assert!(!settings.move_tool(SystemTool::ThisPc, 0));
         assert!(!settings.move_tool(SystemTool::ThisPc, 5));
-        assert_eq!(keys(&settings), vec!["this_pc"]);
+        assert_eq!(tool_keys(&settings), "this_pc");
     }
 
     #[test]
@@ -1554,27 +1518,6 @@ mod tests {
             "顺序应当原样往返"
         );
         assert_eq!(again, settings);
-    }
-
-    #[test]
-    fn settings_disabling_one_tool_leaves_the_others_in_place() {
-        let mut settings = Settings::default();
-        settings.set_tool_enabled(SystemTool::TaskManager, false);
-        let keys: Vec<&'static str> = settings.enabled_tools.iter().map(|t| t.as_key()).collect();
-        assert_eq!(
-            keys,
-            vec![
-                "this_pc",
-                "recycle_bin",
-                "settings",
-                "control_panel",
-                "lock",
-                "sleep",
-                "shutdown",
-                "reboot",
-            ]
-        );
-        assert!(!settings.is_tool_enabled(SystemTool::TaskManager));
     }
 
     #[test]

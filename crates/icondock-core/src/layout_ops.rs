@@ -104,11 +104,12 @@ pub fn add_target_to_tab(
     if layout.find_tab(tab_id).is_none() {
         return Err(LayoutError::TabNotFound(tab_id.to_owned()));
     }
-    // 已有同一目标就复用它的 ID
+    // 已有同一目标（按身份键，不受 display 与路径大小写/斜杠写法影响）就复用它的 ID 与显示设置
+    let key = target.identity_key();
     let target_id = match layout
         .targets
         .iter()
-        .find(|(_, existing)| *existing == target)
+        .find(|(_, existing)| existing.identity_key() == key)
     {
         Some((id, _)) => id.clone(),
         None => {
@@ -244,10 +245,11 @@ pub fn relocate_entry(
         .entries
         .get_mut(entry_id)
         .ok_or_else(|| LayoutError::EntryNotFound(entry_id.to_owned()))?;
+    let key = new_target.identity_key();
     let target_id = match layout
         .targets
         .iter()
-        .find(|(_, existing)| *existing == new_target)
+        .find(|(_, existing)| existing.identity_key() == key)
     {
         Some((id, _)) => id.clone(),
         None => {
@@ -648,7 +650,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut ids = new_ids();
         let tab = create_tab(&mut layout, &mut ids);
-        let mut named = lnk("C:\\乙.lnk");
+        let mut named = lnk("C:\\丙.lnk");
         named.display_mut().expect("应有 display").name = Some("甲".to_owned());
         let e_named = add_target_to_tab(&mut layout, &tab, &named, &mut ids).expect("");
         let e_b = add_target_to_tab(&mut layout, &tab, &lnk("C:\\乙.lnk"), &mut ids).expect("");
@@ -664,9 +666,8 @@ mod tests {
             .iter()
             .map(String::as_str)
             .collect();
-        // fake 的比较是小写码点序：甲(显示覆盖后叫"甲")与"甲.lnk"同名 → 稳定保持原序；
-        // 中文字符的码点大于字母——本例全是中文，按码点排：乙.lnk 的默认名"乙"、
-        // 甲、甲、锁定。同名"甲"的两个条目保持先后。
+        // fake 的比较是小写码点序：丙.lnk 覆盖名"甲"与甲.lnk 默认名"甲"同名 → 稳定保持原序；
+        // 码点 乙(4E59) < 甲(7532) < 锁(9501)：乙、甲、甲、锁定。同名"甲"的两个条目保持先后。
         assert_eq!(order.len(), 4);
         assert_eq!(order[0], e_b.as_str(), "乙 在前（码点序）");
         assert_eq!(order[1], e_named.as_str(), "同名的显示覆盖条目");

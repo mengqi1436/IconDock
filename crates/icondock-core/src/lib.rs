@@ -38,5 +38,7 @@ pub mod library;
 pub mod model;
 pub mod ordering;
 pub mod platform;
+#[cfg(test)]
+mod property_tests;
 pub mod search;
 pub mod storage;

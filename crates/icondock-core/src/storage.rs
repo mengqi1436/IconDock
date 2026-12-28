@@ -473,6 +473,68 @@ mod tests {
     }
 
     #[test]
+    fn migrate_with_synthetic_table_matches_step_index_model() {
+        // 历史 0372697：第 n 步须取 table[n]（v 迁 v+1 用下标 v-1）；生产表为空时普通测试踩不到循环。
+        fn step_a(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+            push_mark(value, "1->2")
+        }
+        fn step_b(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+            push_mark(value, "2->3")
+        }
+        fn step_c(value: serde_json::Value) -> Result<serde_json::Value, ()> {
+            push_mark(value, "3->4")
+        }
+        let table = [step_a, step_b, step_c];
+        let mut state = 0x57AD_4E9Eu64;
+        let mut next = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let mut ok_versions = 0usize;
+        for _ in 0..500 {
+            let latest = next() % 5 + 1;
+            let raw = [0u64, 1, 2, 3, 4, 5, 99, u64::MAX][(next() % 8) as usize];
+            let value = serde_json::json!({ "schema_version": raw });
+            let res = migrate_with(value, &table, latest as u32);
+            let should_ok =
+                raw >= 1 && raw <= latest && (raw == latest || latest <= table.len() as u64 + 1);
+            assert_eq!(res.is_ok(), should_ok, "raw={raw} latest={latest} 结果不符");
+            if let Ok(out) = res {
+                ok_versions += 1;
+                let steps: Vec<String> =
+                    (raw..latest).map(|v| format!("{}->{}", v, v + 1)).collect();
+                let expected: Vec<&str> = steps.iter().map(String::as_str).collect();
+                if raw == latest {
+                    assert_eq!(
+                        out["marks"],
+                        serde_json::Value::Null,
+                        "已最新时不得调用任何 step"
+                    );
+                } else {
+                    assert_eq!(
+                        out["marks"],
+                        serde_json::json!(expected),
+                        "按 current-1 顺序执行步骤"
+                    );
+                }
+            }
+        }
+        assert!(ok_versions > 100, "合法迁移分支须充分命中：{ok_versions}");
+        // 护栏：缺字段、非整数、负数、超 u32 一律 Err 且不 panic
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "schema_version": "1" }),
+            serde_json::json!({ "schema_version": -1 }),
+            serde_json::json!({ "schema_version": 1.5 }),
+            serde_json::json!({ "schema_version": 1u64 << 40 }),
+        ] {
+            assert!(migrate_with(bad, &table, 4).is_err());
+        }
+    }
+
+    #[test]
     fn migrate_with_rejects_a_table_missing_a_step() {
         // 表缺后一步（只有 1→2 但最新版本是 3）：迁到一半取不到步骤，判无法处理
         let value = serde_json::json!({ "schema_version": 1 });

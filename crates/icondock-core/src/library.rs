@@ -106,29 +106,43 @@ pub fn build_library_view_with(
     input: &LibraryInput<'_>,
     invalid: &dyn Fn(&Target) -> Option<bool>,
 ) -> Vec<LibraryItem> {
-    // 布局里的目标 ID。同一个 target 理论上只该有一个 ID，但导入可能带来重复；
-    // 按 ID 排序后取先遇到的，保证结果稳定。
-    let mut id_of_target: HashMap<&Target, &str> = HashMap::new();
+    // 布局里的目标 ID。按身份键合并（路径大小写/斜杠与 display 差异不拆成两条）；
+    // 同一个身份键若有多个 ID，按 ID 排序后取先遇到的，保证结果稳定。
+    let mut id_of_target: HashMap<String, &str> = HashMap::new();
     let targets_by_id: BTreeMap<&String, &Target> = input.layout.targets.iter().collect();
     for (id, target) in &targets_by_id {
-        id_of_target.entry(target).or_insert(id.as_str());
+        id_of_target
+            .entry(target.identity_key())
+            .or_insert(id.as_str());
     }
     let known_aumids = known_aumids(input.scan);
 
     let mut items = Vec::new();
-    let mut seen_targets: HashSet<&Target> = HashSet::new();
+    let mut seen_targets: HashSet<String> = HashSet::new();
 
     // 扫描来源的条目
     for scanned in input.scan {
-        if !seen_targets.insert(&scanned.target) {
+        let key = scanned.target.identity_key();
+        if !seen_targets.insert(key.clone()) {
             // 同一个目标出现多次（用户级与系统级目录指向同一文件）只留一条
             continue;
         }
-        let id = id_of_target.get(&scanned.target).map(|id| (*id).to_owned());
+        let id = id_of_target.get(&key).map(|id| (*id).to_owned());
+        // 已入库的目标继承布局里的自定义显示设置（重命名、图标、提权等）
+        let mut view_target = scanned.target.clone();
+        if let Some(layout_display) = id
+            .as_deref()
+            .and_then(|tid| input.layout.targets.get(tid))
+            .and_then(Target::display)
+        {
+            if let Some(slot) = view_target.display_mut() {
+                *slot = layout_display.clone();
+            }
+        }
         items.push(make_item(
             input.layout,
             id,
-            &scanned.target,
+            &view_target,
             Some(scanned.name.as_str()),
             Some(scanned.source),
             input.filter_enabled,
@@ -138,9 +152,10 @@ pub fn build_library_view_with(
         ));
     }
 
-    // 布局里独有的目标：手动添加的文件、文件夹、网址，以及失效后扫描不再返回的
+    // 布局里独有的目标：手动添加的文件、文件夹、网址，以及失效后扫描不再返回的。
+    // 同身份多个 ID 时把见过的身份键也记入 seen_targets，保证只取按 ID 排序最先的一条。
     for (id, target) in &targets_by_id {
-        if seen_targets.contains(target) {
+        if !seen_targets.insert(target.identity_key()) {
             continue;
         }
         items.push(make_item(
@@ -576,69 +591,42 @@ mod tests {
     }
 
     #[test]
-    fn location_to_reveal_follows_existing_shortcut_target() {
-        let dir = tempfile::tempdir().expect("临时目录不应失败");
-        let target = touch(dir.path(), "app.exe");
-        let shortcut_path = dir.path().join("微信.lnk");
-        let platform = FakePlatform::new(FakeState {
-            shortcut_targets: HashMap::from([(shortcut_path.clone(), Some(target.clone()))]),
-            ..Default::default()
-        });
-        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
-        assert_eq!(
-            location_to_reveal(&shortcut, &platform),
-            Some(target),
-            "目标存在时应返回解析出的目标"
-        );
-    }
-
-    #[test]
-    fn location_to_reveal_falls_back_to_lnk_when_target_missing() {
-        let dir = tempfile::tempdir().expect("临时目录不应失败");
-        let shortcut_path = dir.path().join("失效.lnk");
-        let platform = FakePlatform::new(FakeState {
-            shortcut_targets: HashMap::from([(
-                shortcut_path.clone(),
-                Some(PathBuf::from("C:\\nowhere\\gone.exe")),
-            )]),
-            ..Default::default()
-        });
-        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
-        assert_eq!(
-            location_to_reveal(&shortcut, &platform),
-            Some(shortcut_path),
-            "目标不存在时退回快捷方式自己"
-        );
-    }
-
-    #[test]
-    fn location_to_reveal_falls_back_to_lnk_when_parse_fails() {
-        let dir = tempfile::tempdir().expect("临时目录不应失败");
-        let shortcut_path = dir.path().join("未配置.lnk");
-        // FakeState 里没有这条配置，shortcut_target 会报 NotFound
-        let platform = FakePlatform::new(FakeState::default());
-        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
-        assert_eq!(
-            location_to_reveal(&shortcut, &platform),
-            Some(shortcut_path),
-            "解析报错时退回快捷方式自己"
-        );
-    }
-
-    #[test]
-    fn location_to_reveal_falls_back_to_lnk_when_target_empty() {
-        let dir = tempfile::tempdir().expect("临时目录不应失败");
-        let shortcut_path = dir.path().join("广告.lnk");
-        let platform = FakePlatform::new(FakeState {
-            shortcut_targets: HashMap::from([(shortcut_path.clone(), None)]),
-            ..Default::default()
-        });
-        let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
-        assert_eq!(
-            location_to_reveal(&shortcut, &platform),
-            Some(shortcut_path),
-            "目标为空（MSI 广告快捷方式）时退回快捷方式自己"
-        );
+    fn location_to_reveal_shortcut_target_and_fallback_cases() {
+        enum MapCase {
+            ResolvedTarget,
+            MissingTarget,
+            Unconfigured,
+            EmptyTarget,
+        }
+        for (name, case) in [
+            ("目标存在返回目标", MapCase::ResolvedTarget),
+            ("目标不存在退回 lnk", MapCase::MissingTarget),
+            ("解析报错退回 lnk", MapCase::Unconfigured),
+            ("目标为空退回 lnk", MapCase::EmptyTarget),
+        ] {
+            let dir = tempfile::tempdir().expect("临时目录不应失败");
+            let shortcut_path = dir.path().join("微信.lnk");
+            let mapping: Option<Option<PathBuf>> = match case {
+                MapCase::ResolvedTarget => Some(Some(touch(dir.path(), "app.exe"))),
+                MapCase::MissingTarget => Some(Some(PathBuf::from(r"C:\nowhere\gone.exe"))),
+                MapCase::Unconfigured => None,
+                MapCase::EmptyTarget => Some(None),
+            };
+            let shortcut_targets: HashMap<PathBuf, Option<PathBuf>> = match mapping {
+                Some(v) => HashMap::from([(shortcut_path.clone(), v)]),
+                None => HashMap::new(),
+            };
+            let platform = FakePlatform::new(FakeState {
+                shortcut_targets,
+                ..Default::default()
+            });
+            let shortcut = lnk(shortcut_path.to_str().expect("路径可显示"));
+            let expected = match case {
+                MapCase::ResolvedTarget => Some(dir.path().join("app.exe")),
+                _ => Some(shortcut_path.clone()),
+            };
+            assert_eq!(location_to_reveal(&shortcut, &platform), expected, "{name}");
+        }
     }
 
     #[test]
@@ -780,6 +768,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("临时目录不应失败");
         // 手动添加的文件：不在扫描结果里
         let file_path = touch(dir.path(), "手动文件.txt");
+        let other_path = touch(dir.path(), "另一个手动文件.txt");
         let file_target = Target::File {
             path: file_path.to_str().expect("路径可显示").to_owned(),
             display: Display {
@@ -801,7 +790,7 @@ mod tests {
         layout.targets.insert(
             "t-uninstall".to_owned(),
             Target::File {
-                path: file_path.to_str().expect("路径可显示").to_owned(),
+                path: other_path.to_str().expect("路径可显示").to_owned(),
                 display: Display {
                     name: Some("卸载工具".to_owned()),
                     ..Display::default()
@@ -881,42 +870,45 @@ mod tests {
 
     #[test]
     fn entry_type_mapping() {
-        assert_eq!(entry_type(&lnk("C:\\a.lnk")), Some(EntryType::App));
-        assert_eq!(
-            entry_type(&Target::Appx {
-                aumid: "a!b".to_owned(),
-                display: Display::default(),
-            }),
-            Some(EntryType::App)
-        );
-        assert_eq!(
-            entry_type(&Target::Folder {
-                path: "C:\\".to_owned(),
-                display: Display::default(),
-            }),
-            Some(EntryType::Folder)
-        );
-        assert_eq!(
-            entry_type(&Target::File {
-                path: "C:\\a.txt".to_owned(),
-                display: Display::default(),
-            }),
-            Some(EntryType::File)
-        );
-        assert_eq!(
-            entry_type(&Target::Url {
-                url: "https://a.com".to_owned(),
-                display: Display::default(),
-            }),
-            Some(EntryType::Url)
-        );
-        assert_eq!(
-            entry_type(&Target::System {
-                tool: SystemTool::Lock,
-            }),
-            None,
-            "系统工具不属于四类"
-        );
+        for (target, expected) in [
+            (lnk(r"C:\a.lnk"), Some(EntryType::App)),
+            (
+                Target::Appx {
+                    aumid: "a!b".to_owned(),
+                    display: Display::default(),
+                },
+                Some(EntryType::App),
+            ),
+            (
+                Target::Folder {
+                    path: "C:\\".to_owned(),
+                    display: Display::default(),
+                },
+                Some(EntryType::Folder),
+            ),
+            (
+                Target::File {
+                    path: r"C:\a.txt".to_owned(),
+                    display: Display::default(),
+                },
+                Some(EntryType::File),
+            ),
+            (
+                Target::Url {
+                    url: "https://a.com".to_owned(),
+                    display: Display::default(),
+                },
+                Some(EntryType::Url),
+            ),
+            (
+                Target::System {
+                    tool: SystemTool::Lock,
+                },
+                None,
+            ),
+        ] {
+            assert_eq!(entry_type(&target), expected, "{target:?}");
+        }
     }
 
     fn sample_items() -> Vec<LibraryItem> {
@@ -1010,37 +1002,30 @@ mod tests {
     #[test]
     fn include_flags_relax_each_hiding_reason() {
         let items = sample_items();
-
-        let query = LibraryQuery {
+        let ids_for = |query: LibraryQuery| -> Vec<&str> {
+            filter_items(&items, &query)
+                .iter()
+                .map(|i| i.id.as_deref().expect("测试数据都有 id"))
+                .collect()
+        };
+        let hidden = ids_for(LibraryQuery {
             include_hidden: true,
             ..LibraryQuery::default()
-        };
-        let ids: Vec<&str> = filter_items(&items, &query)
-            .iter()
-            .map(|i| i.id.as_deref().expect("测试数据都有 id"))
-            .collect();
-        assert!(ids.contains(&"t-4"));
-        assert!(!ids.contains(&"t-3"));
+        });
+        assert!(hidden.contains(&"t-4"));
+        assert!(!hidden.contains(&"t-3"));
 
-        let query = LibraryQuery {
+        let filtered = ids_for(LibraryQuery {
             include_filtered: true,
             ..LibraryQuery::default()
-        };
-        let ids: Vec<&str> = filter_items(&items, &query)
-            .iter()
-            .map(|i| i.id.as_deref().expect("测试数据都有 id"))
-            .collect();
-        assert!(ids.contains(&"t-3"));
+        });
+        assert!(filtered.contains(&"t-3"));
 
-        let query = LibraryQuery {
+        let invalid = ids_for(LibraryQuery {
             include_invalid: true,
             ..LibraryQuery::default()
-        };
-        let ids: Vec<&str> = filter_items(&items, &query)
-            .iter()
-            .map(|i| i.id.as_deref().expect("测试数据都有 id"))
-            .collect();
-        assert!(ids.contains(&"t-5"));
+        });
+        assert!(invalid.contains(&"t-5"));
     }
 
     #[test]
@@ -1128,6 +1113,14 @@ mod resolved_shortcut_tests {
         }
     }
 
+    fn lnk_snap(path: &Path, resolved: Option<ResolvedShortcut>) -> Target {
+        Target::Lnk {
+            path: path.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved,
+        }
+    }
+
     #[test]
     fn deleted_shortcut_with_saved_target_is_valid() {
         let dir = temp_dir("valid");
@@ -1145,21 +1138,13 @@ mod resolved_shortcut_tests {
             "快捷方式被删但保存的目标还在，应判有效"
         );
 
-        let gone = Target::Lnk {
-            path: dead_lnk.to_string_lossy().into_owned(),
-            display: Display::default(),
-            resolved: Some(saved(r"C:\nowhere\gone.exe")),
-        };
+        let gone = lnk_snap(&dead_lnk, Some(saved(r"C:\nowhere\gone.exe")));
         assert!(
             is_target_invalid(&gone, &HashSet::new(), &platform),
             "保存的目标也不在时应判失效"
         );
 
-        let no_snapshot = Target::Lnk {
-            path: dead_lnk.to_string_lossy().into_owned(),
-            display: Display::default(),
-            resolved: None,
-        };
+        let no_snapshot = lnk_snap(&dead_lnk, None);
         assert!(
             is_target_invalid(&no_snapshot, &HashSet::new(), &platform),
             "没有快照的已删快捷方式应判失效"
@@ -1180,11 +1165,7 @@ mod resolved_shortcut_tests {
             resolved: Some(saved(&app.to_string_lossy())),
         };
         assert_eq!(location_to_reveal(&target, &platform), Some(app.clone()));
-        let gone = Target::Lnk {
-            path: dead_lnk.to_string_lossy().into_owned(),
-            display: Display::default(),
-            resolved: Some(saved(r"C:\nowhere\gone.exe")),
-        };
+        let gone = lnk_snap(&dead_lnk, Some(saved(r"C:\nowhere\gone.exe")));
         assert_eq!(
             location_to_reveal(&gone, &platform),
             Some(dead_lnk.clone()),
@@ -1273,14 +1254,9 @@ mod resolved_shortcut_tests {
         fs::write(&present, b"").unwrap();
         fs::write(&resolved_lnk, b"").unwrap();
         let mut layout = Layout::default();
-        layout.targets.insert(
-            "t-1".to_owned(),
-            Target::Lnk {
-                path: present.to_string_lossy().into_owned(),
-                display: Display::default(),
-                resolved: None,
-            },
-        );
+        layout
+            .targets
+            .insert("t-1".to_owned(), lnk_snap(&present, None));
         layout.targets.insert(
             "t-2".to_owned(),
             Target::Lnk {
@@ -1294,20 +1270,11 @@ mod resolved_shortcut_tests {
         );
         layout.targets.insert(
             "t-3".to_owned(),
-            Target::Lnk {
-                path: resolved_lnk.to_string_lossy().into_owned(),
-                display: Display::default(),
-                resolved: Some(saved(r"C:\Apps\Other.exe")),
-            },
+            lnk_snap(&resolved_lnk, Some(saved(r"C:\Apps\Other.exe"))),
         );
-        layout.targets.insert(
-            "t-4".to_owned(),
-            Target::Lnk {
-                path: dir.join("absent.lnk").to_string_lossy().into_owned(),
-                display: Display::default(),
-                resolved: None,
-            },
-        );
+        layout
+            .targets
+            .insert("t-4".to_owned(), lnk_snap(&dir.join("absent.lnk"), None));
         let paths = missing_lnk_paths(&layout);
         assert_eq!(
             paths,
