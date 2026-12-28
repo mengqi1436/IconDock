@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::model::{SystemTool, Target};
 use crate::platform::{
     DataDirs, LaunchRequest, Monitor, Platform, PlatformError, PlatformResult, Point, Rect,
-    RgbaIcon, ScannedTarget,
+    RgbaIcon, ScannedTarget, ShortcutInfo,
 };
 
 /// 假实现背后的全部状态。测试直接改它来安排场景，读它来核对调用。
@@ -29,6 +29,8 @@ pub struct FakeState {
     /// 快捷方式的路径到它解析出的目标。值为 `None` 表示目标为空的快捷方式。
     /// 不在表里的路径视为文件不存在。
     pub shortcut_targets: HashMap<PathBuf, Option<PathBuf>>,
+    /// 快捷方式的完整解析结果（带参数与工作目录）。不在表里时回退 `shortcut_targets`。
+    pub shortcut_infos: HashMap<PathBuf, Option<ShortcutInfo>>,
     /// 按目标配好的图标。没配的目标取不到图标。
     pub icons: HashMap<Target, RgbaIcon>,
     pub fullscreen: bool,
@@ -63,6 +65,7 @@ impl Default for FakeState {
         Self {
             library: Vec::new(),
             shortcut_targets: HashMap::new(),
+            shortcut_infos: HashMap::new(),
             icons: HashMap::new(),
             fullscreen: false,
             foreground_process: Some("explorer.exe".to_owned()),
@@ -152,6 +155,21 @@ impl Platform for FakePlatform {
             .get(path)
             .cloned()
             .ok_or_else(|| PlatformError::NotFound(path.display().to_string()))
+    }
+
+    fn shortcut_info(&self, path: &Path) -> PlatformResult<Option<ShortcutInfo>> {
+        let state = lock(&self.state);
+        if let Some(info) = state.shortcut_infos.get(path) {
+            return Ok(info.clone());
+        }
+        drop(state);
+        self.shortcut_target(path).map(|target| {
+            target.map(|target| ShortcutInfo {
+                target,
+                args: None,
+                working_dir: None,
+            })
+        })
     }
 
     fn icon(&self, target: &Target, _size: u32) -> PlatformResult<Option<RgbaIcon>> {
@@ -270,6 +288,7 @@ mod tests {
         Target::Lnk {
             path: path.to_owned(),
             display: Default::default(),
+            resolved: None,
         }
     }
 

@@ -464,6 +464,7 @@ mod tests {
         Target::Lnk {
             path: path.to_owned(),
             display: Display::default(),
+            resolved: None,
         }
     }
 

@@ -16,6 +16,7 @@ fn dead_lnk() -> Target {
     Target::Lnk {
         path: r"C:\nowhere\不存在.lnk".to_owned(),
         display: Display::default(),
+        resolved: None,
     }
 }
 
@@ -170,5 +171,107 @@ fn 扫描日志按来源计数() {
     assert_eq!(
         super::summarize_sources(&scan),
         "开始菜单 3、商店应用 1、桌面 1"
+    );
+}
+
+#[test]
+fn 删除桌面快捷方式后布局条目仍有效并保留解析快照() {
+    use super::snapshots::wait_for_launch;
+    use icondock_core::layout_ops;
+    use icondock_core::model::{IdGenerator, Layout, ResolvedShortcut};
+
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let app_file = dir.path().join("Demo.exe");
+    std::fs::write(&app_file, b"").unwrap();
+    let dead_lnk = dir.path().join("Demo.lnk");
+    let target = Target::Lnk {
+        path: dead_lnk.to_string_lossy().into_owned(),
+        display: Display {
+            name: Some("演示程序".to_owned()),
+            ..Display::default()
+        },
+        resolved: Some(ResolvedShortcut {
+            path: app_file.to_string_lossy().into_owned(),
+            args: Some("--profile demo".to_owned()),
+            working_dir: Some(dir.path().to_string_lossy().into_owned()),
+        }),
+    };
+    let mut layout = Layout::default();
+    let mut ids = IdGenerator::new();
+    let tab = layout_ops::create_tab(&mut layout, &mut ids);
+    let entry_id = layout_ops::add_target_to_tab(&mut layout, &tab, &target, &mut ids).unwrap();
+    let target_id = layout.entries.get(&entry_id).unwrap().target.clone();
+    let (_app, _windows, platform) = build_panel(dir.path(), &layout, &Settings::default(), &[]);
+    let invalid = super::dispatch(|st| {
+        st.library
+            .iter()
+            .find(|item| item.id.as_deref() == Some(target_id.as_str()))
+            .map(|item| item.invalid)
+    })
+    .expect("状态应当已初始化");
+    assert_eq!(
+        invalid,
+        Some(false),
+        "桌面快捷方式删了但保存的目标还在，不应判失效"
+    );
+
+    super::dispatch(|st| st.run_entry(&entry_id, None)).expect("状态应当已初始化");
+    let request = wait_for_launch(&platform);
+    match request.target {
+        Target::Lnk {
+            resolved: Some(saved),
+            ..
+        } => {
+            assert_eq!(saved.path, app_file.to_string_lossy());
+            assert_eq!(saved.args.as_deref(), Some("--profile demo"));
+        }
+        other => panic!("启动请求应当保留快捷方式与其解析快照：{other:?}"),
+    }
+}
+
+#[test]
+fn 扫描结果补全旧布局快捷方式的解析快照() {
+    use icondock_core::layout_ops;
+    use icondock_core::model::{IdGenerator, Layout, ResolvedShortcut};
+
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let lnk = dir.path().join("旧.lnk");
+    std::fs::write(&lnk, b"").unwrap();
+    let old = Target::Lnk {
+        path: lnk.to_string_lossy().into_owned(),
+        display: Display::default(),
+        resolved: None,
+    };
+    let mut layout = Layout::default();
+    let mut ids = IdGenerator::new();
+    let tab = layout_ops::create_tab(&mut layout, &mut ids);
+    let entry_id = layout_ops::add_target_to_tab(&mut layout, &tab, &old, &mut ids).unwrap();
+    let target_id = layout.entries.get(&entry_id).unwrap().target.clone();
+    let scanned = Target::Lnk {
+        path: lnk.to_string_lossy().into_owned(),
+        display: Display::default(),
+        resolved: Some(ResolvedShortcut {
+            path: r"C:\Apps\Old.exe".to_owned(),
+            args: None,
+            working_dir: None,
+        }),
+    };
+    let scan = vec![ScannedTarget {
+        target: scanned,
+        name: "旧".to_owned(),
+        source: LibrarySource::Desktop,
+    }];
+    let (_app, _windows, _platform) = build_panel(dir.path(), &layout, &Settings::default(), &scan);
+    let resolved = super::dispatch(|st| match st.layout.targets.get(&target_id) {
+        Some(Target::Lnk { resolved, .. }) => resolved.clone(),
+        _ => None,
+    })
+    .expect("状态应当已初始化");
+    assert_eq!(
+        resolved.map(|saved| saved.path),
+        Some(r"C:\Apps\Old.exe".to_owned()),
+        "旧布局条目应被扫描结果补全"
     );
 }

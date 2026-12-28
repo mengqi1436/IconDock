@@ -85,6 +85,28 @@ pub struct LaunchRequest {
     pub working_dir: Option<PathBuf>,
 }
 
+/// 快捷方式的完整解析结果：目标绝对路径（环境变量已展开）与它自带的参数、工作目录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutInfo {
+    pub target: PathBuf,
+    pub args: Option<String>,
+    pub working_dir: Option<PathBuf>,
+}
+
+impl ShortcutInfo {
+    /// 转成布局里保存的 [`crate::model::ResolvedShortcut`] 快照。
+    pub fn into_resolved(self) -> crate::model::ResolvedShortcut {
+        crate::model::ResolvedShortcut {
+            path: self.target.to_string_lossy().into_owned(),
+            args: self.args.filter(|a| !a.is_empty()),
+            working_dir: self
+                .working_dir
+                .filter(|d| !d.as_os_str().is_empty())
+                .map(|d| d.to_string_lossy().into_owned()),
+        }
+    }
+}
+
 /// 屏幕上的一个矩形，物理像素。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -136,6 +158,18 @@ pub trait Platform: Send + Sync {
     /// 返回 `Ok(None)` 表示这个快捷方式的目标为空，例如 MSI 广告快捷方式，它们不判失效。
     /// 快捷方式文件本身不存在时返回 [`PlatformError::NotFound`]。
     fn shortcut_target(&self, path: &Path) -> PlatformResult<Option<PathBuf>>;
+
+    /// 解析快捷方式的完整启动信息（目标绝对路径、自带参数、工作目录）。
+    /// 默认实现只取目标路径，参数与工作目录为空；真实平台实现会补齐。
+    fn shortcut_info(&self, path: &Path) -> PlatformResult<Option<ShortcutInfo>> {
+        self.shortcut_target(path).map(|target| {
+            target.map(|target| ShortcutInfo {
+                target,
+                args: None,
+                working_dir: None,
+            })
+        })
+    }
 
     /// 取目标的图标，边长 `size` 是物理像素。取不到时返回 `Ok(None)`，由调用方用默认图标。
     /// 每次调用都重新提取，缓存是调用方的事。

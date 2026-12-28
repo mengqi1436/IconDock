@@ -190,6 +190,8 @@ struct UiState {
     window_scale: f32,
     hibernate_ok: bool,
     scanning: bool,
+    /// 扫描进行中又收到补全请求：本次结束后再扫一轮（拖入/选择文件/重新定位的快捷方式）
+    scan_again: bool,
 
     menu_ctx: MenuCtx,
     confirm_ctx: Option<SystemTool>,
@@ -609,6 +611,10 @@ impl UiState {
 
     /// 扫描结果合并进应用库视图（后台线程回调后调用）。
     fn apply_scan(&mut self, scan: Vec<ScannedTarget>) {
+        // 扫描结果里桌面快捷方式带解析快照：顺手补全布局里同路径的旧快捷方式
+        if library::merge_resolved_from_scan(&mut self.layout, &scan) {
+            self.persist();
+        }
         self.scan = scan;
         self.rebuild_library();
         self.refresh_rows();
@@ -791,12 +797,28 @@ impl UiState {
     /// 失效判定随扫描一起在后台线程算好（见 [`scan_with_invalid`]），主线程只查表。
     fn spawn_scan(&mut self) {
         if self.scanning {
+            self.scan_again = true;
             return;
         }
         self.scanning = true;
+        self.scan_again = false;
+        // 布局里还没有解析快照的快捷方式（旧配置、拖入、选择文件、重新定位）：
+        // 在主线程收集路径，交给后台线程逐条解析，回主线程写回
+        let missing = library::missing_lnk_paths(&self.layout);
         let platform = Arc::clone(&self.platform);
         std::thread::spawn(move || {
             let result = scan_with_invalid(platform.as_ref());
+            let patches: Vec<(PathBuf, Option<model::ResolvedShortcut>)> = missing
+                .into_iter()
+                .map(|path| {
+                    let resolved = platform
+                        .shortcut_info(&path)
+                        .ok()
+                        .flatten()
+                        .map(|info| info.into_resolved());
+                    (path, resolved)
+                })
+                .collect();
             let _ = slint::invoke_from_event_loop(move || {
                 dispatch(|st| {
                     st.scanning = false;
@@ -808,13 +830,27 @@ impl UiState {
                                 summarize_sources(&scan)
                             );
                             st.scan_invalid = table;
+                            if library::apply_resolved_patches(&mut st.layout, &patches) {
+                                st.persist();
+                            }
                             st.apply_scan(scan);
                         }
                         Err(error) => eprintln!("[扫描] 应用库扫描失败：{error}"),
                     }
+                    if st.scan_again {
+                        st.scan_again = false;
+                        st.spawn_scan();
+                    }
                 });
             });
         });
+    }
+
+    /// 拖入/选择文件/重新定位得到的新快捷方式没有解析快照时，触发后台补全。
+    fn complete_lnk_async(&mut self) {
+        if !library::missing_lnk_paths(&self.layout).is_empty() {
+            self.spawn_scan();
+        }
     }
 
     /// 打开添加窗口时先显示缓存再后台刷新（方案 6.3）。
@@ -1043,6 +1079,7 @@ impl UiState {
                         self.persist();
                         self.rebuild_library();
                         self.refresh_rows();
+                        self.complete_lnk_async();
                     }
                 }
             }
@@ -1244,6 +1281,7 @@ impl UiState {
             self.persist();
             self.rebuild_library();
             self.refresh_rows();
+            self.complete_lnk_async();
         }
     }
 
@@ -1817,6 +1855,7 @@ impl UiState {
         let is_dir = path.is_dir();
         if let Some(target) = actions::target_from_dropped(&path, is_dir) {
             self.add_target_to_tab_and_refresh(target);
+            self.complete_lnk_async();
         }
     }
 
@@ -1918,6 +1957,7 @@ impl UiState {
             self.persist();
             self.rebuild_library();
             self.refresh_rows();
+            self.complete_lnk_async();
         }
     }
 }
@@ -2265,6 +2305,7 @@ pub fn attach(
         window_scale: 1.0,
         hibernate_ok,
         scanning: false,
+        scan_again: false,
         menu_ctx: MenuCtx::Blank,
         confirm_ctx: None,
         rename_ctx: None,

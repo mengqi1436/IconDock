@@ -266,7 +266,7 @@ pub(super) fn build_panel(
 }
 
 /// 等后台线程把启动请求记下来，最多等几秒。
-fn wait_for_launch(platform: &FakePlatform) -> LaunchRequest {
+pub(super) fn wait_for_launch(platform: &FakePlatform) -> LaunchRequest {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(request) = platform.with_state(|st| st.launches.last().cloned()) {

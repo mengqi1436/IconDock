@@ -19,6 +19,7 @@ fn lnk(path: &str) -> Target {
     Target::Lnk {
         path: path.to_owned(),
         display: Display::default(),
+        resolved: None,
     }
 }
 

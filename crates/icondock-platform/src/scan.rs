@@ -29,7 +29,9 @@ use windows::Win32::UI::Shell::{
 use crate::com;
 use crate::util::{pwstr_to_string, utf16_buf_to_string};
 use icondock_core::model::Target;
-use icondock_core::platform::{LibrarySource, PlatformError, PlatformResult, ScannedTarget};
+use icondock_core::platform::{
+    LibrarySource, PlatformError, PlatformResult, ScannedTarget, ShortcutInfo,
+};
 
 /// 扫描应用库。耗时有几百毫秒，调用方应放到后台线程。
 pub(crate) fn scan_library() -> PlatformResult<Vec<ScannedTarget>> {
@@ -56,6 +58,9 @@ pub(crate) fn scan_library() -> PlatformResult<Vec<ScannedTarget>> {
         );
 
         scan_apps_folder(&mut out)?;
+        // 桌面快捷方式补上解析快照：真实目标绝对路径与自带参数、工作目录。
+        // 删除桌面图标后仍能按快照回退启动；目标为空或解析失败的保持 None。
+        fill_desktop_resolved(&mut out, &mut shortcut_info);
         Ok(out)
     })
 }
@@ -169,6 +174,124 @@ pub(crate) fn shortcut_target(path: &Path) -> PlatformResult<Option<PathBuf>> {
     })
 }
 
+/// 解析快捷方式的完整启动信息：展开环境变量的目标绝对路径、自带参数与工作目录。
+/// 目标为空返回 `Ok(None)`；目标不存在也返回 `Ok(None)`（不缓存失效路径）；
+/// 目标本身是 `.lnk` 时递归解析到最终目标（深度上限 8，成环即停）。
+pub(crate) fn shortcut_info(path: &Path) -> PlatformResult<Option<ShortcutInfo>> {
+    let mut visited = HashSet::new();
+    shortcut_info_inner(path, 0, &mut visited)
+}
+
+fn shortcut_info_inner(
+    path: &Path,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) -> PlatformResult<Option<ShortcutInfo>> {
+    if !path.exists() {
+        return Err(PlatformError::NotFound(format!(
+            "快捷方式不存在：{}",
+            path.display()
+        )));
+    }
+    if depth >= 8 {
+        return Ok(None);
+    }
+    if !visited.insert(path.to_string_lossy().to_lowercase()) {
+        return Ok(None);
+    }
+    let (target, args, working_dir) = com::with_com(|| {
+        // 安全性：以下 COM 调用只操作传入的路径字符串与本地缓冲
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| PlatformError::System(format!("无法创建快捷方式解析对象：{e}")))?;
+            let persist: IPersistFile = link
+                .cast()
+                .map_err(|e| PlatformError::System(format!("无法获取快捷方式文件接口：{e}")))?;
+            let wide = HSTRING::from(path.as_os_str());
+            persist.Load(&wide, STGM_READ).map_err(|e| {
+                PlatformError::System(format!("无法读取快捷方式 {}：{e}", path.display()))
+            })?;
+            let mut buf = [0u16; 32768];
+            // 标志用默认值：shell 展开目标里的环境变量（见 shortcut_target 的注释）
+            link.GetPath(&mut buf, std::ptr::null_mut(), 0)
+                .map_err(|e| {
+                    PlatformError::System(format!("无法解析快捷方式 {}：{e}", path.display()))
+                })?;
+            let target = utf16_buf_to_string(&buf);
+            let mut args_buf = [0u16; 32768];
+            let args = if link.GetArguments(&mut args_buf).is_ok() {
+                utf16_buf_to_string(&args_buf)
+            } else {
+                String::new()
+            };
+            let mut dir_buf = [0u16; 32768];
+            let working_dir = if link.GetWorkingDirectory(&mut dir_buf).is_ok() {
+                utf16_buf_to_string(&dir_buf)
+            } else {
+                String::new()
+            };
+            Ok::<_, PlatformError>((target, args, working_dir))
+        }
+    })?;
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let target_path = PathBuf::from(&target);
+    let outer_args = if args.is_empty() { None } else { Some(args) };
+    let outer_dir = if working_dir.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(working_dir))
+    };
+    if target_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        && target_path.exists()
+    {
+        let inner = shortcut_info_inner(&target_path, depth + 1, visited)?;
+        return Ok(inner.map(|mut info| {
+            info.args = match (outer_args, info.args.take()) {
+                (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
+            if let Some(dir) = outer_dir {
+                info.working_dir = Some(dir);
+            }
+            info
+        }));
+    }
+    if !target_path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(ShortcutInfo {
+        target: target_path,
+        args: outer_args,
+        working_dir: outer_dir,
+    }))
+}
+
+/// 给扫描结果里的桌面快捷方式补解析快照；其余来源、已有快照或解析失败的保持原样。
+fn fill_desktop_resolved(
+    out: &mut [ScannedTarget],
+    resolve: &mut dyn FnMut(&Path) -> PlatformResult<Option<ShortcutInfo>>,
+) {
+    for scanned in out.iter_mut() {
+        if scanned.source != LibrarySource::Desktop {
+            continue;
+        }
+        let Target::Lnk { path, resolved, .. } = &mut scanned.target else {
+            continue;
+        };
+        if resolved.is_some() {
+            continue;
+        }
+        if let Ok(Some(info)) = resolve(Path::new(path)) {
+            *resolved = Some(info.into_resolved());
+        }
+    }
+}
+
 /// `SHGetKnownFolderPath` 的简单包装，失败返回 `None`（调用方跳过该来源）。
 fn known_folder(guid: &windows::core::GUID) -> Option<PathBuf> {
     // 安全性：返回的 PWSTR 由系统分配，用完立即 CoTaskMemFree
@@ -230,6 +353,7 @@ fn push_scanned(path: PathBuf, source: LibrarySource, out: &mut Vec<ScannedTarge
         target: Target::Lnk {
             path: path.to_string_lossy().to_string(),
             display: Default::default(),
+            resolved: None,
         },
         name,
         source,
@@ -351,9 +475,18 @@ unsafe fn display_name(
 /// 商店应用要挂 `shell:AppsFolder\` 前缀。网址与系统工具不在其中。
 pub(crate) fn shell_item_path(target: &Target) -> Option<String> {
     match target {
-        Target::Lnk { path, .. } | Target::File { path, .. } | Target::Folder { path, .. } => {
+        Target::Lnk { path, resolved, .. } => {
+            // 桌面快捷方式被删后，按保存的真实目标取图标，否则重启后图标会落空
+            if !Path::new(path).exists() {
+                if let Some(saved) = resolved {
+                    if Path::new(&saved.path).exists() {
+                        return Some(saved.path.clone());
+                    }
+                }
+            }
             Some(path.clone())
         }
+        Target::File { path, .. } | Target::Folder { path, .. } => Some(path.clone()),
         Target::Appx { aumid, .. } => Some(format!("shell:AppsFolder\\{aumid}")),
         // 网址取 favicon 不在本里程碑，系统工具由 icon 模块单独处理
         Target::Url { .. } | Target::System { .. } => None,
@@ -454,6 +587,7 @@ mod tests {
             Target::Lnk {
                 path: desktop_lnk.to_string_lossy().to_string(),
                 display: Display::default(),
+                resolved: None,
             },
             "桌面条目的目标应当指向桌面的 .lnk 本身"
         );
@@ -739,6 +873,234 @@ mod tests {
         let target = shortcut_target(&lnk).expect("解析快捷方式不应失败");
         assert_eq!(target, Some(expected), "缺失的目标也要给展开后的路径");
         assert!(!target.expect("应当是 Some").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 造一个带参数与工作目录的真实 .lnk。
+    fn make_real_lnk_with(
+        dir: &Path,
+        name: &str,
+        target: &str,
+        args: Option<&str>,
+        working_dir: Option<&str>,
+    ) -> PathBuf {
+        use super::{CoCreateInstance, IPersistFile, IShellLinkW, ShellLink, CLSCTX_INPROC_SERVER};
+        use windows::core::{Interface, HSTRING};
+
+        let path = dir.join(name);
+        crate::com::with_com(|| unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .expect("创建快捷方式对象不应失败");
+            link.SetPath(&HSTRING::from(target))
+                .expect("设置快捷方式目标不应失败");
+            if let Some(args) = args {
+                link.SetArguments(&HSTRING::from(args))
+                    .expect("设置快捷方式参数不应失败");
+            }
+            if let Some(work) = working_dir {
+                link.SetWorkingDirectory(&HSTRING::from(work))
+                    .expect("设置快捷方式工作目录不应失败");
+            }
+            let persist: IPersistFile = link.cast().expect("获取文件接口不应失败");
+            persist
+                .Save(&HSTRING::from(path.as_os_str()), true)
+                .expect("保存快捷方式不应失败");
+        });
+        path
+    }
+
+    #[test]
+    fn shortcut_info_reads_target_arguments_and_working_directory() {
+        use super::shortcut_info;
+
+        let dir = temp_dir("info-full");
+        let comspec = std::env::var("ComSpec").expect("ComSpec 应当存在");
+        let work = dir.to_string_lossy().to_string();
+        let lnk = make_real_lnk_with(
+            &dir,
+            "命令提示符.lnk",
+            &comspec,
+            Some("/c echo hi"),
+            Some(&work),
+        );
+        let info = shortcut_info(&lnk)
+            .expect("解析快捷方式不应失败")
+            .expect("应当有解析结果");
+        assert_eq!(
+            info.target.to_string_lossy().to_lowercase(),
+            comspec.to_lowercase(),
+            "目标要按展开环境变量后的绝对路径给出"
+        );
+        assert_eq!(info.args.as_deref(), Some("/c echo hi"));
+        assert_eq!(info.working_dir, Some(dir.clone()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shortcut_info_follows_chained_shortcut_to_final_target() {
+        use super::shortcut_info;
+
+        let dir = temp_dir("info-chain");
+        let comspec = std::env::var("ComSpec").expect("ComSpec 应当存在");
+        let work = dir.to_string_lossy().to_string();
+        let inner = make_real_lnk_with(&dir, "内层.lnk", &comspec, Some("/c inner"), Some(&work));
+        let outer = make_real_lnk_with(
+            &dir,
+            "外层.lnk",
+            &inner.to_string_lossy(),
+            Some("/c outer"),
+            None,
+        );
+        let info = shortcut_info(&outer)
+            .expect("解析快捷方式不应失败")
+            .expect("链式快捷方式应当解析到最终目标");
+        assert_eq!(
+            info.target.to_string_lossy().to_lowercase(),
+            comspec.to_lowercase(),
+            "要拿到最终目标而不是内层 .lnk"
+        );
+        // 实测 shell 保存指向 .lnk 的快捷方式时已把目标展开到最终 exe，参数取内层的
+        assert_eq!(info.args.as_deref(), Some("/c inner"));
+        assert_eq!(
+            info.working_dir,
+            Some(dir.clone()),
+            "外层没有工作目录时用内层的"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shortcut_info_returns_none_for_empty_or_missing_target() {
+        use super::{
+            shortcut_info, CoCreateInstance, IPersistFile, IShellLinkW, ShellLink,
+            CLSCTX_INPROC_SERVER,
+        };
+        use windows::core::{Interface, HSTRING};
+
+        let dir = temp_dir("info-empty");
+        let empty = dir.join("空目标.lnk");
+        crate::com::with_com(|| unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist
+                .Save(&HSTRING::from(empty.as_os_str()), true)
+                .unwrap();
+        });
+        assert_eq!(
+            shortcut_info(&empty).expect("解析空目标不应报错"),
+            None,
+            "目标为空（MSI 广告快捷方式）时没有绝对路径可保存"
+        );
+
+        let missing = make_real_lnk(&dir, "缺失目标.lnk", r"%TEMP%\icondock-test-nope-2.exe");
+        assert_eq!(
+            shortcut_info(&missing).expect("解析缺失目标不应报错"),
+            None,
+            "目标不存在时不保存快照"
+        );
+
+        let absent = dir.join("不存在.lnk");
+        assert!(matches!(
+            shortcut_info(&absent),
+            Err(PlatformError::NotFound(_))
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fill_desktop_resolved_only_fills_desktop_entries() {
+        use super::fill_desktop_resolved;
+        use icondock_core::platform::{ScannedTarget, ShortcutInfo};
+
+        let desktop = ScannedTarget {
+            target: Target::Lnk {
+                path: r"C:\Users\a\Desktop\微信.lnk".to_owned(),
+                display: Display::default(),
+                resolved: None,
+            },
+            name: "微信".to_owned(),
+            source: LibrarySource::Desktop,
+        };
+        let menu = ScannedTarget {
+            target: Target::Lnk {
+                path: r"C:\ProgramData\Microsoft\Windows\Start Menu\微信.lnk".to_owned(),
+                display: Display::default(),
+                resolved: None,
+            },
+            name: "微信".to_owned(),
+            source: LibrarySource::UserStartMenu,
+        };
+        let mut out = vec![desktop, menu];
+        let mut calls = 0usize;
+        let mut resolve = |path: &Path| -> PlatformResult<Option<ShortcutInfo>> {
+            calls += 1;
+            assert_eq!(path, Path::new(r"C:\Users\a\Desktop\微信.lnk"));
+            Ok(Some(ShortcutInfo {
+                target: PathBuf::from(r"C:\Program Files\WeChat\WeChat.exe"),
+                args: Some("--demo".to_owned()),
+                working_dir: Some(PathBuf::from(r"C:\Program Files\WeChat")),
+            }))
+        };
+        fill_desktop_resolved(&mut out, &mut resolve);
+        assert_eq!(calls, 1, "只解析桌面条目");
+        match &out[0].target {
+            Target::Lnk {
+                resolved: Some(saved),
+                ..
+            } => {
+                assert_eq!(saved.path, r"C:\Program Files\WeChat\WeChat.exe");
+                assert_eq!(saved.args.as_deref(), Some("--demo"));
+                assert_eq!(
+                    saved.working_dir.as_deref(),
+                    Some(r"C:\Program Files\WeChat")
+                );
+            }
+            other => panic!("桌面条目应当补上解析快照：{other:?}"),
+        }
+        match &out[1].target {
+            Target::Lnk { resolved, .. } => assert!(resolved.is_none(), "开始菜单条目不在补全范围"),
+            other => panic!("应当是快捷方式：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn shell_item_path_falls_back_to_saved_target_when_lnk_missing() {
+        use super::shell_item_path;
+        use icondock_core::model::ResolvedShortcut;
+
+        let dir = temp_dir("shell-item");
+        let app = dir.join("app.exe");
+        fs::write(&app, b"").unwrap();
+        let dead = dir.join("桌面图标.lnk");
+        let saved = ResolvedShortcut {
+            path: app.to_string_lossy().into_owned(),
+            args: None,
+            working_dir: None,
+        };
+        let missing_lnk = Target::Lnk {
+            path: dead.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved.clone()),
+        };
+        assert_eq!(
+            shell_item_path(&missing_lnk),
+            Some(app.to_string_lossy().into_owned()),
+            "快捷方式被删后按保存的目标取图"
+        );
+
+        let live_lnk = dir.join("live.lnk");
+        fs::write(&live_lnk, b"").unwrap();
+        let live = Target::Lnk {
+            path: live_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved),
+        };
+        assert_eq!(
+            shell_item_path(&live),
+            Some(live_lnk.to_string_lossy().into_owned()),
+            "快捷方式还在时仍用快捷方式本身"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

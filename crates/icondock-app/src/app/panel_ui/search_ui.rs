@@ -69,6 +69,7 @@ mod tests {
             target: Target::Lnk {
                 path: format!("C:\\{id}.lnk"),
                 display: Display::default(),
+                resolved: None,
             },
             name: name.to_owned(),
             source: Some(LibrarySource::UserStartMenu),

@@ -4,6 +4,7 @@
 //! 否则老版本程序读不了新配置。
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -12,11 +13,18 @@ use serde::{Deserialize, Serialize};
 ///
 /// 同一个目标可以被多个条目引用，所以重命名、自定义图标、是否提权这些显示设置
 /// 存在目标上，在所有分页一致。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Target {
     #[serde(rename = "lnk")]
-    Lnk { path: String, display: Display },
+    Lnk {
+        path: String,
+        display: Display,
+        /// 快捷方式解析出的真实目标绝对路径快照（含参数与工作目录）。
+        /// `.lnk` 还在时启动仍按 `.lnk` 走；`.lnk` 被删后才用它回退。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved: Option<ResolvedShortcut>,
+    },
     #[serde(rename = "appx")]
     Appx { aumid: String, display: Display },
     #[serde(rename = "file")]
@@ -27,6 +35,112 @@ pub enum Target {
     Url { url: String, display: Display },
     #[serde(rename = "system")]
     System { tool: SystemTool },
+}
+
+/// 快捷方式解析出的真实目标快照。`args` / `working_dir` 是快捷方式自带的启动参数与
+/// 起始位置，回退启动时作为 `Display` 覆盖的兜底。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ResolvedShortcut {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+}
+
+/// 目标的相等与哈希只看身份与显示设置，不看 `resolved` 快照：旧布局里没有快照的
+/// 快捷方式与刚扫描出来带快照的同一条目必须视为同一目标，否则会在应用库里重复、
+/// 失效表与图标缓存全部落空。
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Target::Lnk {
+                    path: a,
+                    display: ad,
+                    ..
+                },
+                Target::Lnk {
+                    path: b,
+                    display: bd,
+                    ..
+                },
+            ) => a == b && ad == bd,
+            (
+                Target::Appx {
+                    aumid: a,
+                    display: ad,
+                },
+                Target::Appx {
+                    aumid: b,
+                    display: bd,
+                },
+            ) => a == b && ad == bd,
+            (
+                Target::File {
+                    path: a,
+                    display: ad,
+                },
+                Target::File {
+                    path: b,
+                    display: bd,
+                },
+            ) => a == b && ad == bd,
+            (
+                Target::Folder {
+                    path: a,
+                    display: ad,
+                },
+                Target::Folder {
+                    path: b,
+                    display: bd,
+                },
+            ) => a == b && ad == bd,
+            (
+                Target::Url {
+                    url: a,
+                    display: ad,
+                },
+                Target::Url {
+                    url: b,
+                    display: bd,
+                },
+            ) => a == b && ad == bd,
+            (Target::System { tool: a }, Target::System { tool: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Target {}
+
+impl Hash for Target {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Target::Lnk { path, display, .. } => {
+                path.hash(state);
+                display.hash(state);
+            }
+            Target::Appx { aumid, display } => {
+                aumid.hash(state);
+                display.hash(state);
+            }
+            Target::File { path, display } => {
+                path.hash(state);
+                display.hash(state);
+            }
+            Target::Folder { path, display } => {
+                path.hash(state);
+                display.hash(state);
+            }
+            Target::Url { url, display } => {
+                url.hash(state);
+                display.hash(state);
+            }
+            Target::System { tool } => tool.hash(state),
+        }
+    }
 }
 
 /// 对目标的显示设置。值为 `None` 的字段表示"用目标本身的默认值"。
@@ -239,7 +353,7 @@ impl Target {
 }
 
 /// Windows 路径的比较用键：小写，正斜杠统一成反斜杠。
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     path.trim().to_lowercase().replace('/', "\\")
 }
 
@@ -1468,6 +1582,7 @@ mod tests {
         let lnk = |path: &str| Target::Lnk {
             path: path.to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         let canonical = lnk(r"C:\Users\Me\App.lnk").identity_key();
         assert_eq!(lnk(r"c:/users/me/app.lnk").identity_key(), canonical);
@@ -1588,6 +1703,7 @@ mod tests {
         let mut lnk = Target::Lnk {
             path: "C:\\a.lnk".to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         assert!(lnk.display().is_some());
         if let Some(display) = lnk.display_mut() {
@@ -1606,6 +1722,7 @@ mod tests {
         let lnk = Target::Lnk {
             path: "C:\\dir\\记事本.lnk".to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         assert_eq!(lnk.default_display_name(), "记事本");
 
@@ -1644,6 +1761,7 @@ mod tests {
         let mut target = Target::Lnk {
             path: "C:\\dir\\原名.lnk".to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         assert_eq!(target.display_name(Some("扫描名")), "扫描名");
         assert_eq!(target.display_name(None), "原名");
@@ -1658,10 +1776,12 @@ mod tests {
         let a = Target::Lnk {
             path: "C:\\Program Files\\App\\a.lnk".to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         let b = Target::Lnk {
             path: "c:/program files/APP/A.LNK".to_owned(),
             display: Display::default(),
+            resolved: None,
         };
         assert_eq!(a.identity_key(), b.identity_key());
 
@@ -1741,6 +1861,7 @@ mod tests {
         let lnk = |path: &str| Target::Lnk {
             path: path.to_owned(),
             display: Display::default(),
+            resolved: None,
         };
 
         let mut keys = HashSet::new();
@@ -2295,5 +2416,107 @@ mod tests {
                 "{family:?} 本色是暗底"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod resolved_shortcut_tests {
+    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn lnk_with(resolved: Option<ResolvedShortcut>) -> Target {
+        Target::Lnk {
+            path: r"C:\Users\a\Desktop\微信.lnk".to_owned(),
+            display: Display::default(),
+            resolved,
+        }
+    }
+
+    fn snapshot() -> ResolvedShortcut {
+        ResolvedShortcut {
+            path: r"C:\Program Files\WeChat\WeChat.exe".to_owned(),
+            args: Some("--profile demo".to_owned()),
+            working_dir: Some(r"C:\Program Files\WeChat".to_owned()),
+        }
+    }
+
+    fn hash_of(target: &Target) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        target.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn old_layout_json_without_resolved_parses_as_none() {
+        let json = r#"{"kind":"lnk","path":"C:\\Users\\a\\Desktop\\微信.lnk","display":{}}"#;
+        let target: Target = serde_json::from_str(json).expect("旧格式应当能解析");
+        assert_eq!(target, lnk_with(None));
+        assert!(matches!(target, Target::Lnk { resolved: None, .. }));
+    }
+
+    #[test]
+    fn snapshot_round_trips_and_is_skipped_when_absent() {
+        let with = lnk_with(Some(snapshot()));
+        let value = serde_json::to_value(&with).expect("序列化不应失败");
+        assert_eq!(
+            value["resolved"]["path"],
+            r"C:\Program Files\WeChat\WeChat.exe"
+        );
+        assert_eq!(value["resolved"]["args"], "--profile demo");
+        let back: Target = serde_json::from_value(value.clone()).expect("反序列化不应失败");
+        assert_eq!(
+            serde_json::to_value(&back).expect("再序列化不应失败"),
+            value,
+            "快照字段应当往返保真"
+        );
+        assert!(matches!(
+            back,
+            Target::Lnk {
+                resolved: Some(_),
+                ..
+            }
+        ));
+
+        let without = serde_json::to_value(lnk_with(None)).expect("序列化不应失败");
+        assert!(
+            without.get("resolved").is_none(),
+            "没有快照时不写字段：{without}"
+        );
+    }
+
+    #[test]
+    fn snapshot_missing_optional_fields_defaults_to_none() {
+        let json =
+            r#"{"kind":"lnk","path":"C:\\a.lnk","display":{},"resolved":{"path":"C:\\a.exe"}}"#;
+        let target: Target = serde_json::from_str(json).expect("只有路径的快照应当能解析");
+        match target {
+            Target::Lnk {
+                resolved: Some(saved),
+                ..
+            } => {
+                assert_eq!(saved.path, r"C:\a.exe");
+                assert_eq!(saved.args, None);
+                assert_eq!(saved.working_dir, None);
+            }
+            other => panic!("应当是带快照的快捷方式：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn snapshot_does_not_affect_equality_hash_or_identity_key() {
+        let bare = lnk_with(None);
+        let saved = lnk_with(Some(snapshot()));
+        assert_eq!(bare, saved, "快照不参与目标相等判断");
+        assert_eq!(hash_of(&bare), hash_of(&saved), "相等目标的哈希必须一致");
+        assert_eq!(bare.identity_key(), saved.identity_key());
+        let set: HashSet<Target> = [bare.clone(), saved.clone()].into_iter().collect();
+        assert_eq!(set.len(), 1, "只有快照不同不能算两个目标");
+        let other = lnk_with(Some(ResolvedShortcut {
+            path: r"D:\Other\App.exe".to_owned(),
+            args: None,
+            working_dir: None,
+        }));
+        assert_eq!(bare, other, "快照内容不同也不影响相等");
     }
 }

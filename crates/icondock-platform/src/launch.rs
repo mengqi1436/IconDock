@@ -4,7 +4,7 @@
 //! `ShellExecuteExW`，由系统解析，MSI 广告快捷方式也能启动；商店应用的 `lpFile`
 //! 是 `shell:AppsFolder\包族名!应用ID`。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
@@ -30,29 +30,18 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
         ));
     }
 
-    let (file, params, working_dir) = match &request.target {
-        // 快捷方式按 .lnk 文件本身启动，由系统解析目标
-        Target::Lnk { path, .. } => (
-            path.clone(),
-            request.args.clone(),
-            request.working_dir.clone(),
-        ),
-        Target::File { path, .. } => (
-            path.clone(),
-            request.args.clone(),
-            request.working_dir.clone(),
-        ),
-        // 文件夹没有参数与工作目录
-        Target::Folder { path, .. } => (path.clone(), None, None),
-        Target::Appx { aumid, .. } => (format!("shell:AppsFolder\\{aumid}"), None, None),
-        Target::Url { url, .. } => (url.clone(), None, None),
-        // 系统工具走 run_system_tool，那里有特权与错误处理
-        Target::System { .. } => {
-            return Err(PlatformError::Unsupported(
-                "系统工具请用执行系统工具的接口".to_owned(),
-            ));
-        }
-    };
+    // 系统工具走 run_system_tool，那里有特权与错误处理
+    if matches!(request.target, Target::System { .. }) {
+        return Err(PlatformError::Unsupported(
+            "系统工具请用执行系统工具的接口".to_owned(),
+        ));
+    }
+
+    let (file, params, working_dir) = launch_source(
+        &request.target,
+        request.args.as_deref(),
+        request.working_dir.as_deref(),
+    );
 
     com::with_com(|| {
         // HSTRING 要在 ShellExecuteExW 调用期间存活，先绑定再组装
@@ -100,6 +89,48 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
         }
         Ok(())
     })
+}
+
+/// 决定这次启动交给 `ShellExecuteExW` 的文件、参数与工作目录。
+///
+/// `.lnk` 文件还在时按 `.lnk` 本身启动，由系统解析（MSI 广告快捷方式也能用）；
+/// `.lnk` 被删后，若保存过真实目标且它仍存在，就回退到那个绝对路径，
+/// 参数与工作目录以用户显示设置为先、快捷方式快照为兜底。
+fn launch_source(
+    target: &Target,
+    args: Option<&str>,
+    working_dir: Option<&Path>,
+) -> (String, Option<String>, Option<PathBuf>) {
+    match target {
+        Target::Lnk { path, resolved, .. } => {
+            let own_args = args.map(str::to_owned);
+            let own_dir = working_dir.map(Path::to_path_buf);
+            if Path::new(path).exists() {
+                return (path.clone(), own_args, own_dir);
+            }
+            if let Some(saved) = resolved {
+                if Path::new(&saved.path).exists() {
+                    let params = own_args.or_else(|| saved.args.clone());
+                    // 快捷方式没写工作目录时按目标所在目录启动，避免继承 IconDock 自己的当前目录
+                    let dir = own_dir
+                        .or_else(|| saved.working_dir.as_ref().map(PathBuf::from))
+                        .or_else(|| Path::new(&saved.path).parent().map(Path::to_path_buf));
+                    return (saved.path.clone(), params, dir);
+                }
+            }
+            (path.clone(), own_args, own_dir)
+        }
+        Target::File { path, .. } => (
+            path.clone(),
+            args.map(str::to_owned),
+            working_dir.map(Path::to_path_buf),
+        ),
+        // 文件夹没有参数与工作目录
+        Target::Folder { path, .. } => (path.clone(), None, None),
+        Target::Appx { aumid, .. } => (format!("shell:AppsFolder\\{aumid}"), None, None),
+        Target::Url { url, .. } => (url.clone(), None, None),
+        Target::System { .. } => unreachable!("系统工具不经 launch_source"),
+    }
 }
 
 /// 执行一项系统工具。具体动作在 [`crate::power`] 与本文件的两小类里：
@@ -179,4 +210,175 @@ fn shell_execute(file: &str, params: Option<&str>) -> PlatformResult<()> {
 /// 当前进程的可执行文件完整路径（开机自启要写进注册表）。
 pub(crate) fn current_exe_path() -> PlatformResult<PathBuf> {
     std::env::current_exe().map_err(|e| PlatformError::System(format!("无法获取程序自身路径：{e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_source;
+    use icondock_core::model::{Display, ResolvedShortcut, Target};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("icondock-launch-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn saved(path: &str, args: Option<&str>, working_dir: Option<&str>) -> ResolvedShortcut {
+        ResolvedShortcut {
+            path: path.to_owned(),
+            args: args.map(str::to_owned),
+            working_dir: working_dir.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn existing_lnk_still_launches_by_shortcut_path() {
+        let dir = temp_dir("existing");
+        let lnk_path = dir.join("桌面.lnk");
+        let exe = dir.join("app.exe");
+        fs::write(&lnk_path, b"").unwrap();
+        fs::write(&exe, b"").unwrap();
+        let target = Target::Lnk {
+            path: lnk_path.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(
+                &exe.to_string_lossy(),
+                Some("--saved"),
+                Some(&dir.to_string_lossy()),
+            )),
+        };
+        let (file, args, working_dir) = launch_source(&target, None, None);
+        assert_eq!(file, lnk_path.to_string_lossy().to_string());
+        assert_eq!(args, None, "快捷方式还在时由系统解析自带参数");
+        assert_eq!(working_dir, None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_lnk_falls_back_to_saved_target_with_snapshot_args() {
+        let dir = temp_dir("fallback");
+        let exe = dir.join("app.exe");
+        fs::write(&exe, b"").unwrap();
+        let dead_lnk = dir.join("桌面.lnk");
+        let target = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(
+                &exe.to_string_lossy(),
+                Some("--saved"),
+                Some(&dir.to_string_lossy()),
+            )),
+        };
+        let (file, args, working_dir) = launch_source(&target, None, None);
+        assert_eq!(
+            file,
+            exe.to_string_lossy().to_string(),
+            "回退到保存的绝对路径"
+        );
+        assert_eq!(args.as_deref(), Some("--saved"));
+        assert_eq!(working_dir, Some(dir.clone()));
+
+        // 显示设置优先于快照
+        let other_dir = dir.join("other");
+        let (_, args, working_dir) = launch_source(&target, Some("--display"), Some(&other_dir));
+        assert_eq!(args.as_deref(), Some("--display"));
+        assert_eq!(working_dir, Some(other_dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_without_saved_working_dir_uses_target_directory() {
+        let dir = temp_dir("workdir-default");
+        let sub = dir.join("app");
+        fs::create_dir_all(&sub).unwrap();
+        let exe = sub.join("app.exe");
+        fs::write(&exe, b"").unwrap();
+        let dead_lnk = dir.join("桌面.lnk");
+        let target = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(&exe.to_string_lossy(), None, None)),
+        };
+        let (file, args, working_dir) = launch_source(&target, None, None);
+        assert_eq!(file, exe.to_string_lossy().to_string());
+        assert_eq!(args, None);
+        assert_eq!(
+            working_dir,
+            Some(sub.clone()),
+            "没写工作目录时用目标所在目录"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_lnk_without_usable_snapshot_keeps_original_path() {
+        let dir = temp_dir("unusable");
+        let dead_lnk = dir.join("桌面.lnk");
+        let missing_target = dir.join("gone.exe");
+        let with_missing = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(&missing_target.to_string_lossy(), Some("--x"), None)),
+        };
+        let (file, args, _) = launch_source(&with_missing, None, None);
+        assert_eq!(
+            file,
+            dead_lnk.to_string_lossy().to_string(),
+            "快照目标也不在时仍交给系统报错"
+        );
+        assert_eq!(args, None);
+
+        let no_snapshot = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: None,
+        };
+        let (file, _, _) = launch_source(&no_snapshot, None, None);
+        assert_eq!(file, dead_lnk.to_string_lossy().to_string());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn other_target_kinds_are_unchanged() {
+        let file = Target::File {
+            path: "C:\\a.exe".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            launch_source(&file, Some("--a"), Some(Path::new("C:\\work"))),
+            (
+                "C:\\a.exe".to_owned(),
+                Some("--a".to_owned()),
+                Some(PathBuf::from("C:\\work"))
+            )
+        );
+        let folder = Target::Folder {
+            path: "C:\\dir".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            launch_source(&folder, Some("--a"), Some(Path::new("C:\\work"))),
+            ("C:\\dir".to_owned(), None, None)
+        );
+        let appx = Target::Appx {
+            aumid: "A.B!App".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            launch_source(&appx, None, None),
+            ("shell:AppsFolder\\A.B!App".to_owned(), None, None)
+        );
+        let url = Target::Url {
+            url: "https://example.com".to_owned(),
+            display: Display::default(),
+        };
+        assert_eq!(
+            launch_source(&url, None, None),
+            ("https://example.com".to_owned(), None, None)
+        );
+    }
 }

@@ -167,6 +167,7 @@ mod tests {
                 Target::Lnk {
                     path: "C:\\a.lnk".into(),
                     display: Display::default(),
+                    resolved: None,
                 },
                 true,
             ),
@@ -215,6 +216,7 @@ mod tests {
                 Target::Lnk {
                     path: "C:\\a.lnk".into(),
                     display: Display::default(),
+                    resolved: None,
                 },
                 true,
             ),

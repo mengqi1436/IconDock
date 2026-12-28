@@ -93,6 +93,7 @@ fn lnk_target(lnk_path: &Path) -> Target {
     Target::Lnk {
         path: lnk_path.to_string_lossy().into_owned(),
         display: Display::default(),
+        resolved: None,
     }
 }
 

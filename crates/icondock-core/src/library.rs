@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::model::{Layout, Target};
+use crate::model::{normalize_path, Layout, ResolvedShortcut, Target};
 use crate::platform::{LibrarySource, Platform, PlatformError, ScannedTarget};
 
 /// 过滤关键词。名称含其中之一（不区分大小写的子串）就不在应用库里显示。
@@ -212,10 +212,14 @@ pub fn is_target_invalid(
     platform: &dyn Platform,
 ) -> bool {
     match target {
-        Target::Lnk { path, .. } => {
+        Target::Lnk { path, resolved, .. } => {
             let path = Path::new(path);
             if !path.exists() {
-                return true;
+                // 桌面快捷方式被删后，只要保存过解析出的真实目标且它还在，就仍可用
+                return match resolved {
+                    Some(saved) => !Path::new(&saved.path).exists(),
+                    None => true,
+                };
             }
             match platform.shortcut_target(path) {
                 Err(PlatformError::NotFound(_)) => true,
@@ -237,16 +241,94 @@ pub fn is_target_invalid(
 /// 商店应用、网址、系统工具没有磁盘路径，返回 `None`。
 pub fn location_to_reveal(target: &Target, platform: &dyn Platform) -> Option<PathBuf> {
     match target {
-        Target::Lnk { path, .. } => {
+        Target::Lnk { path, resolved, .. } => {
             let path = Path::new(path);
             match platform.shortcut_target(path) {
                 Ok(Some(destination)) if destination.exists() => Some(destination),
-                _ => Some(path.to_path_buf()),
+                _ => resolved
+                    .as_ref()
+                    .map(|saved| PathBuf::from(&saved.path))
+                    .filter(|destination| destination.exists())
+                    .or_else(|| Some(path.to_path_buf())),
             }
         }
         Target::File { path, .. } | Target::Folder { path, .. } => Some(PathBuf::from(path)),
         Target::Appx { .. } | Target::Url { .. } | Target::System { .. } => None,
     }
+}
+
+/// 布局里还没有解析快照、且 `.lnk` 文件仍在的快捷方式路径（去重）。
+/// 后台补全线程拿它逐条解析。
+pub fn missing_lnk_paths(layout: &Layout) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for target in layout.targets.values() {
+        if let Target::Lnk {
+            path,
+            resolved: None,
+            ..
+        } = target
+        {
+            let candidate = Path::new(path);
+            if candidate.exists() && seen.insert(normalize_path(path)) {
+                out.push(candidate.to_path_buf());
+            }
+        }
+    }
+    out
+}
+
+/// 用扫描结果里同路径快捷方式的解析快照，补全布局里还没有快照的快捷方式。
+/// 只填 `resolved`，不动用户的显示设置；返回是否有改动。
+pub fn merge_resolved_from_scan(layout: &mut Layout, scan: &[ScannedTarget]) -> bool {
+    let mut by_path: HashMap<String, ResolvedShortcut> = HashMap::new();
+    for scanned in scan {
+        if let Target::Lnk {
+            path,
+            resolved: Some(saved),
+            ..
+        } = &scanned.target
+        {
+            by_path
+                .entry(normalize_path(path))
+                .or_insert_with(|| saved.clone());
+        }
+    }
+    apply_resolved_map(layout, &by_path)
+}
+
+/// 把后台补全得到的解析快照写回布局（按路径匹配，只补 `resolved` 为空的快捷方式）。
+pub fn apply_resolved_patches(
+    layout: &mut Layout,
+    patches: &[(PathBuf, Option<ResolvedShortcut>)],
+) -> bool {
+    let mut by_path: HashMap<String, ResolvedShortcut> = HashMap::new();
+    for (path, resolved) in patches {
+        if let Some(saved) = resolved {
+            by_path
+                .entry(normalize_path(&path.to_string_lossy()))
+                .or_insert_with(|| saved.clone());
+        }
+    }
+    apply_resolved_map(layout, &by_path)
+}
+
+fn apply_resolved_map(layout: &mut Layout, by_path: &HashMap<String, ResolvedShortcut>) -> bool {
+    if by_path.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for target in layout.targets.values_mut() {
+        if let Target::Lnk { path, resolved, .. } = target {
+            if resolved.is_none() {
+                if let Some(saved) = by_path.get(&normalize_path(path)) {
+                    *resolved = Some(saved.clone());
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// "添加"窗口的类型筛选。
@@ -317,6 +399,7 @@ mod tests {
         Target::Lnk {
             path: path.to_owned(),
             display: Display::default(),
+            resolved: None,
         }
     }
 
@@ -1016,5 +1099,221 @@ mod tests {
             .map(|i| i.id.as_deref().expect("测试数据都有 id"))
             .collect();
         assert_eq!(ids, vec!["t-2", "t-6"]);
+    }
+}
+
+#[cfg(test)]
+mod resolved_shortcut_tests {
+    use super::*;
+    use crate::fake::{FakePlatform, FakeState};
+    use crate::layout_ops;
+    use crate::model::{Display, IdGenerator, Layout, ResolvedShortcut, Target};
+    use crate::platform::ScannedTarget;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("icondock-resolved-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn saved(path: &str) -> ResolvedShortcut {
+        ResolvedShortcut {
+            path: path.to_owned(),
+            args: None,
+            working_dir: None,
+        }
+    }
+
+    #[test]
+    fn deleted_shortcut_with_saved_target_is_valid() {
+        let dir = temp_dir("valid");
+        let app = dir.join("app.exe");
+        fs::write(&app, b"").unwrap();
+        let dead_lnk = dir.join("桌面图标.lnk");
+        let platform = FakePlatform::new(FakeState::default());
+        let target = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(&app.to_string_lossy())),
+        };
+        assert!(
+            !is_target_invalid(&target, &HashSet::new(), &platform),
+            "快捷方式被删但保存的目标还在，应判有效"
+        );
+
+        let gone = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(r"C:\nowhere\gone.exe")),
+        };
+        assert!(
+            is_target_invalid(&gone, &HashSet::new(), &platform),
+            "保存的目标也不在时应判失效"
+        );
+
+        let no_snapshot = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: None,
+        };
+        assert!(
+            is_target_invalid(&no_snapshot, &HashSet::new(), &platform),
+            "没有快照的已删快捷方式应判失效"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn location_to_reveal_uses_saved_target_when_lnk_missing() {
+        let dir = temp_dir("reveal");
+        let app = dir.join("app.exe");
+        fs::write(&app, b"").unwrap();
+        let dead_lnk = dir.join("桌面图标.lnk");
+        let platform = FakePlatform::new(FakeState::default());
+        let target = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(&app.to_string_lossy())),
+        };
+        assert_eq!(location_to_reveal(&target, &platform), Some(app.clone()));
+        let gone = Target::Lnk {
+            path: dead_lnk.to_string_lossy().into_owned(),
+            display: Display::default(),
+            resolved: Some(saved(r"C:\nowhere\gone.exe")),
+        };
+        assert_eq!(
+            location_to_reveal(&gone, &platform),
+            Some(dead_lnk.clone()),
+            "快照目标不存在时退回快捷方式自身"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn merge_resolved_from_scan_fills_missing_snapshot_only() {
+        let mut layout = Layout::default();
+        let mut ids = IdGenerator::new();
+        let tab = layout_ops::create_tab(&mut layout, &mut ids);
+        let display = Display {
+            name: Some("我的微信".to_owned()),
+            ..Display::default()
+        };
+        let target = Target::Lnk {
+            path: r"C:\Users\a\Desktop\微信.lnk".to_owned(),
+            display: display.clone(),
+            resolved: None,
+        };
+        layout_ops::add_target_to_tab(&mut layout, &tab, &target, &mut ids).unwrap();
+        let scan = vec![ScannedTarget {
+            target: Target::Lnk {
+                path: r"c:/users/a/desktop/微信.lnk".to_owned(),
+                display: Display::default(),
+                resolved: Some(saved(r"C:\Program Files\WeChat\WeChat.exe")),
+            },
+            name: "微信".to_owned(),
+            source: LibrarySource::Desktop,
+        }];
+        assert!(
+            merge_resolved_from_scan(&mut layout, &scan),
+            "同路径的旧快捷方式应当被补全"
+        );
+        let updated = layout.targets.values().next().unwrap();
+        match updated {
+            Target::Lnk {
+                display: d,
+                resolved,
+                ..
+            } => {
+                assert_eq!(d, &display, "补全不能改显示设置");
+                assert_eq!(
+                    resolved,
+                    &Some(saved(r"C:\Program Files\WeChat\WeChat.exe"))
+                );
+            }
+            other => panic!("应当是快捷方式：{other:?}"),
+        }
+        assert!(
+            !merge_resolved_from_scan(&mut layout, &scan),
+            "已经补全过不应重复改动"
+        );
+    }
+
+    #[test]
+    fn apply_resolved_patches_matches_case_and_slash_insensitively() {
+        let mut layout = Layout::default();
+        let mut ids = IdGenerator::new();
+        let tab = layout_ops::create_tab(&mut layout, &mut ids);
+        let target = Target::Lnk {
+            path: r"C:\Apps\Tool.lnk".to_owned(),
+            display: Display::default(),
+            resolved: None,
+        };
+        layout_ops::add_target_to_tab(&mut layout, &tab, &target, &mut ids).unwrap();
+        let patches = vec![(
+            PathBuf::from(r"c:/apps/tool.lnk"),
+            Some(saved(r"C:\Apps\Tool.exe")),
+        )];
+        assert!(apply_resolved_patches(&mut layout, &patches));
+        assert!(matches!(
+            layout.targets.values().next().unwrap(),
+            Target::Lnk { resolved: Some(saved), .. } if saved.path == r"C:\Apps\Tool.exe"
+        ));
+        assert!(!apply_resolved_patches(&mut layout, &patches));
+    }
+
+    #[test]
+    fn missing_lnk_paths_collects_only_existing_unresolved_shortcuts() {
+        let dir = temp_dir("missing");
+        let present = dir.join("present.lnk");
+        let resolved_lnk = dir.join("resolved.lnk");
+        fs::write(&present, b"").unwrap();
+        fs::write(&resolved_lnk, b"").unwrap();
+        let mut layout = Layout::default();
+        layout.targets.insert(
+            "t-1".to_owned(),
+            Target::Lnk {
+                path: present.to_string_lossy().into_owned(),
+                display: Display::default(),
+                resolved: None,
+            },
+        );
+        layout.targets.insert(
+            "t-2".to_owned(),
+            Target::Lnk {
+                path: present.to_string_lossy().into_owned(),
+                display: Display {
+                    name: Some("另一个名字".to_owned()),
+                    ..Display::default()
+                },
+                resolved: None,
+            },
+        );
+        layout.targets.insert(
+            "t-3".to_owned(),
+            Target::Lnk {
+                path: resolved_lnk.to_string_lossy().into_owned(),
+                display: Display::default(),
+                resolved: Some(saved(r"C:\Apps\Other.exe")),
+            },
+        );
+        layout.targets.insert(
+            "t-4".to_owned(),
+            Target::Lnk {
+                path: dir.join("absent.lnk").to_string_lossy().into_owned(),
+                display: Display::default(),
+                resolved: None,
+            },
+        );
+        let paths = missing_lnk_paths(&layout);
+        assert_eq!(
+            paths,
+            vec![present.clone()],
+            "只收集存在且缺快照的快捷方式路径，同路径去重"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

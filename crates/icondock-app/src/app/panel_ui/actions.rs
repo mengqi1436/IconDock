@@ -35,6 +35,7 @@ pub fn target_from_dropped(path: &Path, is_dir: bool) -> Option<Target> {
         return Some(Target::Lnk {
             path: path.to_string_lossy().into_owned(),
             display,
+            resolved: None,
         });
     }
     if is_dir {
@@ -111,7 +112,15 @@ pub fn update_target_path(layout: &mut Layout, target_id: &str, new_path: &str) 
         return false;
     };
     match target {
-        Target::Lnk { path, .. } | Target::File { path, .. } => {
+        Target::Lnk { path, resolved, .. } => {
+            if *path != trimmed {
+                *path = trimmed.to_owned();
+                // 路径改了，旧的解析快照不再可信，交给后台重新解析
+                *resolved = None;
+            }
+            true
+        }
+        Target::File { path, .. } => {
             *path = trimmed.to_owned();
             true
         }
@@ -162,6 +171,7 @@ mod tests {
             Some(Target::Lnk {
                 path: "C:\\Users\\a\\App.lnk".into(),
                 display: Display::default(),
+                resolved: None,
             })
         );
         // 扩展名大小写不敏感
@@ -225,6 +235,7 @@ mod tests {
         let lnk = Target::Lnk {
             path: "C:\\old.lnk".into(),
             display: Display::default(),
+            resolved: None,
         };
         let entry =
             layout_ops::add_target_to_tab(&mut layout, &tab, &lnk, &mut ids.clone()).unwrap();
@@ -292,5 +303,44 @@ mod tests {
         assert_eq!(reloaded.targets, layout.targets);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 改快捷方式路径会清空解析快照() {
+        let mut layout = Layout::default();
+        let mut ids = IdGenerator::with_seed(1);
+        let tab = layout_ops::create_tab(&mut layout, &mut ids);
+        let lnk = Target::Lnk {
+            path: "C:\\old.lnk".into(),
+            display: Display::default(),
+            resolved: Some(icondock_core::model::ResolvedShortcut {
+                path: "C:\\old.exe".into(),
+                args: Some("--old".into()),
+                working_dir: None,
+            }),
+        };
+        layout_ops::add_target_to_tab(&mut layout, &tab, &lnk, &mut ids).unwrap();
+        let target_id = layout.targets.keys().next().unwrap().clone();
+
+        assert!(update_target_path(&mut layout, &target_id, "C:\\old.lnk"));
+        assert!(
+            matches!(
+                layout.targets.get(&target_id),
+                Some(Target::Lnk {
+                    resolved: Some(_),
+                    ..
+                })
+            ),
+            "路径没变时快照保留"
+        );
+
+        assert!(update_target_path(&mut layout, &target_id, "C:\\new.lnk"));
+        assert!(
+            matches!(
+                layout.targets.get(&target_id),
+                Some(Target::Lnk { path, resolved: None, .. }) if path == "C:\\new.lnk"
+            ),
+            "路径改了，旧快照必须清空等后台重新解析"
+        );
     }
 }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use icondock_core::model::SystemTool;
 use icondock_core::platform::{
     DataDirs, LaunchRequest, Monitor, Platform, PlatformResult, Point, RgbaIcon, ScannedTarget,
-    Target,
+    ShortcutInfo, Target,
 };
 
 /// 平台实现本体，无状态，所有方法都转发到各功能模块的自由函数。
@@ -24,6 +24,10 @@ impl Platform for RealPlatform {
 
     fn shortcut_target(&self, path: &Path) -> PlatformResult<Option<PathBuf>> {
         crate::scan::shortcut_target(path)
+    }
+
+    fn shortcut_info(&self, path: &Path) -> PlatformResult<Option<ShortcutInfo>> {
+        crate::scan::shortcut_info(path)
     }
 
     fn icon(&self, target: &Target, size: u32) -> PlatformResult<Option<RgbaIcon>> {
