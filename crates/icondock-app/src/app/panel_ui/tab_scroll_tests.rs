@@ -10,7 +10,7 @@
 use icondock_core::layout_ops;
 use icondock_core::model::{IdGenerator, Layout, Panel, Settings, TabBarPos};
 use slint::platform::software_renderer::PremultipliedRgbaColor;
-use slint::SharedPixelBuffer;
+use slint::{Model, SharedPixelBuffer};
 
 use super::grid::{TAB_CHIP_W, TAB_GAP, TAB_PAD};
 use super::snapshots::{
@@ -455,4 +455,181 @@ fn 切到视野外的分页后该分页的芯片完整出现在可视区() {
         "切过去的分页应当完整可见，实际量到 {} 宽（{first}..{end}）",
         end - first + 1
     );
+}
+
+// ---- 以下为「标签长按/多步拖动换位」的真实回调端到端手势回归 ----
+// 与上面只锁回调参数的假回调用例不同：这里保留 install_callbacks 的真实
+// on_tab_move_requested，走完整 press → 多次 move → release（必要时注入中断），
+// 同时核对 layout.tabs、界面 tabs 模型与磁盘布局三者顺序一致。
+
+/// 第 `i` 个 UI 标签（0 为系统工具）当前在面板坐标系里的中心 x
+fn chip_center_x(app: &App, i: usize) -> f32 {
+    chip_panel_left(i, app.get_tab_strip_offset()) + TAB_CHIP_W / 2.0
+}
+
+/// 读当前 layout.tabs 的分页名（不含系统工具）
+fn layout_tab_names() -> Vec<String> {
+    super::dispatch(|st| st.layout.tabs.iter().map(|t| t.name.clone()).collect()).unwrap()
+}
+
+/// 读界面 tabs 模型的名字（含下标 0 的系统工具）
+fn ui_tab_names(app: &App) -> Vec<String> {
+    let model = app.get_tabs();
+    (0..model.row_count())
+        .map(|i| slint::Model::row_data(&model, i).unwrap().name.to_string())
+        .collect()
+}
+
+/// 读磁盘落盘的分页名（不含系统工具）
+fn persisted_tab_names(dir: &std::path::Path) -> Vec<String> {
+    icondock_core::storage::load_layout(dir)
+        .expect("读落盘布局不应失败")
+        .into_value()
+        .tabs
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
+}
+
+/// 分 steps 步把鼠标从 (x0, y) 挪到 (x1, y)，每步之间画一帧模拟真机渲染间隔
+fn drag_steps(windows: &PanelWindows, x0: f32, x1: f32, y: f32, steps: usize) {
+    for s in 1..=steps {
+        let x = x0 + (x1 - x0) * (s as f32 / steps as f32);
+        move_pointer(windows, x, y);
+        let _ = shot(windows);
+    }
+}
+
+fn assert_orders(app: &App, dir: &std::path::Path, expected_user: &[&str]) {
+    let expected_layout: Vec<String> = expected_user.iter().map(|s| s.to_string()).collect();
+    let mut expected_ui = vec!["系统工具".to_string()];
+    expected_ui.extend(expected_layout.iter().cloned());
+    assert_eq!(layout_tab_names(), expected_layout, "layout.tabs 顺序不符");
+    assert_eq!(ui_tab_names(app), expected_ui, "界面 tabs 模型顺序不符");
+    assert_eq!(
+        persisted_tab_names(dir),
+        expected_layout,
+        "落盘 tabs 顺序不符"
+    );
+    assert!(
+        !app.get_tab_drag_active(),
+        "松手后 tab-drag-active 必须为 false（拖动变淡与落点高亮都随它复位）"
+    );
+}
+
+#[test]
+fn 顶部标签多步拖动换位后三层顺序一致且松手复位() {
+    // 各子场景独立建面板，都从 [页1, 页2, 页3, 页4]（UI 下标 1..=4）出发
+    // 右移：第 1 个普通标签（UI 1，页1）拖到第 3 个普通标签中心（UI 3）
+    let (dir, app, windows) = build(4);
+    assert!(
+        strip_right(&app) > chip_center_x(&app, 4) + 10.0,
+        "搭建前提：最后一枚普通标签中心应在条带可视区内"
+    );
+    let from_x = chip_center_x(&app, 1);
+    let to_x = chip_center_x(&app, 3);
+    press(&windows, from_x);
+    // 模拟长按片刻再起步
+    let _ = shot(&windows);
+    drag_steps(&windows, from_x, to_x, CHIP_ROW_Y as f32, 10);
+    assert!(
+        app.get_tab_drag_active(),
+        "拖动超阈值后 tab-drag-active 应为 true"
+    );
+    release(&windows, to_x);
+    assert_orders(&app, dir.path(), &["页2", "页3", "页1", "页4"]);
+
+    // 左移多格：第 3 个普通标签（UI 3，页3）往左拖到第 1 个普通标签中心（UI 1）
+    let (dir, app, windows) = build(4);
+    let from_x = chip_center_x(&app, 3);
+    let to_x = chip_center_x(&app, 1);
+    press(&windows, from_x);
+    drag_steps(&windows, from_x, to_x, CHIP_ROW_Y as f32, 10);
+    assert!(
+        app.get_tab_drag_active(),
+        "左移超阈值后 tab-drag-active 应为 true"
+    );
+    release(&windows, to_x);
+    assert_orders(&app, dir.path(), &["页3", "页1", "页2", "页4"]);
+
+    // 拖到最末尾：页1（UI 1）拖到最后一枚用户标签（UI 4，页4）中心，页1 必须落在最后一格
+    let (dir, app, windows) = build(4);
+    let from_x = chip_center_x(&app, 1);
+    let to_x = chip_center_x(&app, 4);
+    press(&windows, from_x);
+    drag_steps(&windows, from_x, to_x, CHIP_ROW_Y as f32, 10);
+    release(&windows, to_x);
+    assert_orders(&app, dir.path(), &["页2", "页3", "页4", "页1"]);
+
+    // 拖到最后一枚芯片右缘内侧（靠近加号一侧）：页2（UI 2）同样落在最后一格
+    let (dir, app, windows) = build(4);
+    let from_x = chip_center_x(&app, 2);
+    let last_right = chip_panel_left(4, app.get_tab_strip_offset()) + TAB_CHIP_W - 4.0;
+    press(&windows, from_x);
+    drag_steps(&windows, from_x, last_right, CHIP_ROW_Y as f32, 10);
+    release(&windows, last_right);
+    assert_orders(&app, dir.path(), &["页1", "页3", "页4", "页2"]);
+}
+
+#[test]
+fn 系统工具标签固定第一不可拖且普通标签拖到它上面落在第一普通位() {
+    let (dir, app, windows) = build(4);
+    // 拖系统工具本身（UI 0）往右挪：根本不进入拖动态，顺序完全不变
+    let sys_x = chip_center_x(&app, 0);
+    press(&windows, sys_x);
+    drag_steps(
+        &windows,
+        sys_x,
+        chip_center_x(&app, 2),
+        CHIP_ROW_Y as f32,
+        6,
+    );
+    assert!(
+        !app.get_tab_drag_active(),
+        "系统工具标签固定不可拖，拖动它时不应进入 tab-drag-active"
+    );
+    release(&windows, chip_center_x(&app, 2));
+    assert_orders(&app, dir.path(), &["页1", "页2", "页3", "页4"]);
+
+    // 把页3（UI 3）拖到系统工具芯片中心（indicator 会算成 0）：应落在系统工具之后第一位
+    let from_x = chip_center_x(&app, 3);
+    press(&windows, from_x);
+    drag_steps(&windows, from_x, sys_x, CHIP_ROW_Y as f32, 8);
+    release(&windows, sys_x);
+    assert_orders(&app, dir.path(), &["页3", "页1", "页2", "页4"]);
+    assert_eq!(
+        app.get_current_tab(),
+        0,
+        "未点选标签时当前页不应因排序被改掉"
+    );
+}
+
+#[test]
+fn 标签拖动被系统取消后复位且不污染下一次单击() {
+    let (dir, app, windows) = build(4);
+    let from_x = chip_center_x(&app, 1);
+    let to_x = chip_center_x(&app, 2);
+
+    press(&windows, from_x);
+    drag_steps(&windows, from_x, to_x, CHIP_ROW_Y as f32, 8);
+    assert!(app.get_tab_drag_active(), "前提：中断前已进入标签拖动状态");
+
+    // 注入窗口指针离开（winit Exit → Slint TouchArea 收 Cancel 并释放 grab）
+    windows
+        .main
+        .dispatch_event(slint::platform::WindowEvent::PointerExited);
+    assert!(
+        !app.get_tab_drag_active(),
+        "拖动被 cancel 中断后 tab-drag-active 必须立即复位为 false"
+    );
+    release(&windows, to_x);
+    assert_orders(&app, dir.path(), &["页1", "页2", "页3", "页4"]);
+
+    // 推进时钟避免双击重命名干扰，然后做一次干净单击：应切到该页且绝不触发旧落点换位
+    let _ = shot(&windows);
+    let click_x = chip_center_x(&app, 1);
+    press(&windows, click_x);
+    release(&windows, click_x);
+    assert_eq!(app.get_current_tab(), 1, "干净单击应当切到所点的分页");
+    assert_orders(&app, dir.path(), &["页1", "页2", "页3", "页4"]);
 }

@@ -11,7 +11,7 @@ use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{LogicalPosition, Rgb8Pixel, SharedPixelBuffer};
 
 use super::snapshots::{
-    build_panel, count_pixels, install_platform, sample_layout_many, show_window, snapshot,
+    build_panel, count_pixels, install_platform, panel_shot, sample_layout_many, show_window,
     PANEL_HEIGHT, PANEL_WIDTH,
 };
 use icondock_core::model::{Settings, TabBarPos, Theme};
@@ -43,17 +43,75 @@ fn placeholder_pixels(buffer: &SharedPixelBuffer<Rgb8Pixel>) -> usize {
     count_pixels(buffer, 430, 12, 660, 44, is_text_dim)
 }
 
-/// 在面板坐标 (x, y) 处单击一次
-fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
-    let position = LogicalPosition::new(x, y);
+/// 把鼠标移到面板坐标 (x, y)（模拟真实鼠标移动过去时的悬停事件）
+fn move_pointer(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(x, y),
+    });
+}
+
+fn press_at(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     window.dispatch_event(WindowEvent::PointerPressed {
-        position,
+        position: LogicalPosition::new(x, y),
         button: PointerEventButton::Left,
     });
+}
+
+fn release_at(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     window.dispatch_event(WindowEvent::PointerReleased {
-        position,
+        position: LogicalPosition::new(x, y),
         button: PointerEventButton::Left,
     });
+}
+
+/// 在面板坐标 (x, y) 处单击一次：先移过去再按下松开（与真实鼠标一致，不含按下后的微动）
+fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    move_pointer(window, x, y);
+    press_at(window, x, y);
+    release_at(window, x, y);
+}
+
+/// 断言当前搜索栏已收回成图标：像素上输入框消失、放大镜回来，且焦点回到面板可继续打字搜索
+fn assert_collapsed_with_focus(app: &crate::App, window: &MinimalSoftwareWindow, name: &str) {
+    let shot = panel_shot(window, name, true);
+    assert_eq!(
+        field_pixels(&shot),
+        0,
+        "{name}: 单击空白后搜索栏应当收回，实际仍有 {} 个输入框底色像素",
+        field_pixels(&shot)
+    );
+    assert!(
+        icon_pixels(&shot) > 8,
+        "{name}: 收回后放大镜图标应当回到原位，实际 {} 个描边像素",
+        icon_pixels(&shot)
+    );
+    assert!(!app.get_search_open(), "{name}: 收回后展开状态应为假");
+    type_key(window, "a");
+    assert_eq!(
+        app.get_search_query(),
+        "a",
+        "{name}: 收回后焦点应回到面板，打字应进查询词"
+    );
+}
+
+/// 断言截图中搜索输入框已展开（底色像素 > 2000），返回截图供后续像素检查
+fn assert_open_shot(
+    window: &MinimalSoftwareWindow,
+    name: &str,
+) -> slint::SharedPixelBuffer<Rgb8Pixel> {
+    let shot = panel_shot(window, name, true);
+    let field = field_pixels(&shot);
+    assert!(
+        field > 2000,
+        "{name}: 搜索栏应当展开，实际 {field} 个输入框底色像素"
+    );
+    shot
+}
+
+/// 点击放大镜图标展开搜索，并断言展开像素条件
+fn open_by_icon(window: &MinimalSoftwareWindow, name: &str) {
+    click(window, ICON_CENTER.0, ICON_CENTER.1);
+    assert_open_shot(window, name);
 }
 
 /// 敲一个字符（不带修饰键）：焦点在输入框时进输入框，否则走面板的"打字即搜索"
@@ -97,13 +155,7 @@ fn 默认收起只留放大镜图标() {
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (_app, windows) = panel(dir.path());
 
-    let shot = snapshot(
-        &windows.main,
-        "search-collapsed",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let shot = panel_shot(&windows.main, "search-collapsed", true);
     let field = field_pixels(&shot);
     let icon = icon_pixels(&shot);
     assert_eq!(
@@ -124,13 +176,7 @@ fn 单击图标展开搜索栏且查询词仍可双向赋值() {
     let (app, windows) = panel(dir.path());
 
     click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
-    let shot = snapshot(
-        &windows.main,
-        "search-opened",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let shot = panel_shot(&windows.main, "search-opened", true);
     let field = field_pixels(&shot);
     assert!(
         field > 2000,
@@ -143,13 +189,7 @@ fn 单击图标展开搜索栏且查询词仍可双向赋值() {
     type_key(&windows.main, "a");
     assert_eq!(app.get_search_query(), "a", "展开后打字应当进到查询词里");
     // 状态 → 界面：查询词写回后输入框里的内容跟着变（占位文字消失）
-    let typed = snapshot(
-        &windows.main,
-        "search-typed-in-field",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let typed = panel_shot(&windows.main, "search-typed-in-field", true);
     let placeholder_after = placeholder_pixels(&typed);
     assert!(
         placeholder_after < placeholder_before,
@@ -170,19 +210,8 @@ fn 直接打字展开搜索栏() {
     windows
         .main
         .dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
-    let shot = snapshot(
-        &windows.main,
-        "search-typed",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    let field = field_pixels(&shot);
     assert_eq!(app.get_search_query(), "a", "打字应当进到查询词里");
-    assert!(
-        field > 2000,
-        "打字之后搜索栏应当展开，实际 {field} 个输入框底色像素"
-    );
+    assert_open_shot(&windows.main, "search-typed");
 }
 
 /// d. 设置气泡开过又关掉之后，打字即搜索照常可用。
@@ -206,18 +235,7 @@ fn 设置气泡开关后打字仍可用() {
         "a",
         "气泡关闭后打字应当仍进到查询词里（焦点不能落空）"
     );
-    let shot = snapshot(
-        &windows.main,
-        "search-after-popup",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&shot) > 2000,
-        "打字之后搜索栏应当展开，实际 {} 个输入框底色像素",
-        field_pixels(&shot)
-    );
+    assert_open_shot(&windows.main, "search-after-popup");
 }
 
 /// e. 有内容时保持展开：没人点过图标（搜索入口是收起的），只要查询词非空就得展开，
@@ -231,18 +249,7 @@ fn 有内容时保持展开() {
     app.set_search_query("wx".into());
     app.invoke_search_query_changed("wx".into());
     app.invoke_open_settings();
-    let shot = snapshot(
-        &windows.main,
-        "search-kept",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    let field = field_pixels(&shot);
-    assert!(
-        field > 2000,
-        "有内容时搜索栏必须保持展开，实际 {field} 个输入框底色像素"
-    );
+    assert_open_shot(&windows.main, "search-kept");
 }
 
 /// f. 焦点在输入框里时按 Esc（内容为空）：先收搜索栏，并把焦点还给面板的 Esc 处理域
@@ -252,19 +259,11 @@ fn 输入框里按退出键时收起搜索栏() {
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, windows) = panel(dir.path());
 
-    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
-    let opened = snapshot(
-        &windows.main,
-        "search-before-esc",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(field_pixels(&opened) > 2000, "单击图标后搜索栏应当先展开");
+    open_by_icon(&windows.main, "search-before-esc");
     windows.main.dispatch_event(WindowEvent::KeyPressed {
         text: slint::platform::Key::Escape.into(),
     });
-    let shot = snapshot(&windows.main, "search-esc", true, PANEL_WIDTH, PANEL_HEIGHT);
+    let shot = panel_shot(&windows.main, "search-esc", true);
     let field = field_pixels(&shot);
     assert_eq!(
         field, 0,
@@ -302,26 +301,9 @@ fn 单击面板空白处收回成图标() {
     // 只有 3 个条目：第一行以下整片都是空白
     let (app, windows) = panel_of(dir.path(), &super::test_support::layout_with(3));
 
-    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
-    let opened = snapshot(
-        &windows.main,
-        "search-before-blank",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&opened) > 2000,
-        "前置：单击图标后搜索栏应当先展开"
-    );
+    open_by_icon(&windows.main, "search-before-blank");
     click(&windows.main, 360.0, 300.0);
-    let shot = snapshot(
-        &windows.main,
-        "search-after-blank",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let shot = panel_shot(&windows.main, "search-after-blank", true);
     assert_eq!(field_pixels(&shot), 0, "单击空白处后搜索栏应当收回");
     assert!(icon_pixels(&shot) > 8, "收回后放大镜图标应当回到原位");
     // 焦点不能落空：收回后打字即搜索照旧可用
@@ -343,18 +325,7 @@ fn 有内容时单击空白处不收回() {
     app.set_search_query("x".into());
     app.invoke_search_query_changed("x".into());
     click(&windows.main, 406.0, 26.0);
-    let shot = snapshot(
-        &windows.main,
-        "search-blank-with-query",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&shot) > 2000,
-        "有内容时单击空白处不应收回，实际 {} 个输入框底色像素",
-        field_pixels(&shot)
-    );
+    assert_open_shot(&windows.main, "search-blank-with-query");
     assert_eq!(app.get_search_query(), "x");
     // 展开状态本身也不能被置假：否则用户清空内容的那一刻搜索栏会立刻消失
     assert!(
@@ -370,54 +341,27 @@ fn 单击条带空白处收回成图标() {
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, windows) = panel(dir.path());
 
-    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
-    let opened = snapshot(
-        &windows.main,
-        "search-before-strip",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&opened) > 2000,
-        "前置：单击图标后搜索栏应当先展开"
-    );
+    open_by_icon(&windows.main, "search-before-strip");
     // 搜索栏展开时输入框占 x 424..664，条带只剩 12..416；加号按钮在 360..396，
     // 它右边到条带末尾（416）这一小段才是条带空白
     click(&windows.main, 406.0, 26.0);
-    let shot = snapshot(
-        &windows.main,
-        "search-after-strip",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let shot = panel_shot(&windows.main, "search-after-strip", true);
     assert_eq!(field_pixels(&shot), 0, "单击条带空白处后搜索栏应当收回");
     type_key(&windows.main, "a");
     assert_eq!(app.get_search_query(), "a", "收回后打字应当仍进到查询词里");
 }
 
-/// k. 在条带上按住拖动再松手不是单击：条带平移了，搜索栏不该跟着收回
+/// k. 在条带空白上按住拖动再松手不是单击：搜索栏不该跟着收回。
+/// 展开后输入框占 x 424..664，条带空白在加号（360..396）右缘到条带末端（约 407）之间，不能点 500
 #[test]
 fn 拖动条带后松手不收回() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, windows) = panel(dir.path());
 
-    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
-    let opened = snapshot(
-        &windows.main,
-        "search-before-strip-drag",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&opened) > 2000,
-        "前置：单击图标后搜索栏应当先展开"
-    );
-    let position = LogicalPosition::new(500.0, 26.0);
-    let to = LogicalPosition::new(430.0, 26.0);
+    open_by_icon(&windows.main, "search-before-strip-drag");
+    let position = LogicalPosition::new(402.0, 26.0);
+    let to = LogicalPosition::new(340.0, 26.0);
     windows.main.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -429,17 +373,145 @@ fn 拖动条带后松手不收回() {
         position: to,
         button: PointerEventButton::Left,
     });
-    let shot = snapshot(
-        &windows.main,
-        "search-after-strip-drag",
-        true,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
-    assert!(
-        field_pixels(&shot) > 2000,
-        "拖动条带后松手不应收回搜索栏，实际 {} 个输入框底色像素",
-        field_pixels(&shot)
-    );
+    assert_open_shot(&windows.main, "search-after-strip-drag");
     assert_eq!(app.get_search_query(), "");
+}
+
+/// l. 鼠标从图标移向网格空白（产生悬停 move）后原地单击：空查询必须收回且焦点可打字。
+/// 同时覆盖网格不可滚动（3 条目）与可滚动（64 条目）。
+#[test]
+fn 鼠标移向网格空白悬停后再单击收回() {
+    install_platform();
+    for (label, layout) in [
+        ("grid3", super::test_support::layout_with(3)),
+        ("grid64", sample_layout_many(TabBarPos::Top, 64)),
+    ] {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (app, windows) = panel_of(dir.path(), &layout);
+        click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+        assert!(app.get_search_open(), "前置：点击放大镜后应当展开");
+
+        move_pointer(&windows.main, 360.0, 300.0);
+        press_at(&windows.main, 360.0, 300.0);
+        release_at(&windows.main, 360.0, 300.0);
+        assert_collapsed_with_focus(&app, &windows.main, label);
+    }
+}
+
+/// m. 按下与松开之间有 1px 抖动（低于滚动/窗口移动阈值）：仍算单击空白，应当收回
+#[test]
+fn 网格空白按下后微动一像素仍收回() {
+    install_platform();
+    for (label, layout) in [
+        ("grid3-jitter", super::test_support::layout_with(3)),
+        ("grid64-jitter", sample_layout_many(TabBarPos::Top, 64)),
+    ] {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (app, windows) = panel_of(dir.path(), &layout);
+        click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+
+        move_pointer(&windows.main, 360.0, 300.0);
+        press_at(&windows.main, 360.0, 300.0);
+        move_pointer(&windows.main, 361.0, 300.0);
+        release_at(&windows.main, 361.0, 300.0);
+        assert_collapsed_with_focus(&app, &windows.main, label);
+    }
+}
+
+/// n. 条带空白带微动单击：加号右侧到条带末端之间（402 → 404，仍在条带内）应当收回
+#[test]
+fn 条带空白按下后微动仍收回() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows) = panel(dir.path());
+    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+
+    move_pointer(&windows.main, 402.0, 26.0);
+    press_at(&windows.main, 402.0, 26.0);
+    move_pointer(&windows.main, 404.0, 26.0);
+    release_at(&windows.main, 404.0, 26.0);
+    assert_collapsed_with_focus(&app, &windows.main, "strip-jitter");
+}
+
+/// o. 顶部栏其它空白区域：搜索框与设置按钮间隙（668）、条带与输入框间隙（414）、左右内边距（6 / 714）
+/// 这些位置不在 tab-pan 内，原本落在顶层 WindowMoveArea 上点不动；单击同样应当收回
+#[test]
+fn 单击顶部栏其它空白区域收回() {
+    install_platform();
+    for (label, x) in [
+        ("gap-search-settings", 668.0),
+        ("gap-strip-search", 414.0),
+        ("top-pad-left", 6.0),
+        ("top-pad-right", 714.0),
+    ] {
+        let dir = tempfile::tempdir().expect("建临时目录不应失败");
+        let (app, windows) = panel(dir.path());
+        click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+
+        click(&windows.main, x, 26.0);
+        assert_collapsed_with_focus(&app, &windows.main, label);
+    }
+}
+
+/// p. 查询词非空时，带悬停 move 与微动的空白点击也不收回（点条带空白与网格搜索覆盖层都验证）
+#[test]
+fn 有内容时悬停微动点击空白不收回() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows) = panel(dir.path());
+    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+    app.set_search_query("wx".into());
+    app.invoke_search_query_changed("wx".into());
+
+    for (x, y) in [(406.0, 26.0), (360.0, 300.0)] {
+        move_pointer(&windows.main, x, y);
+        press_at(&windows.main, x, y);
+        move_pointer(&windows.main, x + 1.0, y);
+        release_at(&windows.main, x + 1.0, y);
+    }
+    assert_open_shot(&windows.main, "search-nonempty-blank-moved");
+    assert!(app.get_search_open(), "有内容时展开状态不能被置假");
+    assert_eq!(app.get_search_query(), "wx");
+}
+
+/// q. 真实按住拖动网格空白（分步移动超滚动阈值后松手）不应误收回搜索栏
+#[test]
+fn 按住拖动网格空白后松手不收回() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows) = panel(dir.path());
+    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+    assert!(app.get_search_open(), "前置：搜索栏应当已展开");
+
+    move_pointer(&windows.main, 360.0, 400.0);
+    press_at(&windows.main, 360.0, 400.0);
+    for y in [390.0, 380.0, 360.0, 320.0] {
+        move_pointer(&windows.main, 360.0, y);
+    }
+    release_at(&windows.main, 360.0, 320.0);
+
+    assert_open_shot(&windows.main, "search-after-grid-drag");
+    assert!(app.get_search_open(), "拖动松手后展开状态应保持为真");
+    assert_eq!(app.get_search_query(), "");
+}
+
+/// r. 顶部栏空白按住后一步移超窗口拖动阈值（外层 WindowMoveArea 直接拦截并发 cancel），
+/// 再拖回原点松手：手势已算拖动，不能误收回。
+/// 落点 (414,26) 在条带右缘与搜索框左缘之间的空白里，来回后松手仍落在同一空白上。
+#[test]
+fn 顶部栏空白按住拖出阈值再拖回松手不收回() {
+    install_platform();
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows) = panel(dir.path());
+    click(&windows.main, ICON_CENTER.0, ICON_CENTER.1);
+    assert!(app.get_search_open(), "前置：搜索栏应当已展开");
+
+    move_pointer(&windows.main, 414.0, 26.0);
+    press_at(&windows.main, 414.0, 26.0);
+    move_pointer(&windows.main, 414.0, 40.0);
+    move_pointer(&windows.main, 414.0, 26.0);
+    release_at(&windows.main, 414.0, 26.0);
+
+    assert_open_shot(&windows.main, "search-after-topbar-drag-back");
+    assert!(app.get_search_open(), "拖出阈值再拖回后展开状态应保持为真");
 }

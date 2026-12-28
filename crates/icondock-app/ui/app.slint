@@ -7,7 +7,7 @@
 
 import { EdgeHotzone } from "edge_zone.slint";
 import {
-    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch, ToolOption,
+    Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow, FamilySwatch,
     ThemedButton, PlusIcon, SearchIcon, TextInputField, MenuEntry, ContextMenu,
     SystemToolIcon, MenuIcon, ScrollBar,
 } from "common.slint";
@@ -61,6 +61,37 @@ component KeyHint inherits Rectangle {
     }
 }
 
+// 面板空白处收搜索用的触摸区：左键按下后位移超 6px（与标签/条目拖动阈值一致），或手势被外层
+// 滚动 / 移动窗口接管（cancel）都算拖动，松手不触发；未按键的悬停 move 不算（move 须 self.pressed）。
+component BlankCollapseArea inherits TouchArea {
+    callback blank-tap();
+    callback right-tap(length, length);
+    property <bool> drag-moved: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+            press-x = self.mouse-x;
+            press-y = self.mouse-y;
+            drag-moved = false;
+        }
+        if (e.kind == PointerEventKind.move && self.pressed
+                && (Math.abs(self.mouse-x - press-x) > 6px || Math.abs(self.mouse-y - press-y) > 6px)) {
+            drag-moved = true;
+        }
+        if (e.kind == PointerEventKind.cancel) {
+            drag-moved = true;
+        }
+        if (e.kind == PointerEventKind.up) {
+            if (e.button == PointerEventButton.left && !drag-moved) {
+                root.blank-tap();
+            } else if (e.button == PointerEventButton.right) {
+                root.right-tap(self.mouse-x, self.mouse-y);
+            }
+        }
+    }
+}
+
 // 标签栏里的一页，与选项芯片同一副样子：胶囊形、素底，当前页的边框是操作蓝的实线。
 // 尺寸、间距与起点由 Rust 侧下发（App 的 tab-* 属性），拖动排序的落点按它们换算
 component TabButton inherits Rectangle {
@@ -77,6 +108,7 @@ component TabButton inherits Rectangle {
     callback rename-tap(int);
     callback drag-update(int, length, length);
     callback drag-commit(int, int);
+    callback drag-cancelled();
 
     border-radius: 9999px;
     background: root.drag-target || ta.has-hover ? Theme.hover
@@ -96,6 +128,14 @@ component TabButton inherits Rectangle {
                 press-x = ta.mouse-x;
                 press-y = ta.mouse-y;
             }
+            if (e.kind == PointerEventKind.cancel) {
+                // 手势被外层接管或系统中断：TouchArea 已释放 grab，之后不会再发 up，
+                // 必须在这里复位，否则下次单击会误入上面的 drag-commit 分支误换位
+                if (dragging) {
+                    dragging = false;
+                    root.drag-cancelled();
+                }
+            }
             if (e.kind == PointerEventKind.up) {
                 if (e.button == PointerEventButton.right) {
                     dragging = false;
@@ -109,6 +149,9 @@ component TabButton inherits Rectangle {
             }
         }
         moved => {
+            if (root.is-system) {
+                return; // 系统工具固定第一，不进入拖动排序
+            }
             if (!dragging && Math.abs(ta.mouse-x - press-x) > 6px) {
                 dragging = true;
                 root.drag-update(root.index, root.x + ta.mouse-x, root.y + ta.mouse-y);
@@ -433,9 +476,6 @@ export component App inherits Window {
     // 单击面板空白处置真（内容为空时）；按 Esc（内容为空）或单击空白处收回；
     // 查询词非空时始终保持展开
     in-out property <bool> search-open;
-    // 搜索输入框当前是否持有键盘焦点（由输入框回报）。收回搜索栏前据此决定要不要
-    // 把焦点还给打字处理域
-    in-out property <bool> search-field-focused;
     in property <[SearchHit]> search-hits;
     in-out property <int> search-selected;
     // 菜单上下文（右键触发时 Rust 先设置，再同步弹出）
@@ -450,8 +490,8 @@ export component App inherits Window {
     // 内容区的尺寸：菜单放不下时要贴它的边
     property <length> content-w: root.width - (root.tab-bar-left ? root.tab-bar-w : 0px);
     property <length> content-h: root.height - (root.tab-bar-left ? 0px : root.tab-bar-h);
-    // 标签右键的目标是否系统工具分页（决定重命名/删除是否可用）
-    in property <bool> tab-is-system;
+    // 标签右键菜单的条目：由 Rust 在右键时按系统工具标签/普通标签生成
+    in property <[MenuEntry]> tab-menu-entries;
     // 弹出物文案
     in property <string> confirm-title;
     in property <string> confirm-message;
@@ -498,11 +538,8 @@ export component App inherits Window {
     callback settings-icon-size-changed(int);
     // 气泡打开时通知 Rust：点外面自动关掉的那条关闭路感知不到，重开即"上次录制已结束"
     callback settings-opened();
-    // 系统工具组的模型与切换（Rust 在打开气泡与切换时同步）
-    in property <[ToolOption]> settings-tools;
-    // 设置气泡的当前页：0 主题、1 配色、2 通用、3 工具
+    // 设置气泡的当前页：0 主题、1 配色、2 通用
     in-out property <int> settings-page;
-    callback settings-tool-toggled(string, bool);
     callback settings-hotkey-start();
     callback settings-hotkey-cancel();
     callback settings-hotkey-captured(string, bool, bool, bool, bool);
@@ -548,13 +585,11 @@ export component App inherits Window {
         rename-pop.show();
     }
     // 单击面板空白处：查询词为空时把搜索栏收回成图标。
-    // 输入框随收起被销毁，收回前先把键盘焦点交还给打字处理域，否则焦点落空、打字没反应；
-    // 焦点不在输入框里（正在重命名分页等）就不动，免得打断别的输入。
+    // 输入框随收起被销毁，收回前先把键盘焦点交还给打字处理域，否则焦点落空、打字没反应
+    // （焦点不在主窗口上时，如重命名弹窗，focus() 作用于各自窗口，不打断弹窗输入）。
     public function collapse-search() {
         if (root.search-query == "") {
-            if (root.search-field-focused) {
-                key-scope.focus();
-            }
+            key-scope.focus();
             root.search-open = false;
         }
     }
@@ -621,6 +656,7 @@ export component App inherits Window {
                         root.tab-drag-active = false;
                         root.tab-move-requested(i, to);
                     }
+                    drag-cancelled => { root.tab-drag-active = false; }
                 }
                 // 新建分页
                 Rectangle {
@@ -667,7 +703,14 @@ export component App inherits Window {
             width: parent.width;
             height: root.tab-bar-h;
 
-            WindowMoveArea {}
+            WindowMoveArea {
+                // 条带外的顶部栏空白（间隙、内边距）：拖动移动窗口，单击收搜索
+                BlankCollapseArea {
+                    width: 100%;
+                    height: 100%;
+                    blank-tap => { root.collapse-search(); }
+                }
+            }
             HorizontalLayout {
                 padding-left: root.tab-pad;
                 padding-right: root.tab-pad;
@@ -727,29 +770,12 @@ export component App inherits Window {
                         // 点击与拖动）：拖动交给 WindowMoveArea 移动窗口，单击收搜索、
                         // 滚轮平移留给 TouchArea
                         WindowMoveArea {
-                            tab-pan := TouchArea {
+                            tab-pan := BlankCollapseArea {
                                 x: 0;
                                 y: 0;
                                 width: 100%;
                                 height: 100%;
-                                property <bool> drag-moved: false;
-                                // 只认按下与放手：移动事件也会走这个回调，带 kind: move
-                                pointer-event(e) => {
-                                    if (e.kind == PointerEventKind.down) {
-                                        drag-moved = false;
-                                    }
-                                    if (e.kind == PointerEventKind.move) {
-                                        drag-moved = true;
-                                    }
-                                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                                        // 单击条带空白（没有拖动）：查询词为空时把搜索栏收回成图标
-                                        if (e.kind == PointerEventKind.up
-                                                && e.button == PointerEventButton.left
-                                                && !drag-moved) {
-                                            root.collapse-search();
-                                        }
-                                    }
-                                }
+                                blank-tap => { root.collapse-search(); }
                                 scroll-event(e) => {
                                     root.tab-strip-offset = Math.clamp(
                                         root.tab-strip-offset - e.delta-y + e.delta-x,
@@ -795,6 +821,7 @@ export component App inherits Window {
                                 root.tab-drag-active = false;
                                 root.tab-move-requested(i, to);
                             }
+                            drag-cancelled => { root.tab-drag-active = false; }
                         }
                         // 新建分页：跟在最后一个标签后面，随标签一起滚动
                         Rectangle {
@@ -845,7 +872,6 @@ export component App inherits Window {
                         placeholder: "搜工具、条目、网址";
                         text <=> root.search-query;
                         edited(t) => { root.search-query-changed(t); }
-                        changed has-focus => { root.search-field-focused = self.has-focus; }
                     }
                 }
                 if !root.search-open && root.search-query == "": Rectangle {
@@ -949,17 +975,13 @@ export component App inherits Window {
                 ];
                 picked(act) => { root.menu-action(act); }
             }
-            // 标签右键菜单
+            // 标签右键菜单：普通标签保持「重命名/删除/添加/新建分页」即点即关；
+            // 系统工具标签不放重命名/删除，改列 15 个工具勾选项（动作 31..=45，点中不收菜单）
             tab-menu := ContextMenu {
                 x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
                 y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
-                entries: [
-                    { title: "重命名", action: 13, enabled: !root.tab-is-system, checked: false, line: false },
-                    { title: "删除", action: 14, enabled: !root.tab-is-system, checked: false, line: false },
-                    { title: "", action: 0, enabled: false, checked: false, line: true },
-                    { title: "添加", action: 11, enabled: true, checked: false, line: false },
-                    { title: "新建分页", action: 12, enabled: true, checked: false, line: false },
-                ];
+                keep-open-from: 31;
+                entries: root.tab-menu-entries;
                 picked(act) => { root.menu-action(act); }
             }
 
@@ -989,28 +1011,15 @@ export component App inherits Window {
                     width: flick.width;
                     height: flick.content-height;
 
-                    // 空白区域（行之外）：右键弹空白菜单
-                    blank-touch := TouchArea {
+                    // 空白区域（行之外）：左键单击收搜索（拖动滚动网格后松手不收），右键弹空白菜单
+                    blank-touch := BlankCollapseArea {
                         width: 100%;
                         height: 100%;
-                        // 按下之后移动过就不算单击（拖动滚动网格时松手不该收起搜索栏）
-                        property <bool> drag-moved: false;
-                        pointer-event(e) => {
-                            if (e.kind == PointerEventKind.down) {
-                                drag-moved = false;
-                            }
-                            if (e.kind == PointerEventKind.move) {
-                                drag-moved = true;
-                            }
-                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
-                                root.menu-x = blank-touch.mouse-x;
-                                root.menu-y = blank-touch.mouse-y - flick.content-y;
-                                blank-menu.show();
-                            }
-                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left
-                                    && !drag-moved) {
-                                root.collapse-search();
-                            }
+                        blank-tap => { root.collapse-search(); }
+                        right-tap(x, y) => {
+                            root.menu-x = x;
+                            root.menu-y = y - flick.content-y;
+                            blank-menu.show();
                         }
                     }
 
@@ -1243,7 +1252,6 @@ export component App inherits Window {
         tray-icon <=> root.settings-tray-icon;
         hide-icons <=> root.settings-hide-icons;
         icon-size: root.icon-size;
-        tools: root.settings-tools;
         hotkey-recording <=> root.settings-hotkey-recording;
         hotkey-display <=> root.settings-hotkey-display;
         hotkey-status <=> root.settings-hotkey-status;
@@ -1253,7 +1261,6 @@ export component App inherits Window {
         tray-icon-toggled(on) => { root.settings-tray-icon-changed(on); }
         hide-icons-toggled(on) => { root.settings-hide-icons-changed(on); }
         icon-size-picked(size) => { root.settings-icon-size-changed(size); }
-        tool-toggled(key, on) => { root.settings-tool-toggled(key, on); }
         hotkey-start => { root.settings-hotkey-start(); }
         hotkey-cancel => { root.settings-hotkey-cancel(); }
         hotkey-captured(text, ctrl, alt, shift, win) => {
@@ -1282,8 +1289,10 @@ export component App inherits Window {
         cancelled => { root.rename-cancelled(); }
     }
 
-    // Esc 处理域：铺满窗口。鼠标事件放行（EventIgnored），不挡标签栏拖动
+    // Esc 处理域：铺满窗口。鼠标事件放行（EventIgnored），不挡标签栏拖动；
+    // 关掉 focus-on-click：否则空白处按下会先被本层吞掉并抢焦点，下层空白触摸区收不到 down
     key-scope := FocusScope {
+        focus-on-click: false;
         width: 100%;
         height: 100%;
 
