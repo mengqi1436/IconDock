@@ -74,6 +74,7 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - 权威说明在 `docs/DESIGN.md` 9.1–9.4。安装脚本 `installer/IconDock.iss`（Inno Setup 6.7.1，UTF-8 带 BOM），版本号由 CI 从根 `Cargo.toml` 提取后经 `/DAppVersion=` 传入；`AppId` GUID 固定不可改。中文语言文件用仓库自带的 `installer/ChineseSimplified.isl`。
 - 向导为亮色 Apple 风格，页序只有首页、进度页、完成页：安装目录与「开机自启 / 桌面快捷方式」复选框都在首页自建控件里（`DisableDirPage=yes`、无 `[Tasks]`、`DisableReadyPage=yes`）。自建控件的状态读取与静默安装分支要小心：静默安装不创建控件、会模拟点击 Next，而 `NextButtonClick` 返回 False 会直接中止安装。皮肤背景图 250% 档尺寸按 6.7.1 实际图像区（`bg-250.png` 1630×1181、`brand-250.png` 551×1055），官方文档表里的尺寸是错的。
 - **本机未装 ISCC**：安装脚本只有推标签后的 Release CI 会真正编译验证，改 `iss`（尤其 `[Code]` 新增 external 函数、页序、自建控件）后要在真机看一次交互与静默安装。改完同步更新 `docs/DESIGN.md` 9.1。
+- **Inno Pascal Script 的类名与方法要照文档写**（2026-12-29 发 v0.0.1 时连踩三次；ISCC 只报第一个错误就停，本机无 ISCC 只能在推标签后由 Release CI 暴露）：标签是 `TNewStaticText`、按钮是 `TNewButton`、复选框是 `TNewCheckBox`、编辑框是 `TEdit`——Delphi 的 `TLabel` / `TButton` 与 `TNewLabel` 在 Inno 里都不存在；不支持 `SetFocus`；`BrowseForFolder` 是三参数 `(Prompt, var Directory, Reserved: Boolean)`。改完 `[Code]` 直接推标签验证最快（编译错误几十秒就暴露，失败就 `git push origin :refs/tags/<标签>` 加 `git tag -d` 重来），不必先等 CI 绿。
 - 分发与更新只发安装包（Release 四件套：`IconDock-Setup-<版本>.exe`、`SHA256SUMS`、`latest.json`、`latest.sig`，不发裸 exe）。客户端每 15 分钟读 `main` 分支 `update/latest.json` 的 raw 链接，先验 ed25519 签名（原始字节验签通过才解析）再比版本，下载安装包校验 SHA-256 后以 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=...` 静默重装并退出，靠安装器关闭旧实例、覆盖安装并拉起新版（安装器在 `[Run]` 前会等单实例锁 `Local\IconDock.SingleInstance` 释放）。Release 成功后 bot 会把 `update/` 两个文件提交回 main（`[skip ci]`）。
 
 ## 提交
