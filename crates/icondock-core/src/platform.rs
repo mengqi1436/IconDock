@@ -391,13 +391,11 @@ mod tests {
 
     #[test]
     fn monitor_rules_catch_a_zero_width_and_a_zero_height_separately() {
-        let zero_width = monitor_violations(&[monitor(0, 1080, 1.0, true)]);
-        assert_eq!(zero_width.len(), 1, "{zero_width:?}");
-        assert!(zero_width[0].contains("宽高要为正"));
-
-        let zero_height = monitor_violations(&[monitor(1920, 0, 1.0, true)]);
-        assert_eq!(zero_height.len(), 1, "{zero_height:?}");
-        assert!(zero_height[0].contains("宽高要为正"));
+        for (w, h) in [(0, 1080), (1920, 0)] {
+            let problems = monitor_violations(&[monitor(w, h, 1.0, true)]);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].contains("宽高要为正"));
+        }
     }
 
     #[test]
@@ -438,32 +436,27 @@ mod tests {
 
     #[test]
     fn data_dir_rules_catch_each_equal_pair() {
-        let same = "data_dirs 的三个目录不该相同";
-        assert_eq!(
-            data_dir_violations(&dirs("C:\\a", "C:\\a", "C:\\c")),
-            [same]
-        );
-        assert_eq!(
-            data_dir_violations(&dirs("C:\\a", "C:\\b", "C:\\b")),
-            [same]
-        );
-        assert_eq!(
-            data_dir_violations(&dirs("C:\\a", "C:\\b", "C:\\a")),
-            [same]
-        );
+        for (a, b, c) in [
+            ("C:\\a", "C:\\a", "C:\\c"),
+            ("C:\\a", "C:\\b", "C:\\b"),
+            ("C:\\a", "C:\\b", "C:\\a"),
+        ] {
+            assert_eq!(
+                data_dir_violations(&dirs(a, b, c)),
+                ["data_dirs 的三个目录不该相同"]
+            );
+        }
     }
 
     #[test]
     fn data_dir_rules_name_the_empty_directory() {
         // 另两个目录保持不同，免得顺带触发"目录相同"的规则
-        assert_eq!(
-            data_dir_violations(&dirs("", "C:\\b", "C:\\c")),
-            ["data_dirs 的 config 目录不该是空的"]
-        );
-        assert_eq!(
-            data_dir_violations(&dirs("C:\\a", "C:\\b", "")),
-            ["data_dirs 的 logs 目录不该是空的"]
-        );
+        for (a, b, c, msg) in [
+            ("", "C:\\b", "C:\\c", "data_dirs 的 config 目录不该是空的"),
+            ("C:\\a", "C:\\b", "", "data_dirs 的 logs 目录不该是空的"),
+        ] {
+            assert_eq!(data_dir_violations(&dirs(a, b, c)), [msg]);
+        }
     }
 
     #[test]

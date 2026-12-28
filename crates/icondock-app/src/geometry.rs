@@ -326,91 +326,70 @@ mod tests {
     }
 
     #[test]
-    fn first_placement_centers_on_the_monitor() {
-        let position = placement(&primary_1080p(), None, DEFAULT_LOGICAL_SIZE);
-        // (1920-720)/2 = 600，(1080-520)/2 = 280
-        assert_eq!(position, Point { x: 600, y: 280 });
-    }
-
-    #[test]
-    fn remembered_position_is_used_when_it_fits() {
-        let bounds = primary_1080p().bounds;
-        let memory = PanelGeometry {
-            monitor_bounds: bounds,
-            rel_x: 0.25,
-            rel_y: 0.2,
+    fn placement_center_memory_and_monitor_cases() {
+        let memory_on = |monitor: Monitor, rel_x: f64, rel_y: f64| PanelGeometry {
+            monitor_bounds: monitor.bounds,
+            rel_x,
+            rel_y,
             width: 720.0,
             height: 520.0,
         };
-        let position = placement(
-            &primary_1080p(),
-            Some(&memory),
-            LogicalSize::new(720.0, 520.0),
-        );
-        assert_eq!(position, Point { x: 480, y: 216 });
-    }
-
-    #[test]
-    fn remembered_position_on_a_different_monitor_layout_is_discarded() {
-        // 记忆锚定在 1920x1080，现在显示器变成了 2560x1440：整条作废，回居中
-        let memory = PanelGeometry {
-            monitor_bounds: Rect {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            rel_x: 0.9,
-            rel_y: 0.9,
-            width: 720.0,
-            height: 520.0,
-        };
+        let primary = primary_1080p();
         let wide = monitor(0, 0, 2560, 1440, 1.0, true);
-        let position = placement(&wide, Some(&memory), DEFAULT_LOGICAL_SIZE);
-        assert_eq!(
-            position,
-            Point {
-                x: (2560 - 720) / 2,
-                y: (1440 - 520) / 2
-            }
-        );
-    }
-
-    #[test]
-    fn out_of_bounds_memory_falls_back_to_center() {
-        // rel_x=0.9 把面板左上角放到 1728，720 宽的面板会伸出 1920 宽的屏幕右边
-        let memory = PanelGeometry {
-            monitor_bounds: primary_1080p().bounds,
-            rel_x: 0.9,
-            rel_y: 0.1,
-            width: 720.0,
-            height: 520.0,
-        };
-        let position = placement(&primary_1080p(), Some(&memory), DEFAULT_LOGICAL_SIZE);
-        assert_eq!(position, Point { x: 600, y: 280 });
-    }
-
-    #[test]
-    fn secondary_monitor_on_the_left_uses_negative_coordinates() {
-        // 副屏在主屏左边：x 从 -1920 开始
         let left = monitor(-1920, 0, 1920, 1080, 1.0, false);
-        let position = placement(&left, None, DEFAULT_LOGICAL_SIZE);
-        assert_eq!(
-            position,
-            Point {
-                x: -1920 + 600,
-                y: 280
-            }
-        );
-        assert!(position.x < 0);
-    }
-
-    #[test]
-    fn scale_factor_150_percent_scales_the_physical_size() {
         let scaled = monitor(0, 0, 2880, 1620, 1.5, true);
-        let position = placement(&scaled, None, DEFAULT_LOGICAL_SIZE);
-        // 物理尺寸 720*1.5=1080，(2880-1080)/2 = 900；(1620-780)/2 = 420
-        assert_eq!(position, Point { x: 900, y: 420 });
+        // (名称, 显示器, 记忆位置, 期望坐标, 是否额外断言负 x)
+        let cases = [
+            ("首次居中", primary, None, Point { x: 600, y: 280 }, false),
+            (
+                "记忆位置适配时采用",
+                primary,
+                Some(memory_on(primary, 0.25, 0.2)),
+                Point { x: 480, y: 216 },
+                false,
+            ),
+            (
+                "换显示器分辨率后记忆作废回居中",
+                wide,
+                Some(memory_on(primary, 0.9, 0.9)),
+                Point {
+                    x: (2560 - 720) / 2,
+                    y: (1440 - 520) / 2,
+                },
+                false,
+            ),
+            (
+                "记忆越界回居中",
+                primary,
+                Some(memory_on(primary, 0.9, 0.1)),
+                Point { x: 600, y: 280 },
+                false,
+            ),
+            (
+                "主屏左侧副屏负坐标",
+                left,
+                None,
+                Point {
+                    x: -1920 + 600,
+                    y: 280,
+                },
+                true,
+            ),
+            (
+                "150% 缩放物理尺寸",
+                scaled,
+                None,
+                Point { x: 900, y: 420 },
+                false,
+            ),
+        ];
+        for (name, mon, memory, expected, check_negative) in cases {
+            let position = placement(&mon, memory.as_ref(), DEFAULT_LOGICAL_SIZE);
+            assert_eq!(position, expected, "{name}");
+            if check_negative {
+                assert!(position.x < 0, "{name}: 坐标应为负");
+            }
+        }
     }
 
     #[test]

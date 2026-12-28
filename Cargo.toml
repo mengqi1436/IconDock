@@ -18,7 +18,7 @@ publish = false
 unused_dependencies = "allow"
 unused_workspace_dependencies = "allow"
 
-# 版本集中在这里。写法都来自 docs/verification 下各探针实际编译通过的声明
+# 版本集中在这里。写法都来自早期技术验证探针实际编译通过的声明
 [workspace.dependencies]
 icondock-core = { path = "crates/icondock-core" }
 icondock-platform = { path = "crates/icondock-platform" }

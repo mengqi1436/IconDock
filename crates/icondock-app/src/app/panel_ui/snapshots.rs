@@ -294,7 +294,7 @@ pub(super) fn wait_for_launch(platform: &FakePlatform) -> LaunchRequest {
 /// 这一条就不给图标，用来看占位的样子。
 /// 网格、搜索结果、添加窗口三处的条目都要覆盖：图标到达后的分发看的是条目标识，
 /// 但前提是缓存里有它那把钥匙（带各自的图标变体）
-fn fill_icons(skip: &[&str]) {
+pub(super) fn fill_icons(skip: &[&str]) {
     fill_icons_with(skip, |_, size, i| Some(rounded_icon(size, i)));
 }
 
@@ -469,6 +469,15 @@ pub(super) const PROPS_HEIGHT: u32 = 396;
 ///
 /// 渲染用的是带透明通道的画布，画完再合成到一层背景上。背景取 Mica 的大致亮度
 /// （真实颜色随壁纸变化，这里只求观感接近），四周再留一圈桌面色，圆角和边框才看得出。
+/// 面板主窗口固定尺寸的快照（等价于 snapshot(..., PANEL_WIDTH, PANEL_HEIGHT)）。
+pub(super) fn panel_shot(
+    window: &MinimalSoftwareWindow,
+    name: &str,
+    light: bool,
+) -> SharedPixelBuffer<Rgb8Pixel> {
+    snapshot(window, name, light, PANEL_WIDTH, PANEL_HEIGHT)
+}
+
 pub(super) fn snapshot(
     window: &MinimalSoftwareWindow,
     name: &str,
@@ -596,7 +605,7 @@ fn luma(rgb: [u8; 3]) -> f32 {
 
 /// 强调蓝。设置气泡里只有勾选框、打开的开关与色卡圆点是蓝的，
 /// 数它就能分清气泡停在哪一页
-fn is_accent(p: Rgb8Pixel) -> bool {
+pub(super) fn is_accent(p: Rgb8Pixel) -> bool {
     let (r, g, b) = (p.r as i32, p.g as i32, p.b as i32);
     b > r + 60 && b > g + 20
 }
@@ -621,19 +630,9 @@ fn count_toward_ink(
     })
 }
 
-/// 工具页第一个勾选框内部（面板坐标 x 396..413、y 195..212，去掉圆角边缘一圈）朝勾号色
-/// 一侧的像素数。只看框内：框外的气泡底也朝着勾号色那一侧，数进来看不出勾号在不在
-fn check_mark_pixels(
-    shot: &SharedPixelBuffer<Rgb8Pixel>,
-    tokens: &icondock_core::model::ThemeTokens,
-) -> usize {
-    count_toward_ink(shot, tokens, 397, 196, 413, 212)
-}
-
 /// 蓝块的包围盒里的纯白像素：开关的圆点、勾选框的勾号都画在蓝块里面；
-/// 配色页的色点是实心蓝圆点，它的包围盒里没有白。数它把通用页一个开关
-/// 工具页九个勾选框与配色页分开。圆点在开关右端，右边只剩两像素蓝轨，
-/// 所以不按两侧夹蓝判，按落在蓝块范围里判
+/// 配色页的色点是实心蓝圆点，它的包围盒里没有白。数它把通用页的开关与配色页分开。
+/// 圆点在开关右端，右边只剩两像素蓝轨，所以不按两侧夹蓝判，按落在蓝块范围里判
 fn count_white_in_accent(
     buffer: &SharedPixelBuffer<Rgb8Pixel>,
     x0: u32,
@@ -719,6 +718,15 @@ fn assert_tab_bar_on_left(buffer: &SharedPixelBuffer<Rgb8Pixel>) {
     );
 }
 
+/// 用默认样例扫描结果搭一个主窗口面板并显示，在闭包里跑场景。
+/// 临时目录在闭包返回前一直存活，闭包内所有断言与截图顺序与原先的外壳块一致。
+fn with_sample_panel(layout: &Layout, settings: &Settings, body: impl FnOnce(&App, &PanelWindows)) {
+    let dir = tempfile::tempdir().expect("建临时目录不应失败");
+    let (app, windows, _) = build_panel(dir.path(), layout, settings, &sample_scan());
+    show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
+    body(&app, &windows);
+}
+
 #[test]
 fn render_panel_snapshots() {
     install_platform();
@@ -726,312 +734,184 @@ fn render_panel_snapshots() {
     // 场景一：深色外观。顶部标签栏、图标 64，依次看系统工具分页与两个用户分页。
     // "浏览器"故意不给图标，连同失效的那一条一起看占位与角标。
     // 主题显式深色：默认设置是跟随系统，快照平台返回的是浅色偏好（见场景七）
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: icondock_core::model::Theme::Dark,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        let shot = snapshot(
-            &windows.main,
-            "01-system-tab-top-64",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_tab_bar_on_top(&shot);
-        assert_no_tab_bar_in_middle(&shot);
-        select_tab(&app, 1, &["cmd.exe", "gone"]);
-        let shot = snapshot(
-            &windows.main,
-            "02-user-tab-top-64",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        // 切到"常用"之后，选中芯片的填充底应当在第二个芯片上。只数芯片顶部没有文字的
-        // 那条（y 8 到 16）：文字抗锯齿的边缘亮度正好落在填充的判定带里，会冒充残留
-        assert!(
-            count_active_tab_fill(&shot, 0, 120, 8, 16) < 20,
-            "切走之后，第一个标签上不该还留着当前页的填充底"
-        );
-        assert!(
-            count_active_tab_fill(&shot, 126, 238, 8, 16) > 300,
-            "切过去之后，第二个标签上应当有当前页的填充底"
-        );
-        assert_tab_bar_on_top(&shot);
-        select_tab(&app, 2, &["gone"]);
-        snapshot(
-            &windows.main,
-            "03-small-tab-top-64",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
+        },
+        |app, windows| {
+            let shot = panel_shot(&windows.main, "01-system-tab-top-64", false);
+            assert_tab_bar_on_top(&shot);
+            assert_no_tab_bar_in_middle(&shot);
+            select_tab(app, 1, &["cmd.exe", "gone"]);
+            let shot = panel_shot(&windows.main, "02-user-tab-top-64", false);
+            // 切到"常用"之后，选中芯片的填充底应当在第二个芯片上。只数芯片顶部没有文字的
+            // 那条（y 8 到 16）：文字抗锯齿的边缘亮度正好落在填充的判定带里，会冒充残留
+            assert!(
+                count_active_tab_fill(&shot, 0, 120, 8, 16) < 20,
+                "切走之后，第一个标签上不该还留着当前页的填充底"
+            );
+            assert!(
+                count_active_tab_fill(&shot, 126, 238, 8, 16) > 300,
+                "切过去之后，第二个标签上应当有当前页的填充底"
+            );
+            assert_tab_bar_on_top(&shot);
+            select_tab(app, 2, &["gone"]);
+            panel_shot(&windows.main, "03-small-tab-top-64", false);
 
-        // 搜索覆盖层：用拼音首字母搜
-        app.set_search_query("wx".into());
-        app.invoke_search_query_changed("wx".into());
-        fill_icons(&["wechat old"]);
-        let hits = app.get_search_hits().row_count();
-        assert!(hits >= 3, "搜索 wx 应当命中多条，实际 {hits} 条");
-        snapshot(
-            &windows.main,
-            "04-search-overlay",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-    }
+            // 搜索覆盖层：用拼音首字母搜
+            app.set_search_query("wx".into());
+            app.invoke_search_query_changed("wx".into());
+            fill_icons(&["wechat old"]);
+            let hits = app.get_search_hits().row_count();
+            assert!(hits >= 3, "搜索 wx 应当命中多条，实际 {hits} 条");
+            panel_shot(&windows.main, "04-search-overlay", false);
+        },
+    );
 
     // 场景二：左侧标签栏，图标 96
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Left, 96),
+        &Settings {
             icon_size: 96,
             tab_bar: TabBarPos::Left,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Left, 96),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        select_tab(&app, 1, &[]);
-        let shot = snapshot(
-            &windows.main,
-            "05-user-tab-left-96",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_tab_bar_on_left(&shot);
-    }
+        },
+        |app, windows| {
+            select_tab(app, 1, &[]);
+            let shot = panel_shot(&windows.main, "05-user-tab-left-96", false);
+            assert_tab_bar_on_left(&shot);
+        },
+    );
 
     // 场景三：浅色主题，连同搜索覆盖层
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: Theme::Light,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        select_tab(&app, 1, &["gone"]);
-        snapshot(
-            &windows.main,
-            "06-user-tab-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
+        },
+        |app, windows| {
+            select_tab(app, 1, &["gone"]);
+            panel_shot(&windows.main, "06-user-tab-light", true);
 
-        app.set_search_query("wx".into());
-        app.invoke_search_query_changed("wx".into());
-        fill_icons(&[]);
-        snapshot(
-            &windows.main,
-            "07-search-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-    }
+            app.set_search_query("wx".into());
+            app.invoke_search_query_changed("wx".into());
+            fill_icons(&[]);
+            panel_shot(&windows.main, "07-search-light", true);
+        },
+    );
 
     // 场景三B：跟随系统的默认外观。快照平台的假系统偏好是浅色，
     // 所以跟随系统在这里渲染为浅色（深色由场景一的显式深色覆盖）
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let (_app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &Settings::default(),
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        let shot = snapshot(
-            &windows.main,
-            "14-default-system-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_tab_bar_on_top(&shot);
-        assert_no_tab_bar_in_middle(&shot);
-    }
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings::default(),
+        |_, windows| {
+            let shot = panel_shot(&windows.main, "14-default-system-light", true);
+            assert_tab_bar_on_top(&shot);
+            assert_no_tab_bar_in_middle(&shot);
+        },
+    );
 
     // 场景三C：设置覆盖层（右上角三横线）。浅色。主题行里"跟随系统"选中芯片的
     // 中性填充落在探针的亮度差带里
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: Theme::Light,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        app.invoke_open_settings();
-        app.set_settings_theme(0);
-        app.set_settings_autostart(true);
-        app.set_settings_hide_icons(false);
-        advance_clock();
-        let shot = snapshot(
-            &windows.main,
-            "15-settings-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        // 气泡 336 宽，高取 min(376, 面板高 - 标签栏 - 16)：默认 720x520 面板下高 376，挂在标签栏
-        // 下方 8（面板坐标 x 376..712、y 60..436）。(536,88) 是气泡内 (160,28)，标题行里标题与
-        // 关闭按钮之间的空白；(100,460) 在气泡下边界之外，仍是面板底（气泡没盖全窗）
-        let in_pop = pixel_at(&shot, 536, 88);
-        assert!(
-            in_pop.r >= 252 && in_pop.g >= 252 && in_pop.b >= 252,
-            "设置气泡的卡片底应当出现在右上角，实际 ({},{},{})",
-            in_pop.r,
-            in_pop.g,
-            in_pop.b
-        );
-        let below = pixel_at(&shot, 100, 460);
-        assert!(
-            below.r < 250,
-            "设置气泡只是右上角的小卡片，左下方应当还是面板底，实际 ({},{},{})",
-            below.r,
-            below.g,
-            below.b
-        );
-        // 另外三页各出一张：页码由 Rust 写入，四页叠在内容区的同一位置。
-        // 气泡里只有勾选框、开关打开态与色卡的强调色点用到蓝，数蓝像素就能分清停在哪一页：
-        // 主题页没有蓝，配色页十二张卡各一个强调色点，通用页两个开关，工具页九个勾选框
-        let accent =
-            |shot: &SharedPixelBuffer<Rgb8Pixel>| count_pixels(shot, 376, 60, 712, 436, is_accent);
-        let theme_page = accent(&shot);
-        assert!(
-            theme_page < 20,
-            "主题页不该有蓝，实际 {theme_page} 个蓝像素"
-        );
-        app.set_settings_page(1);
-        let palette = snapshot(
-            &windows.main,
-            "17-settings-palette-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        let palette_accent = accent(&palette);
-        let palette_white = count_white_in_accent(&palette, 376, 60, 712, 436);
-        assert!(
+        },
+        |app, windows| {
+            app.invoke_open_settings();
+            app.set_settings_theme(0);
+            app.set_settings_autostart(true);
+            app.set_settings_hide_icons(false);
+            advance_clock();
+            let shot = panel_shot(&windows.main, "15-settings-light", true);
+            // 气泡 336 宽，高取 min(376, 面板高 - 标签栏 - 16)：默认 720x520 面板下高 376，挂在标签栏
+            // 下方 8（面板坐标 x 376..712、y 60..436）。(536,88) 是气泡内 (160,28)，标题行里标题与
+            // 关闭按钮之间的空白；(100,460) 在气泡下边界之外，仍是面板底（气泡没盖全窗）
+            let in_pop = pixel_at(&shot, 536, 88);
+            assert!(
+                in_pop.r >= 252 && in_pop.g >= 252 && in_pop.b >= 252,
+                "设置气泡的卡片底应当出现在右上角，实际 ({},{},{})",
+                in_pop.r,
+                in_pop.g,
+                in_pop.b
+            );
+            let below = pixel_at(&shot, 100, 460);
+            assert!(
+                below.r < 250,
+                "设置气泡只是右上角的小卡片，左下方应当还是面板底，实际 ({},{},{})",
+                below.r,
+                below.g,
+                below.b
+            );
+            // 另外两页各出一张：页码由 Rust 写入，三页叠在内容区的同一位置。
+            // 气泡里只有开关打开态与色卡的强调色点用到蓝，数蓝像素就能分清停在哪一页：
+            // 主题页没有蓝，配色页十二张卡各一个强调色点，通用页两个开关
+            let accent = |shot: &SharedPixelBuffer<Rgb8Pixel>| {
+                count_pixels(shot, 376, 60, 712, 436, is_accent)
+            };
+            let theme_page = accent(&shot);
+            assert!(
+                theme_page < 20,
+                "主题页不该有蓝，实际 {theme_page} 个蓝像素"
+            );
+            app.set_settings_page(1);
+            let palette = panel_shot(&windows.main, "17-settings-palette-light", true);
+            let palette_accent = accent(&palette);
+            let palette_white = count_white_in_accent(&palette, 376, 60, 712, 436);
+            assert!(
             palette_accent >= 20 && palette_white == 0,
             "配色页有蓝色强调点但没有蓝底白点（那是开关和勾选框），实际 {palette_accent} 蓝、{palette_white} 白",
         );
-        app.set_settings_page(2);
-        let general = snapshot(
-            &windows.main,
-            "18-settings-general-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        let general_accent = accent(&general);
-        // 两个打开的开关（开机自启、托盘图标）：各一块蓝加一个白圆点，各约五百蓝、二百三十白。
-        // 配色页的蓝像素数与一个开关挨得很近（三百多对五百），所以再看蓝底上有没有白点把它分开
-        let general_white = count_white_in_accent(&general, 376, 60, 712, 436);
-        assert!(
-            (800..1500).contains(&general_accent) && general_white >= 400,
-            "通用页应当有两个打开的开关，实际 {general_accent} 蓝、{general_white} 蓝底白点"
-        );
-        // 托盘图标在第二行：轨道在面板坐标 x 660..697、y 246..267，默认开着
-        let tray_switch = count_pixels(&general, 650, 236, 706, 276, is_accent);
-        assert!(
-            tray_switch >= 450,
-            "通用页第二行应当是打开的托盘图标开关，实际 {tray_switch} 个蓝像素"
-        );
-        // 关掉托盘图标：这一行的开关熄灭，开机自启那一行不受影响
-        app.invoke_settings_tray_icon_changed(false);
-        advance_clock();
-        let tray_off = snapshot(
-            &windows.main,
-            "18b-settings-general-tray-off-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        let off_switch = count_pixels(&tray_off, 650, 236, 706, 276, is_accent);
-        assert_eq!(off_switch, 0, "关掉托盘图标后第二行的开关不该再有蓝");
-        let autostart_switch = count_pixels(&tray_off, 650, 170, 706, 212, is_accent);
-        assert!(
-            autostart_switch >= 450,
-            "关掉托盘图标不该影响开机自启的开关，实际 {autostart_switch} 个蓝像素"
-        );
-        app.set_settings_page(3);
-        let tools = snapshot(
-            &windows.main,
-            "19-settings-tools-light",
-            true,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        let tools_accent = accent(&tools);
-        assert!(
-            tools_accent >= 2000,
-            "工具页默认九个勾选框都该是蓝的，实际 {tools_accent} 个蓝像素"
-        );
-        // 勾号用路径画，不靠字体字形，快照里也该看得到：第一个勾选框里有白色像素。
-        // 勾号用路径画，不靠字体字形，快照里也该看得到：第一个勾选框里有朝勾号色的笔画
-        let check = check_mark_pixels(
-            &tools,
-            &icondock_core::model::theme_tokens(ColorFamily::Blue, false),
-        );
-        assert!(
-            check >= 10,
-            "第一个勾选框里应当画出白色勾号，实际 {check} 个像素"
-        );
-    }
+            app.set_settings_page(2);
+            let general = panel_shot(&windows.main, "18-settings-general-light", true);
+            let general_accent = accent(&general);
+            // 两个打开的开关（开机自启、托盘图标）：各一块蓝加一个白圆点，各约五百蓝、二百三十白。
+            // 配色页的蓝像素数与一个开关挨得很近（三百多对五百），所以再看蓝底上有没有白点把它分开
+            let general_white = count_white_in_accent(&general, 376, 60, 712, 436);
+            assert!(
+                (800..1500).contains(&general_accent) && general_white >= 400,
+                "通用页应当有两个打开的开关，实际 {general_accent} 蓝、{general_white} 蓝底白点"
+            );
+            // 托盘图标在第二行：轨道在面板坐标 x 660..697、y 246..267，默认开着
+            let tray_switch = count_pixels(&general, 650, 236, 706, 276, is_accent);
+            assert!(
+                tray_switch >= 450,
+                "通用页第二行应当是打开的托盘图标开关，实际 {tray_switch} 个蓝像素"
+            );
+            // 关掉托盘图标：这一行的开关熄灭，开机自启那一行不受影响
+            app.invoke_settings_tray_icon_changed(false);
+            advance_clock();
+            let tray_off = panel_shot(&windows.main, "18b-settings-general-tray-off-light", true);
+            let off_switch = count_pixels(&tray_off, 650, 236, 706, 276, is_accent);
+            assert_eq!(off_switch, 0, "关掉托盘图标后第二行的开关不该再有蓝");
+            let autostart_switch = count_pixels(&tray_off, 650, 170, 706, 212, is_accent);
+            assert!(
+                autostart_switch >= 450,
+                "关掉托盘图标不该影响开机自启的开关，实际 {autostart_switch} 个蓝像素"
+            );
+            // 三页之外没有第 4 页可选中（分段导航只有三项，详见 settings_sync_tests 的结构断言）
+        },
+    );
 
     // 场景三D：紫色家族深色。多家族查表的代表场景：色值正确性由 core 的
     // 常量表单测把守，这里只确认查表后的深色外观真的出了图
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: Theme::Dark,
             color_family: ColorFamily::Purple,
             ..Settings::default()
-        };
-        let (_app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        snapshot(
-            &windows.main,
-            "16-purple-family-dark",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-    }
+        },
+        |_, windows| {
+            panel_shot(&windows.main, "16-purple-family-dark", false);
+        },
+    );
 
     // 场景三E：参考站精选的八套各出一张。它们只有本色一组，面板底逐像素等于原站的
     // 第一个色值；主题从浅切到深，面板内部一个像素都不变（此前亮变体被稀释成近白，
@@ -1103,44 +983,23 @@ fn render_panel_snapshots() {
         };
         let (_kept, (app, windows, _)) = build(Theme::Light);
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        let under_light = snapshot(&windows.main, name, mica_light, PANEL_WIDTH, PANEL_HEIGHT);
+        let under_light = panel_shot(&windows.main, name, mica_light);
         let at = pixel_at(&under_light, 100, 460);
         assert_eq!(
             [at.r, at.g, at.b],
             background,
             "{name} 的面板底应当逐像素是原站的第一个色值"
         );
-        // 强调色偏亮的几套，强调色块上的勾号用深色（on-primary）才压得住：工具页第一个
-        // 勾选框内部应当有一道朝勾号色一侧的笔画，不是写死的白。线条有抗锯齿，
-        // 按亮度落在"强调色底与勾号色的中点"的哪一侧数，不按精确色值找
+        // 强调色偏亮的几套，开关轨道上的圆点用深色（on-primary）才压得住：通用页打开的开关
+        // 圆点按亮度落在"强调色底与圆点色的中点"的哪一侧数，不按精确色值找
         let tokens = icondock_core::model::theme_tokens(family, true);
         if luma(hex_rgb(tokens.on_primary)) < 128.0 {
             app.invoke_open_settings();
-            app.set_settings_page(3);
-            advance_clock();
-            let tools = snapshot(
-                &windows.main,
-                &format!("{name}-tools"),
-                mica_light,
-                PANEL_WIDTH,
-                PANEL_HEIGHT,
-            );
-            let check = check_mark_pixels(&tools, &tokens);
-            assert!(
-                check >= 10,
-                "{name}：第一个勾选框里应当画出深色勾号，实际 {check} 个像素"
-            );
             // 通用页打开的开关：轨道是强调色，圆点也跟着 on-primary 走。只数圆点那一块，
             // 轨道其余部分是纯强调色，四角是气泡底，都不数
             app.set_settings_page(2);
             advance_clock();
-            let general = snapshot(
-                &windows.main,
-                &format!("{name}-general"),
-                mica_light,
-                PANEL_WIDTH,
-                PANEL_HEIGHT,
-            );
+            let general = panel_shot(&windows.main, &format!("{name}-general"), mica_light);
             // 轨道在面板坐标 x 658..695、y 181..202，圆点开着时靠右，在 x 676..693、y 183..200
             let dot = count_toward_ink(&general, &tokens, 677, 184, 693, 200);
             assert!(
@@ -1178,161 +1037,122 @@ fn render_panel_snapshots() {
         );
         show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
         select_tab(&app, 1, &[]);
-        let shot = snapshot(
-            &windows.main,
-            "12-grid-scrolls",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
+        let shot = panel_shot(&windows.main, "12-grid-scrolls", false);
         assert_grid_first_row_intact(&shot);
     }
 
     // 场景五：条目的右键菜单。在第一个条目（左上角，图标中心）上按右键。
     // 菜单底断言是深色值，主题显式深色
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: icondock_core::model::Theme::Dark,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        // 切到"常用"分页：系统条目的菜单没有管理员项，勾号只在用户条目上出现
-        select_tab(&app, 1, &[]);
-        fill_icons(&[]);
-        // 给第一个条目开"始终以管理员身份运行"：菜单里"始终以管理员身份运行"
-        // 一项才带勾号，路径画的勾号在快照里才验证得到（像素断言见下方）
-        super::dispatch(|st| {
-            let entry_id = st.layout.tabs[0].entries[0].clone();
-            let mut display = super::find_target(&st.layout, &entry_id)
-                .and_then(|t| t.display().cloned())
-                .expect("样例的第一个条目应当有显示设置");
-            display.run_as_admin = true;
-            let target_id = st
-                .layout
-                .entries
-                .get(&entry_id)
-                .map(|e| e.target.clone())
-                .expect("样例的第一个条目应当指向一个目标");
-            super::actions::update_display(&mut st.layout, &target_id, display)
-                .expect("写回管理员标记不应失败");
-        });
-        let pos = slint::LogicalPosition::new(
-            super::grid::GRID_PAD + 32.0,
-            super::grid::TAB_BAR_H + super::grid::GRID_PAD + 32.0,
-        );
-        let button = slint::platform::PointerEventButton::Right;
-        windows
-            .main
-            .dispatch_event(slint::platform::WindowEvent::PointerPressed {
-                position: pos,
-                button,
+        },
+        |app, windows| {
+            // 切到"常用"分页：系统条目的菜单没有管理员项，勾号只在用户条目上出现
+            select_tab(app, 1, &[]);
+            fill_icons(&[]);
+            // 给第一个条目开"始终以管理员身份运行"：菜单里"始终以管理员身份运行"
+            // 一项才带勾号，路径画的勾号在快照里才验证得到（像素断言见下方）
+            super::dispatch(|st| {
+                let entry_id = st.layout.tabs[0].entries[0].clone();
+                let mut display = super::find_target(&st.layout, &entry_id)
+                    .and_then(|t| t.display().cloned())
+                    .expect("样例的第一个条目应当有显示设置");
+                display.run_as_admin = true;
+                let target_id = st
+                    .layout
+                    .entries
+                    .get(&entry_id)
+                    .map(|e| e.target.clone())
+                    .expect("样例的第一个条目应当指向一个目标");
+                super::actions::update_display(&mut st.layout, &target_id, display)
+                    .expect("写回管理员标记不应失败");
             });
-        windows
-            .main
-            .dispatch_event(slint::platform::WindowEvent::PointerReleased {
-                position: pos,
-                button,
-            });
-        let shot = snapshot(
-            &windows.main,
-            "13-context-menu",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_context_menu_at(&shot);
-        // 菜单勾号的像素断言：第一条开了"始终以管理员身份运行"，菜单第三行左侧
-        // 的勾号是路径画的强调色勾。区域与笔画上的点取自换实现前后快照的差异
-        // 包围盒（pngdiff 量得），周围没有别的彩色控件
-        let hook = count_pixels(&shot, 60, 168, 84, 190, is_accent);
-        assert!(
-            hook >= 12,
-            "菜单勾号应当是路径画的强调色勾，实际 {hook} 个强调色像素"
-        );
-        assert!(
-            is_accent(pixel_at(&shot, 73, 177)),
-            "菜单勾号笔画上 (73,177) 应当是强调色，实际 {:?}",
-            pixel_at(&shot, 73, 177)
-        );
-    }
+            let pos = slint::LogicalPosition::new(
+                super::grid::GRID_PAD + 32.0,
+                super::grid::TAB_BAR_H + super::grid::GRID_PAD + 32.0,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            windows
+                .main
+                .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                    position: pos,
+                    button,
+                });
+            windows
+                .main
+                .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position: pos,
+                    button,
+                });
+            let shot = panel_shot(&windows.main, "13-context-menu", false);
+            assert_context_menu_at(&shot);
+            // 菜单勾号的像素断言：第一条开了"始终以管理员身份运行"，菜单第三行左侧
+            // 的勾号是路径画的强调色勾。区域与笔画上的点取自换实现前后快照的差异
+            // 包围盒（pngdiff 量得），周围没有别的彩色控件
+            let hook = count_pixels(&shot, 60, 168, 84, 190, is_accent);
+            assert!(
+                hook >= 12,
+                "菜单勾号应当是路径画的强调色勾，实际 {hook} 个强调色像素"
+            );
+            assert!(
+                is_accent(pixel_at(&shot, 73, 177)),
+                "菜单勾号笔画上 (73,177) 应当是强调色，实际 {:?}",
+                pixel_at(&shot, 73, 177)
+            );
+        },
+    );
 
     // 场景五之二：分页空白处的右键菜单，末尾是一条分隔线和"退出 IconDock"。
     // 托盘图标可以在设置里关掉，关掉之后这里是唯一的退出入口。菜单底断言是深色值，主题显式深色
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: icondock_core::model::Theme::Dark,
             ..Settings::default()
-        };
-        let (_app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        fill_icons(&[]);
-        // 右键按在网格下方的空白处，菜单的左上角就落在这里
-        let pos = slint::LogicalPosition::new(100.0, 400.0);
-        let button = slint::platform::PointerEventButton::Right;
-        for pressed in [true, false] {
-            let event = if pressed {
-                slint::platform::WindowEvent::PointerPressed {
-                    position: pos,
-                    button,
-                }
-            } else {
-                slint::platform::WindowEvent::PointerReleased {
-                    position: pos,
-                    button,
-                }
-            };
-            windows.main.dispatch_event(event);
-        }
-        let shot = snapshot(
-            &windows.main,
-            "13-blank-context-menu",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_blank_menu_at(&shot);
-    }
+        },
+        |_, windows| {
+            fill_icons(&[]);
+            // 右键按在网格下方的空白处，菜单的左上角就落在这里
+            let pos = slint::LogicalPosition::new(100.0, 400.0);
+            let button = slint::platform::PointerEventButton::Right;
+            for pressed in [true, false] {
+                let event = if pressed {
+                    slint::platform::WindowEvent::PointerPressed {
+                        position: pos,
+                        button,
+                    }
+                } else {
+                    slint::platform::WindowEvent::PointerReleased {
+                        position: pos,
+                        button,
+                    }
+                };
+                windows.main.dispatch_event(event);
+            }
+            let shot = panel_shot(&windows.main, "13-blank-context-menu", false);
+            assert_blank_menu_at(&shot);
+        },
+    );
 
     // 场景六：关机前的确认框，应当在面板正中。确认框的边线断言是深色值，
     // 主题显式深色
-    {
-        let dir = tempfile::tempdir().expect("建临时目录不应失败");
-        let settings = Settings {
+    with_sample_panel(
+        &sample_layout(TabBarPos::Top, 64),
+        &Settings {
             theme: icondock_core::model::Theme::Dark,
             ..Settings::default()
-        };
-        let (app, windows, _) = build_panel(
-            dir.path(),
-            &sample_layout(TabBarPos::Top, 64),
-            &settings,
-            &sample_scan(),
-        );
-        show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-        app.invoke_entry_activated(
-            system_entry_id(icondock_core::model::SystemTool::Shutdown).into(),
-        );
-        let shot = snapshot(
-            &windows.main,
-            "08-confirm-dialog",
-            false,
-            PANEL_WIDTH,
-            PANEL_HEIGHT,
-        );
-        assert_dialog_centered(&shot);
-    }
+        },
+        |app, windows| {
+            app.invoke_entry_activated(
+                system_entry_id(icondock_core::model::SystemTool::Shutdown).into(),
+            );
+            let shot = panel_shot(&windows.main, "08-confirm-dialog", false);
+            assert_dialog_centered(&shot);
+        },
+    );
 
     // 场景七、八：添加窗口，深色与浅色各一张。选中两条规定看芯片的选中态
     for (name, light) in [("09-add-window", false), ("10-add-window-light", true)] {
@@ -1745,13 +1565,7 @@ fn 系统分页拖动后第0格显示重启的矢量图标() {
         &sample_scan(),
     );
     show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
-    let before = snapshot(
-        &windows.main,
-        "28-system-tab-before-tool-drag",
-        false,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let before = panel_shot(&windows.main, "28-system-tab-before-tool-drag", false);
     // 第 0 格图标区域：图标 64px 从 (GRID_PAD, TAB_BAR_H + GRID_PAD) 起，
     // 探针取内缩后的中心区域 (28,80)..(76,128)，避开边缘抗锯齿与下方的名称文字
     let blue_before = count_pixels(&before, 28, 80, 76, 128, is_accent);
@@ -1797,13 +1611,7 @@ fn 系统分页拖动后第0格显示重启的矢量图标() {
         button: left,
     });
 
-    let after = snapshot(
-        &windows.main,
-        "29-system-tab-after-tool-drag",
-        false,
-        PANEL_WIDTH,
-        PANEL_HEIGHT,
-    );
+    let after = panel_shot(&windows.main, "29-system-tab-after-tool-drag", false);
     let blue_after = count_pixels(&after, 28, 80, 76, 128, is_accent);
     assert!(
         blue_after >= 30,

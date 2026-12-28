@@ -1,7 +1,7 @@
 //! 扫描应用库：开始菜单的用户级与系统级目录、用户桌面与公共桌面顶层的快捷方式，
 //! 加 `shell:AppsFolder`。
 //!
-//! 全部写法来自 W3 探针（`docs/verification/spikes/w3-win32-data`）在本机的实测：
+//! 全部写法来自早期 W3 技术验证探针在本机的实测：
 //! `SHGetKnownFolderPath(FOLDERID_AppsFolder)` 在本机会失败，取 AppsFolder 要用
 //! 解析名 `shell:AppsFolder`，这个回退逻辑保留在这里。
 //!
@@ -510,14 +510,34 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    /// 在系统临时目录下建一个以进程号区分的子目录（同号重跑先清旧目录），测完由
-    /// 各用例自己删除；断言失败残留的目录会在同进程下次重跑时被清掉。
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("icondock-walk-lnk-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+    /// 临时目录 RAII 守卫：测试结束（含 panic 失败）自动删除，免各用例手写清理。
+    struct TempDirGuard(PathBuf);
+    impl std::ops::Deref for TempDirGuard {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+    impl AsRef<Path> for TempDirGuard {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDirGuard {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "icondock-walk-lnk-{tag}-{}-{seq}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).expect("建临时目录不应失败");
-        dir
+        TempDirGuard(dir)
     }
 
     fn sorted(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -591,9 +611,6 @@ mod tests {
             },
             "桌面条目的目标应当指向桌面的 .lnk 本身"
         );
-        for dir in [&menu, &desktop] {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
 
     /// 桌面快捷方式与开始菜单某个快捷方式文件不同、名字也不同、但指向同一个
@@ -616,9 +633,6 @@ mod tests {
         assert_eq!(out.len(), 1, "同一程序只应留开始菜单那条：{out:?}");
         assert_eq!(out[0].source, LibrarySource::UserStartMenu);
         assert_eq!(out[0].name, "正式名");
-        for dir in [&menu, &desktop] {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
 
     /// 桌面只扫顶层：子文件夹里的 .lnk 不是桌面图标，不收。
@@ -632,7 +646,6 @@ mod tests {
         let mut resolve = table_resolver(&calls, vec![]);
         let out = scan_dirs(None, None, &[Some(&desktop), None], &mut resolve);
         assert!(out.is_empty(), "桌面子文件夹的 .lnk 不该收录：{out:?}");
-        fs::remove_dir_all(&desktop).unwrap();
     }
 
     /// 桌面目录不存在（取不到 known folder 传 None，或路径本身不存在）时，
@@ -650,7 +663,6 @@ mod tests {
         assert_eq!(baseline, with_absent, "不存在的桌面目录不该改变结果");
         assert_eq!(baseline.len(), 1, "基准应当只有开始菜单那一条");
         assert_eq!(baseline[0].source, LibrarySource::UserStartMenu);
-        fs::remove_dir_all(&menu).unwrap();
     }
 
     /// 桌面为空（目录存在但一个 .lnk 都没有）时，解析闭包一次都不被调用：
@@ -665,9 +677,6 @@ mod tests {
         let out = scan_dirs(Some(&menu), None, &[Some(&desktop), None], &mut resolve);
         assert_eq!(out.len(), 1, "结果应当只有开始菜单那条：{out:?}");
         assert_eq!(calls.get(), 0, "桌面为空时不应解析任何快捷方式");
-        for dir in [&menu, &desktop] {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
 
     /// 桌面快捷方式解析失败（表里没有）或目标为空（Ok(None)）时都保留。
@@ -708,9 +717,6 @@ mod tests {
         );
         // 文件名去扩展名的断言顺带覆盖：解析失败的那条路径不进表，只看得到文件名
         assert!(broken.file_name().is_some());
-        for dir in [&menu, &desktop] {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
 
     /// 重复判定忽略目标路径的大小写：`C:\Apps\X.exe` 与 `c:\apps\x.exe` 视为同一程序。
@@ -731,9 +737,6 @@ mod tests {
         let out = scan_dirs(Some(&menu), None, &[Some(&desktop), None], &mut resolve);
         assert_eq!(out.len(), 1, "目标路径只差大小写也算同一程序：{out:?}");
         assert_eq!(out[0].source, LibrarySource::UserStartMenu);
-        for dir in [&menu, &desktop] {
-            fs::remove_dir_all(dir).unwrap();
-        }
     }
 
     #[test]
@@ -750,7 +753,6 @@ mod tests {
             sorted(vec![dir.join("顶层.lnk"), sub.join("深层.lnk")]),
             "嵌套子目录里的 .lnk 应当全部收集"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -760,7 +762,6 @@ mod tests {
         let mut out = Vec::new();
         walk_lnk(&dir, &mut out);
         assert_eq!(out, vec![dir.join("大写.LNK")], "大写 .LNK 也应当收集");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -772,7 +773,6 @@ mod tests {
         let mut out = Vec::new();
         walk_lnk(&dir, &mut out);
         assert!(out.is_empty(), "非 .lnk 文件不应当收集，实际收集到 {out:?}");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 用 shell 在目录下写一个真实的 `.lnk`，目标由 [`IShellLinkW::SetPath`] 原样给定
@@ -841,7 +841,6 @@ mod tests {
             target.expect("应当是 Some").exists(),
             "展开后的目标应当存在"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 目标是普通路径的快捷方式，解析结果原样给出。
@@ -858,7 +857,6 @@ mod tests {
         assert!(Path::new(&notepad).exists(), "前提：记事本应当存在");
         let target = shortcut_target(&lnk).expect("解析快捷方式不应失败");
         assert_eq!(target, Some(PathBuf::from(&notepad)));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 目标不存在的快捷方式仍然给 `Some(展开后的路径)`，不是 `None`：调用方靠
@@ -873,7 +871,6 @@ mod tests {
         let target = shortcut_target(&lnk).expect("解析快捷方式不应失败");
         assert_eq!(target, Some(expected), "缺失的目标也要给展开后的路径");
         assert!(!target.expect("应当是 Some").exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 造一个带参数与工作目录的真实 .lnk。
@@ -932,8 +929,7 @@ mod tests {
             "目标要按展开环境变量后的绝对路径给出"
         );
         assert_eq!(info.args.as_deref(), Some("/c echo hi"));
-        assert_eq!(info.working_dir, Some(dir.clone()));
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(info.working_dir, Some((*dir).clone()));
     }
 
     #[test]
@@ -963,10 +959,9 @@ mod tests {
         assert_eq!(info.args.as_deref(), Some("/c inner"));
         assert_eq!(
             info.working_dir,
-            Some(dir.clone()),
+            Some((*dir).clone()),
             "外层没有工作目录时用内层的"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1005,7 +1000,6 @@ mod tests {
             shortcut_info(&absent),
             Err(PlatformError::NotFound(_))
         ));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1101,6 +1095,5 @@ mod tests {
             Some(live_lnk.to_string_lossy().into_owned()),
             "快捷方式还在时仍用快捷方式本身"
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

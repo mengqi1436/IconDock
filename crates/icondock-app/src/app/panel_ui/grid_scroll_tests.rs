@@ -265,5 +265,5 @@ fn 滚到底后第一行滚出可视区不越界画到标签栏上() {
 
 /// 快照出图的简写（浅色 Mica、面板默认尺寸）。
 fn snapshot_output(windows: &PanelWindows, name: &str) -> SharedPixelBuffer<Rgb8Pixel> {
-    super::snapshots::snapshot(&windows.main, name, true, PANEL_WIDTH, PANEL_HEIGHT)
+    super::snapshots::panel_shot(&windows.main, name, true)
 }
