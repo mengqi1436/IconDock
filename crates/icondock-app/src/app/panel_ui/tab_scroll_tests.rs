@@ -4,8 +4,8 @@
 //! 自动算法只合并布局类型的子元素；标签条带的视口是手算坐标的 `Rectangle`，
 //! 不算数，内容宽恒等于自身宽，滚轮与拖动都被当成无事可做。
 //! 这里锁的是用户能观察到的行为：分页多到放不下时芯片不被挤压、滚得动、
-//! 拖得动、纵向滚轮折算成横向、标签拖动排序照常可用、切到视野外的分页时
-//! 自动滚到看得见。
+//! 按下拖动空白交给窗口移动（条带自身不平移）、纵向滚轮折算成横向、
+//! 标签拖动排序照常可用、切到视野外的分页时自动滚到看得见。
 
 use icondock_core::layout_ops;
 use icondock_core::model::{IdGenerator, Layout, Panel, Settings, TabBarPos};
@@ -355,17 +355,28 @@ fn 内容不超宽时滚轮不动画面() {
 }
 
 #[test]
-fn 条带空白处按下拖动横向偏移变化() {
+fn 条带空白处按下拖动不平移条带() {
+    // 拖动空白已交给 WindowMoveArea 移动窗口，条带自身不再跟随平移
     let (_dir, app, windows) = build(USER_TABS);
 
+    let before = shot(&windows);
     press(&windows, GAP_X);
     move_pointer(&windows, GAP_X - 100.0, CHIP_ROW_Y as f32);
     release(&windows, GAP_X - 100.0);
 
-    assert!(
-        (app.get_tab_strip_offset() - 100.0).abs() <= 1.0,
-        "手指左移 100 应当把条带带过去 100，实际 {}",
+    assert_eq!(
+        app.get_tab_strip_offset(),
+        0.0,
+        "拖动空白交给窗口移动，条带偏移不该变化，实际 {}",
         app.get_tab_strip_offset()
+    );
+    // 松手点悬在第一个芯片上会亮起它的悬停底（既有视觉），先把鼠标挪回
+    // 空白处消掉悬停，再比较画面
+    move_pointer(&windows, GAP_X, CHIP_ROW_Y as f32);
+    assert_eq!(
+        diff_pixels(&before, &shot(&windows)),
+        0,
+        "拖动空白不该改变画面"
     );
 }
 

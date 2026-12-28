@@ -724,50 +724,38 @@ export component App inherits Window {
                         height: root.tab-h;
 
                         // 条带的空白处（声明在标签循环之前，标签的 TouchArea 在上面先拿到
-                        // 点击与拖动）：按下拖动左右滑；滚轮把纵向折算成横向
-                        tab-pan := TouchArea {
-                            x: 0;
-                            y: 0;
-                            width: 100%;
-                            height: 100%;
-                            property <bool> panning: false;
-                            property <bool> drag-moved: false;
-                            property <length> pan-from-x: 0px;
-                            property <length> pan-from-offset: 0px;
-                            // 只认按下与放手：移动事件也会走这个回调，带 kind: move
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down) {
-                                    panning = true;
-                                    drag-moved = false;
-                                    // 视口随滚动平移，鼠标在条带坐标系里的位置要加回 content-x
-                                    pan-from-x = tab-pan.mouse-x + tab-flick.content-x;
-                                    pan-from-offset = root.tab-strip-offset;
-                                }
-                                if (e.kind == PointerEventKind.move) {
-                                    drag-moved = true;
-                                }
-                                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
-                                    panning = false;
-                                    // 单击条带空白（没有拖动）：查询词为空时把搜索栏收回成图标
-                                    if (e.kind == PointerEventKind.up
-                                            && e.button == PointerEventButton.left
-                                            && !drag-moved) {
-                                        root.collapse-search();
+                        // 点击与拖动）：拖动交给 WindowMoveArea 移动窗口，单击收搜索、
+                        // 滚轮平移留给 TouchArea
+                        WindowMoveArea {
+                            tab-pan := TouchArea {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                property <bool> drag-moved: false;
+                                // 只认按下与放手：移动事件也会走这个回调，带 kind: move
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        drag-moved = false;
+                                    }
+                                    if (e.kind == PointerEventKind.move) {
+                                        drag-moved = true;
+                                    }
+                                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                        // 单击条带空白（没有拖动）：查询词为空时把搜索栏收回成图标
+                                        if (e.kind == PointerEventKind.up
+                                                && e.button == PointerEventButton.left
+                                                && !drag-moved) {
+                                            root.collapse-search();
+                                        }
                                     }
                                 }
-                            }
-                            moved => {
-                                if (panning) {
+                                scroll-event(e) => {
                                     root.tab-strip-offset = Math.clamp(
-                                        pan-from-offset - (tab-pan.mouse-x + tab-flick.content-x - pan-from-x),
+                                        root.tab-strip-offset - e.delta-y + e.delta-x,
                                         0px, Math.max(0px, tab-flick.content-width - tab-flick.width));
+                                    EventResult.accept
                                 }
-                            }
-                            scroll-event(e) => {
-                                root.tab-strip-offset = Math.clamp(
-                                    root.tab-strip-offset - e.delta-y + e.delta-x,
-                                    0px, Math.max(0px, tab-flick.content-width - tab-flick.width));
-                                EventResult.accept
                             }
                         }
 
