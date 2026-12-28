@@ -380,19 +380,22 @@ winit 失焦事件 ──────▶ 面板隐藏                    启动�
 
 Inno Setup 6，要点：
 
-- `PrivilegesRequired=lowest`，默认安装到第一个可写的非系统固定磁盘的 `<盘>:\Programs\IconDock`（按盘符顺序，跳过光驱、可移动盘、网络盘、系统盘和不可写盘）；没有可用非系统盘时回退 `{localappdata}\Programs\IconDock`。首次安装与升级都显示目录选择页：升级默认填入上次安装目录（`UsePreviousAppDir=yes`），但可以改；升级改目录时安装器关闭旧目录里运行的进程，安装到新目录后清理旧目录的安装文件（旧目录为空才删目录）。目录页校验所选目录可写且不是 `%APPDATA%\IconDock` / `%LOCALAPPDATA%\IconDock` 数据目录。安装目录里放 `IconDock.exe` 与卸载器 `unins*.exe`。
-- 交互式安装完成页有“运行 IconDock”复选框（默认勾选）；静默安装也会启动（自动更新靠它拉起新版本）。
-- 开始菜单一个快捷方式；任务页提供“创建桌面快捷方式”（默认不勾）与“开机自动启动 IconDock”（默认勾选）。
-- 语言 ChineseSimplified 与 English，`ShowLanguageDialog=auto`。
-- 安装向导第一步展示 GPL-3.0 许可协议（根目录 LICENSE），静默安装自动跳过。
-- 开机自启由安装器 startup 任务写/删 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IconDock`（值为带引号的 `{app}\IconDock.exe`）：全新安装按任务勾选写或删，交互式升级在用户没改勾选且目录没变时不动 Run 值，静默升级不动 Run 值，升级换目录时按勾选更新/删除。程序启动时以实际 Run 值校准设置；卸载时程序清理与卸载器 `uninsdeletevalue` 都会删除该值。
-- 静默参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
+- `PrivilegesRequired=lowest`，默认安装到第一个可写的非系统固定磁盘的 `<盘>:\Programs\IconDock`（按盘符顺序，跳过光驱、可移动盘、网络盘、系统盘和不可写盘）；没有可用非系统盘时回退 `{localappdata}\Programs\IconDock`。目录选择与两个选项都集成在向导首页（`DisableDirPage=yes`、无 `[Tasks]`、`DisableReadyPage=yes`，页序只有首页、进度页、完成页）：首页默认显示当前路径与"更改…"，点开后是编辑框与"浏览…"；升级默认填入上次安装目录（`UsePreviousAppDir=yes`），首页可改；升级改目录时安装器关闭旧目录里运行的进程，安装到新目录后清理旧目录的安装文件（旧目录为空才删目录）。首页校验所选目录可写且不是 `%APPDATA%\IconDock` / `%LOCALAPPDATA%\IconDock` 数据目录。安装目录里放 `IconDock.exe`、卸载器 `unins*.exe`、`LICENSE` 与 `README.md`。
+- 向导皮肤是亮色 Apple 风格：`WizardStyle=modern hidebevels`，内容区纯白，左侧品牌图区 `#F5F5F7` 带产品图标与产品名；背景图按 100–250% 六档 DPI、品牌图按三档提供（250% 档按 6.7.1 实际图像区出图，文档表里的尺寸是错的）。皮肤只由图像指令承担，不加 Win32 调用、不解包临时文件。
+- 首页提供"开机自动启动 IconDock"（默认勾选，升级时以实际 Run 值为准）与"创建桌面快捷方式"（默认不勾）两个复选框，勾选状态在点"立即安装"时同步进安装器；开始菜单一个快捷方式加一个卸载入口。
+- 许可协议不单独成页：首页底部有说明与"查看协议"按钮（把随包的 LICENSE 解到临时目录用系统默认程序打开）；GPL-3.0 全文同时随程序装到 `{app}\LICENSE`，`README.md`（仓库地址、版权人、Slint 署名）装到 `{app}\README.md`，满足 GPL-3.0 第 4、6 条。静默安装没有向导界面，天然视为同意。
+- 语言 ChineseSimplified 与 English，`ShowLanguageDialog=auto`；首页控件文案走 `[CustomMessages]` 按语言取。
+- `MinVersion=10.0.19045`（Windows 10 22H2），`AppPublisher` / `AppSupportURL` / `AppUpdatesURL` 与 `VersionInfo*` 填齐控制面板与安装包右键的显示信息。
+- 交互式安装完成页有"运行 IconDock"复选框（默认勾选）；静默安装也会启动（自动更新靠它拉起新版本）。安装器在 `[Run]` 之前等旧实例的单实例锁 `Local\IconDock.SingleInstance` 释放（最多 15 秒，超时 taskkill 兜底），否则新版本启动后拿不到锁会直接退出。
+- 开机自启由安装器写/删 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\IconDock`（值为带引号的 `{app}\IconDock.exe`）：全新安装按首页复选框写或删，交互式升级在用户没改勾选且目录没变时不动 Run 值，静默升级不动 Run 值，升级换目录时按勾选更新/删除。程序启动时以实际 Run 值校准设置；卸载时程序清理与卸载器 `uninsdeletevalue` 都会删除该值。
+- 静默参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，客户端另外传 `/LOG=<安装包目录>\install.log`（同名覆盖），静默升级失败时留得下现场。
 
 ### 9.2 卸载
 
 - 如果桌面图标处于"由本程序隐藏"的状态，恢复显示。
 - 删除开机自启的注册表值。
 - 默认保留配置。卸载向导里有"同时删除配置数据"复选框，勾选后删除 `%APPDATA%\IconDock` 与 `%LOCALAPPDATA%\IconDock`。
+- 安装目录的父目录（安装器可能创建过的 `<盘>:\Programs`）在 `{app}` 删空后一并删除；父目录里还有别的程序时 `RemoveDir` 直接失败，不会误删。
 
 ### 9.3 更新流程
 

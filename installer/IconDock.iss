@@ -49,9 +49,23 @@ AppName={#MyAppName}
 AppVersion={#AppVersion}
 ; 控制面板"卸载程序"里显示的名字
 UninstallDisplayName={#MyAppName}
-; 安装向导第一页显示 GPL-3.0 许可协议全文（仓库根目录 LICENSE，相对本脚本目录）；
-; 静默安装时该页自动跳过并视为同意
-LicenseFile=..\LICENSE
+; 「应用和功能」里的发布者与跳转链接（纯注册表显示信息，不影响安装逻辑）
+AppPublisher=mengqi1436
+AppPublisherURL=https://github.com/mengqi1436/IconDock
+AppSupportURL=https://github.com/mengqi1436/IconDock/issues
+AppUpdatesURL=https://github.com/mengqi1436/IconDock/releases
+AppComments=Windows 桌面图标收纳面板
+; 安装包 exe 右键"详细信息"里的版本资源（Inno 只自动填名称与版本，其余留空）
+VersionInfoCompany=mengqi1436
+VersionInfoDescription=IconDock 安装程序
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoCopyright=Copyright (C) 2026 mengqi1436
+; 最低系统版本：Windows 10 22H2（DESIGN.md 第 2 章把更早的版本列为非目标）
+MinVersion=10.0.19045
+; 许可协议不单独成页：首页底部给"查看许可协议"入口（[Code] 把 LICENSE 解到临时目录
+; 后用系统默认程序打开），GPL-3.0 全文同时随程序装到 {app}\LICENSE（见 [Files]）。
+; 静默安装没有向导界面，天然视为同意。
 ; 用户级安装：不请求管理员权限（DESIGN.md 9.1）
 PrivilegesRequired=lowest
 ; 只发 x64，不支持 ARM64（DESIGN.md 第 1、2 节）。x64os 只匹配 x64 Windows，不含 ARM64
@@ -68,14 +82,17 @@ ArchitecturesInstallIn64BitMode=x64os
 ;      {localappdata}\Programs\IconDock（lowest 模式下 {localappdata} 是
 ;      %LOCALAPPDATA%，即旧版默认目录）。
 DefaultDirName={code:PickDefaultDir}
-; 首次安装与升级都显示目录选择页：升级默认填入上次安装目录（UsePreviousAppDir=yes），
-; 但允许用户改到新目录（升级改目录时 [Code] 会迁移并清理旧目录的安装文件）
-DisableDirPage=no
+; 目录选择改到首页（[Code] 在 Welcome 页自建目录行与选项），不再单独成页；
+; 升级默认填入上次安装目录（UsePreviousAppDir=yes），首页可改（升级改目录时
+; [Code] 会迁移并清理旧目录的安装文件）
+DisableDirPage=yes
 ; 升级（含客户端静默自动更新）默认沿用上次安装目录，不把已装用户迁到新盘；
-; 用户在目录页改了路径时按新路径安装（默认值就是 yes，显式写出以固定语义）
+; 用户在首页改了路径时按新路径安装（默认值就是 yes，显式写出以固定语义）
 UsePreviousAppDir=yes
 ; 不建开始菜单文件夹（只在 {autoprograms} 下放一个快捷方式），也不给选文件夹的页
 DisableProgramGroupPage=yes
+; 不显示"准备安装"页：首页已经集成了目录与选项，点"立即安装"直接进安装进度
+DisableReadyPage=yes
 ; 卸载器 unins*.exe 放在安装目录，跟随 {app}（不再固定写 C 盘路径）。
 ; Inno 要求新版本不得改 UninstallFilesDir 的值：旧版该值展开后就是旧版 {app}
 ; （{localappdata}\Programs\IconDock），升级沿用旧目录时 {app} 也是旧目录，
@@ -97,7 +114,7 @@ UninstallDisplayIcon={app}\IconDock.exe
 ; /O<绝对路径> 覆盖到独立目录。
 OutputDir=Output
 
-; ---- 向导皮肤（暗色）----
+; ---- 向导皮肤（亮色 Apple 风格）----
 ; 图像区尺寸取自 Inno Setup 6.7.1 isetup.xml 的 WizardBackImageFile / WizardImageFile
 ; 图像区表（默认字体 + WizardSizePercent 120,120 + WizardKeepAspectRatio=yes），
 ; 唯独 250% 档按实际图像区出图：bg-250.png 是 1630x1181、brand-250.png 是 551x1055，
@@ -105,15 +122,15 @@ OutputDir=Output
 ; "listed the wrong image area size at 250% DPI (wrong since 6.6.0 and 6.7.0,
 ; respectively). It now lists 551x1055 and 1630x1181"），照文档表出图会被纵向拉伸约 3%。
 ; 背景图按 100/125/150/175/200/250% 六档给全，品牌图给 100/175/250% 三档，
-; Setup 运行时自动挑最接近的一档。背景图只有底色与两条发丝线
-; （对应 dfm 里 Bevel1 的 y=58 与 Bevel 的 y=314），品牌图只在 Welcome 与
-; Finished 页左侧出现；图上不写版本号（版本由 /DAppVersion 注入）。
+; Setup 运行时自动挑最接近的一档。
+; 视觉：内容区纯白，品牌图区 Apple 浅灰 #F5F5F7 加居中的产品图标与大片留白；
+; 背景图只有纯白底，不写版本号（版本由 /DAppVersion 注入）。
 ; 皮肤不加任何 Win32 调用、不解包临时文件，静默安装路径不受影响。
-WizardStyle=modern dark hidebevels
-WizardBackColor=#0E1013
+WizardStyle=modern hidebevels
+WizardBackColor=#FFFFFF
 WizardBackImageFile=assets\bg-100.png,assets\bg-125.png,assets\bg-150.png,assets\bg-175.png,assets\bg-200.png,assets\bg-250.png
 WizardImageFile=assets\brand-100.png,assets\brand-175.png,assets\brand-250.png
-WizardImageBackColor=#0E1013
+WizardImageBackColor=#F5F5F7
 WizardSmallImageFile=
 
 [Languages]
@@ -121,40 +138,63 @@ Name: "chinesesimplified"; MessagesFile: "{#ChineseIslPrefix}{#ChineseIsl}"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-; 任务页文案：desktopicon 用内置 {cm:CreateDesktopIcon}/{cm:AdditionalIcons}，
-; startup 用这里的自定义消息（按安装语言选择）
+; 首页自建控件的文案（按安装语言取）。独立的目录页与任务页已取消，目录与选项都
+; 由 [Code] 在 Welcome 页创建，所以文案全部走这里。
+chinesesimplified.WelcomeTitle=安装 IconDock
+chinesesimplified.WelcomeDesc=桌面图标收纳面板，安装后随时一键唤出。
+chinesesimplified.InstallTo=安装位置
+chinesesimplified.Change=更改…
+chinesesimplified.Browse=浏览…
+chinesesimplified.InstallNow=立即安装
 chinesesimplified.StartupTask=开机自动启动 IconDock
-chinesesimplified.StartupGroup=启动选项
+chinesesimplified.DesktopIconTask=创建桌面快捷方式
+chinesesimplified.AgreeLicense=安装即表示您同意 IconDock 的 GPL-3.0 许可协议
+chinesesimplified.ViewLicense=查看协议
+chinesesimplified.ChooseDirTitle=选择安装位置
+english.WelcomeTitle=Install IconDock
+english.WelcomeDesc=A dock for your desktop icons. Launch it any time after install.
+english.InstallTo=Install to
+english.Change=Change...
+english.Browse=Browse...
+english.InstallNow=Install Now
 english.StartupTask=Start IconDock when I log in
-english.StartupGroup=Startup options
+english.DesktopIconTask=Create a desktop shortcut
+english.AgreeLicense=By installing you agree to the IconDock GPL-3.0 License
+english.ViewLicense=View License
+english.ChooseDirTitle=Choose install location
 
 [Files]
 ; 唯一产物：单个 exe（+crt-static，无 VC 运行库依赖）。
 ; ignoreversion：Inno 文档对程序自身文件的建议标志，升级时无条件覆盖。
 Source: "{#ExeSource}"; DestDir: "{app}"; Flags: ignoreversion
+; GPL-3.0 要求分发二进制时随附许可文本：装一份到安装目录。
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+; 同一份许可再挂一条 dontcopy：首页"查看协议"按钮用 ExtractTemporaryFile 取它
+; （安装阶段之前 {app}\LICENSE 还不存在）。
+Source: "..\LICENSE"; Flags: dontcopy
+; GPL-3.0 第 6 条要求非源码分发时交代源码获取途径：README 里有仓库地址、版权人与
+; 许可声明，同时带着 Slint 的署名（Slint Royalty-free 2.0 第 2 条），一份顶两条用。
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; 开始菜单一个快捷方式（lowest 模式下 {autoprograms} = 当前用户的 Programs 目录）。
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; \
-    WorkingDir: "{app}"
-; 桌面快捷方式由任务页 desktopicon 控制（默认不勾），{autodesktop} 在 lowest 模式下
+    WorkingDir: "{app}"; Comment: "Windows 桌面图标收纳面板"
+; 开始菜单的卸载入口。中英文共用同一个名字：升级换目录时 Inno 按同名覆盖，不会
+; 留下两条指向不同卸载器的 .lnk。
+Name: "{autoprograms}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; \
+    Comment: "卸载 IconDock"
+; 桌面快捷方式由首页复选框控制（默认不勾），{autodesktop} 在 lowest 模式下
 ; 是当前用户桌面。
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; \
-    WorkingDir: "{app}"; Tasks: desktopicon
-
-[Tasks]
-; 任务页两个任务。desktopicon 默认不勾（与旧版不建桌面快捷方式的行为一致）；
-; startup 默认勾选，与程序 Settings.autostart 默认 true 一致。
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
-    GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "startup"; Description: "{cm:StartupTask}"; \
-    GroupDescription: "{cm:StartupGroup}"
+    WorkingDir: "{app}"; Comment: "Windows 桌面图标收纳面板"; \
+    Check: ShouldCreateDesktopIcon
 
 [Registry]
 ; 开机自启（HKCU\...\Run\IconDock，值为带引号的 "{app}\IconDock.exe"）。
 ; 是否写入/删除由 [Code] 的 Check 函数按安装类型决定，避免升级覆盖用户在程序里
-; 改过的开关：全新安装按任务勾选；交互式升级路径没变且任务没改则不动；静默升级
-; 同目录不动；升级换了目录则按任务勾选更新/删除（旧值指向将被清理的旧 exe）。
+; 改过的开关：全新安装按首页复选框写；交互式升级路径没变且复选框没改则不动；
+; 静默升级同目录不动；升级换了目录则按复选框更新/删除（旧值指向将被清理的旧 exe）。
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "IconDock"; \
     ValueData: """{app}\{#MyAppExe}"""; Check: ShouldWriteStartupRun
@@ -170,7 +210,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 [Run]
 ; 装完自动启动，静默安装也一样（自动更新靠它：客户端静默运行安装包后退出，
 ; 新版本由这里拉起）。交互式安装由完成页的“运行 IconDock”复选框控制（postinstall）。
-; 开机自启由上方 [Tasks]/[Registry] 与 [Code] 管理（不再只靠程序首次启动时自己写）。
+; 开机自启由上方 [Registry] 的 Check 函数与 [Code] 管理（首页复选框决定勾选状态，
+; 不再只靠程序首次启动时自己写）。
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; \
     Flags: nowait postinstall
 
@@ -321,6 +362,10 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usPostUninstall then
     Exit;
+  // 安装器可能创建过父目录（PickDefaultDir 的 <盘>:\Programs）：{app} 已删空，父目录
+  // 为空就一并删掉（非空时 RemoveDir 直接失败，不会误删放在同一父目录里的别的程序）。
+  // 放在静默卸载的提前 Exit 之前，静默卸载同样清理。
+  RemoveDir(ExtractFileDir(ExpandConstant('{app}')));
   if DeleteDataCheckBox = nil then
     Exit; // 静默卸载：保留配置
   if not DeleteDataCheckBox.Checked then
@@ -331,12 +376,27 @@ begin
   DelTree(ExpandConstant('{localappdata}\IconDock'), True, True, True);
 end;
 
-// ============ 安装向导：目录校验、升级迁移与开机自启任务 ============
-// 全局状态在 InitializeWizard 记录，安装阶段（[Registry] Check / CurStepChanged）读取。
+// ============ 安装向导：首页集成、目录校验、升级迁移与开机自启 ============
+// 全局状态在 InitializeWizard 记录，安装阶段（[Registry]/[Icons] 的 Check 与
+// CurStepChanged）读取。独立的目录页与任务页已取消（DisableDirPage=yes、无 [Tasks]），
+// 安装位置与两个选项改由 BuildWelcomePage 在 Welcome 页创建。
 var
   gOldDir: String;
+  // 首页两个复选框的当前值。静默安装不创建控件，取默认值（开机自启勾选、桌面
+  // 快捷方式不勾，与旧版 [Tasks] 的默认一致）
+  gStartupChecked: Boolean;
+  gDesktopChecked: Boolean;
+  // 开机自启复选框的初始值：同目录交互式升级时，只有用户从"未勾选"改成"勾选"
+  // 才写 Run 值，没改就不动（避免覆盖用户在程序里改过的开关）
   gInitialStartupChecked: Boolean;
-  gInitialTaskCaptured: Boolean;
+  // 首页自建控件；静默安装不创建，保持 nil
+  DirPathLabel: TNewLabel;
+  DirChangeButton: TButton;
+  DirEditBox: TEdit;
+  DirBrowseButton: TButton;
+  StartupCheckBox: TNewCheckBox;
+  DesktopCheckBox: TNewCheckBox;
+  LicenseButton: TButton;
 
 function NormalizeDir(Dir: String): String;
 begin
@@ -374,9 +434,41 @@ begin
     Result := '0' + Result;
 end;
 
-// ============ 向导皮肤 ============
-// [Setup] 的 WizardStyle=modern dark hidebevels 已经把两条内置 bevel 隐藏了，
-// 这里再显式隐藏一遍（双保险），并收起右上角的小图位与左下角的小标签。
+// ============ 升级时序：等旧实例退出 ============
+// 客户端更新时 spawn 安装包后自己有序退出；安装器装完由 [Run] 拉起新版本。若旧实例
+// 的单实例锁（Local\IconDock.SingleInstance）还没释放，新版本启动后
+// acquire_single_instance 拿到 None 会直接退出，用户看到"更新完程序没了"。
+// 在 [Run] 之前最多等 15 秒，锁还在就 taskkill 兜底。全新安装没有旧实例，
+// OpenMutexW 立刻返回 0，不产生等待。
+function OpenMutexW(dwDesiredAccess: LongWord; bInheritHandle: Boolean; lpName: String): THandle;
+external 'OpenMutexW@kernel32.dll stdcall';
+
+function CloseHandle(hObject: THandle): Boolean;
+external 'CloseHandle@kernel32.dll stdcall';
+
+function WaitForOldInstanceToExit: Boolean;
+var
+  Mutex: THandle;
+  Waited: Integer;
+begin
+  Result := False;
+  for Waited := 0 to 150 do
+  begin
+    // SYNCHRONIZE = $00100000；锁已释放时 OpenMutexW 返回 0
+    Mutex := OpenMutexW($00100000, False, 'Local\IconDock.SingleInstance');
+    if Mutex = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+    CloseHandle(Mutex);
+    Sleep(100);
+  end;
+end;
+
+// ============ 向导皮肤与首页 ============
+// [Setup] 的 WizardStyle=modern hidebevels 已经把两条内置 bevel 隐藏了，这里再显式
+// 隐藏一遍（双保险），并收起右上角的小图位与左下角的小标签。
 // 首行静默守卫：静默安装没有向导界面，皮肤代码一行都不该跑。
 procedure ApplySkin();
 begin
@@ -397,6 +489,130 @@ begin
     WizardForm.ProgressGauge.Height := ScaleY(3);
 end;
 
+// ---- 首页（Welcome 页）：安装位置、开机自启、桌面快捷方式、许可协议 ----
+// 独立目录页与任务页已取消，这四项都排在 WelcomeLabel2 的实际位置之下（不写死坐标，
+// 主题换布局也不会错位）。控件的 Parent 是 WelcomePage，所以只在首页可见。
+
+// 点"更改…"：收起路径标签与本按钮，展开编辑框与"浏览…"
+procedure DirChangeClick(Sender: TObject);
+begin
+  DirPathLabel.Visible := False;
+  DirChangeButton.Visible := False;
+  DirEditBox.Visible := True;
+  DirBrowseButton.Visible := True;
+  DirEditBox.SetFocus();
+end;
+
+// 点"浏览…"：选中的目录写回编辑框
+procedure DirBrowseClick(Sender: TObject);
+var
+  Chosen: String;
+begin
+  if BrowseForFolder(ExpandConstant('{cm:ChooseDirTitle}'), Chosen) then
+    DirEditBox.Text := Chosen;
+end;
+
+// 点"查看协议"：把随包携带的 LICENSE 解到临时目录，用系统默认程序打开
+// （[Files] 里有一条 dontcopy 的 LICENSE，专供向导期取用）
+procedure ViewLicenseClick(Sender: TObject);
+var
+  ResultCode: Integer;
+begin
+  ExtractTemporaryFile('LICENSE');
+  ShellExec('open', ExpandConstant('{tmp}\LICENSE'), '', '', SW_SHOW, ewNoWait, ResultCode);
+end;
+
+procedure BuildWelcomePage();
+var
+  BaseLeft, RowTop, RowGap, RightEdge: Integer;
+  LicenseLabel: TNewLabel;
+begin
+  WizardForm.WelcomeLabel1.Caption := ExpandConstant('{cm:WelcomeTitle}');
+  WizardForm.WelcomeLabel2.Caption := ExpandConstant('{cm:WelcomeDesc}');
+  WizardForm.NextButton.Caption := ExpandConstant('{cm:InstallNow}');
+
+  BaseLeft := WizardForm.WelcomeLabel2.Left;
+  RowTop := WizardForm.WelcomeLabel2.Top + WizardForm.WelcomeLabel2.Height + ScaleY(20);
+  RowGap := ScaleY(26);
+  RightEdge := WizardForm.WelcomePage.Width - ScaleX(24);
+
+  // 安装位置：默认显示当前路径与"更改…"，点开后换成编辑框与"浏览…"
+  DirPathLabel := TNewLabel.Create(WizardForm);
+  DirPathLabel.Parent := WizardForm.WelcomePage;
+  DirPathLabel.Left := BaseLeft;
+  DirPathLabel.Top := RowTop;
+  DirPathLabel.AutoSize := True;
+  DirPathLabel.Caption := ExpandConstant('{cm:InstallTo}') + '：' + WizardDirValue;
+
+  DirChangeButton := TButton.Create(WizardForm);
+  DirChangeButton.Parent := WizardForm.WelcomePage;
+  DirChangeButton.Width := ScaleX(84);
+  DirChangeButton.Height := ScaleY(24);
+  DirChangeButton.Left := RightEdge - DirChangeButton.Width;
+  DirChangeButton.Top := RowTop - ScaleY(2);
+  DirChangeButton.Caption := ExpandConstant('{cm:Change}');
+  DirChangeButton.OnClick := @DirChangeClick;
+
+  DirEditBox := TEdit.Create(WizardForm);
+  DirEditBox.Parent := WizardForm.WelcomePage;
+  DirEditBox.Left := BaseLeft;
+  DirEditBox.Top := RowTop - ScaleY(2);
+  DirEditBox.Height := ScaleY(24);
+  DirEditBox.Text := WizardDirValue;
+  DirEditBox.Visible := False;
+
+  DirBrowseButton := TButton.Create(WizardForm);
+  DirBrowseButton.Parent := WizardForm.WelcomePage;
+  DirBrowseButton.Width := ScaleX(84);
+  DirBrowseButton.Height := ScaleY(24);
+  DirBrowseButton.Left := RightEdge - DirBrowseButton.Width;
+  DirBrowseButton.Top := RowTop - ScaleY(2);
+  DirBrowseButton.Caption := ExpandConstant('{cm:Browse}');
+  DirBrowseButton.Visible := False;
+  DirBrowseButton.OnClick := @DirBrowseClick;
+  DirEditBox.Width := DirBrowseButton.Left - BaseLeft - ScaleX(8);
+
+  // 两个选项：开机自启（默认按初始值）、桌面快捷方式（默认不勾）
+  StartupCheckBox := TNewCheckBox.Create(WizardForm);
+  StartupCheckBox.Parent := WizardForm.WelcomePage;
+  StartupCheckBox.Left := BaseLeft;
+  StartupCheckBox.Top := RowTop + RowGap;
+  StartupCheckBox.Width := RightEdge - BaseLeft;
+  StartupCheckBox.Caption := ExpandConstant('{cm:StartupTask}');
+  StartupCheckBox.Checked := gStartupChecked;
+
+  DesktopCheckBox := TNewCheckBox.Create(WizardForm);
+  DesktopCheckBox.Parent := WizardForm.WelcomePage;
+  DesktopCheckBox.Left := BaseLeft;
+  DesktopCheckBox.Top := RowTop + RowGap * 2;
+  DesktopCheckBox.Width := RightEdge - BaseLeft;
+  DesktopCheckBox.Caption := ExpandConstant('{cm:DesktopIconTask}');
+  DesktopCheckBox.Checked := gDesktopChecked;
+
+  // 许可协议：小字说明加"查看协议"按钮（GPL-3.0 全文同时随程序装到 {app}\LICENSE）
+  LicenseLabel := TNewLabel.Create(WizardForm);
+  LicenseLabel.Parent := WizardForm.WelcomePage;
+  LicenseLabel.Left := BaseLeft;
+  LicenseLabel.Top := RowTop + RowGap * 3 + ScaleY(6);
+  LicenseLabel.AutoSize := True;
+  LicenseLabel.Caption := ExpandConstant('{cm:AgreeLicense}');
+
+  LicenseButton := TButton.Create(WizardForm);
+  LicenseButton.Parent := WizardForm.WelcomePage;
+  LicenseButton.Width := ScaleX(96);
+  LicenseButton.Height := ScaleY(24);
+  LicenseButton.Left := RightEdge - LicenseButton.Width;
+  LicenseButton.Top := RowTop + RowGap * 3 + ScaleY(2);
+  LicenseButton.Caption := ExpandConstant('{cm:ViewLicense}');
+  LicenseButton.OnClick := @ViewLicenseClick;
+
+  // 中文系统下默认字体回退到宋体，统一指定微软雅黑 UI（系统没有时 VCL 自动回退）
+  DirPathLabel.Font.Name := 'Microsoft YaHei UI';
+  LicenseLabel.Font.Name := 'Microsoft YaHei UI';
+  StartupCheckBox.Font.Name := 'Microsoft YaHei UI';
+  DesktopCheckBox.Font.Name := 'Microsoft YaHei UI';
+end;
+
 procedure InitializeWizard;
 begin
   // 旧安装目录：优先取 WizardForm.PrevAppDir（UsePreviousAppDir=yes 时由 Setup 在
@@ -412,23 +628,31 @@ begin
         'InstallLocation', gOldDir);
   end;
   gOldDir := NormalizeDir(gOldDir);
-  gInitialStartupChecked := True; // 默认勾选（与 Tasks 定义一致）
-  gInitialTaskCaptured := False;
-  // 皮肤：静默安装不显示向导，ApplySkin 自身也有守卫
+
+  // 开机自启的初始值：升级时以实际 Run 值为准（用户可能在程序里改过开关），
+  // 全新安装默认勾选。桌面快捷方式默认不勾（与旧版 [Tasks] 的默认一致）
+  gInitialStartupChecked := True;
+  if gOldDir <> '' then
+    gInitialStartupChecked := RegValueExists(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Run', '{#MyAppName}');
+  gStartupChecked := gInitialStartupChecked;
+  gDesktopChecked := False;
+
+  // 目录页已禁用：升级时把首页目录填成上次安装目录（UsePreviousAppDir 之外再兜一层，
+  // 目录页不显示时 Setup 未必会替我们填）
+  if (gOldDir <> '') and (not WizardSilent()) then
+    WizardForm.DirEdit.Text := gOldDir;
+
+  // 皮肤与首页控件：静默安装没有向导界面，一行都不该跑
   if not WizardSilent() then
+  begin
     ApplySkin();
+    BuildWelcomePage();
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  // 任务复选框在进入 wpSelectTasks 时由 Setup 的 UpdatePage -> UpdateSelectTasksPage
-  // 才创建（InitializeWizard 阶段 TasksList 还是空的，WizardIsTaskSelected 读出来恒为
-  // False），所以首次到达任务页时记录初始勾选状态——此时用户还没机会改动。
-  if (CurPageID = wpSelectTasks) and (not gInitialTaskCaptured) then
-  begin
-    gInitialStartupChecked := WizardIsTaskSelected('startup');
-    gInitialTaskCaptured := True;
-  end;
   // 每页都重跑：Setup 切页时会重设控件状态
   if not WizardSilent() then
   begin
@@ -443,13 +667,22 @@ var
   DirExisted: Boolean;
 begin
   Result := True;
-  if CurPageID <> wpSelectDir then
+  if CurPageID <> wpWelcome then
     Exit;
   // 静默安装同样会模拟点击 Next，且 NextButtonClick 返回 False 会直接中止安装（不是
-  // 跳过页面）；静默安装没有目录页也不应弹中文提示，目录可写性/数据目录校验只在
+  // 跳过页面）；静默安装没有首页控件也不应弹中文提示，目录可写性/数据目录校验只在
   // 交互式向导里做。
   if WizardSilent() then
     Exit;
+
+  // 首页控件的状态同步进安装器：展开过目录就把编辑框写回 WizardForm.DirEdit（{app}
+  // 由它展开），两个选项写进全局变量（[Registry]/[Icons] 的 Check 读它们）
+  if (DirEditBox <> nil) and DirEditBox.Visible then
+    WizardForm.DirEdit.Text := DirEditBox.Text;
+  if StartupCheckBox <> nil then
+    gStartupChecked := StartupCheckBox.Checked;
+  if DesktopCheckBox <> nil then
+    gDesktopChecked := DesktopCheckBox.Checked;
 
   Dir := NormalizeDir(WizardDirValue);
   if Dir = '' then
@@ -506,16 +739,16 @@ begin
   Result := (gOldDir <> '') and (not IsSamePath(gOldDir, ExpandConstant('{app}')));
 end;
 
-// [Registry] 写 Run 值判定：
-//   - 全新安装：startup 勾选则写；
-//   - 升级换了目录：按 startup 勾选写（静默也写，否则旧值指向将被清理的旧 exe）；
-//   - 同目录交互式升级：仅当用户从“未勾选”改成“勾选”才写（没改则不动 Run）；
+// [Registry] 写 Run 值判定（Selected 来自首页”开机自动启动”复选框）：
+//   - 全新安装：勾选则写；
+//   - 升级换了目录：按勾选写（静默也写，否则旧值指向将被清理的旧 exe）；
+//   - 同目录交互式升级：仅当用户从”未勾选”改成”勾选”才写（没改则不动 Run）；
 //   - 同目录静默升级：不写（避免覆盖用户在程序里改过的开关）。
 function ShouldWriteStartupRun: Boolean;
 var
   Selected: Boolean;
 begin
-  Selected := WizardIsTaskSelected('startup');
+  Selected := gStartupChecked;
   if gOldDir = '' then
     Result := Selected
   else if UpgradeChangedDir() then
@@ -529,13 +762,13 @@ end;
 // [Registry] 删 Run 值判定（与 ShouldWriteStartupRun 同一套分支，取反方向）：
 //   - 全新安装：未勾选则删（清理残留）；
 //   - 升级换了目录：未勾选则删；
-//   - 同目录交互式升级：仅当用户从“勾选”改成“未勾选”才删；
+//   - 同目录交互式升级：仅当用户从”勾选”改成”未勾选”才删；
 //   - 同目录静默升级：不删。
 function ShouldDeleteStartupRun: Boolean;
 var
   Selected: Boolean;
 begin
-  Selected := WizardIsTaskSelected('startup');
+  Selected := gStartupChecked;
   if gOldDir = '' then
     Result := not Selected
   else if UpgradeChangedDir() then
@@ -544,6 +777,13 @@ begin
     Result := False
   else
     Result := gInitialStartupChecked and (not Selected);
+end;
+
+// [Icons] 桌面快捷方式的 Check：首页"创建桌面快捷方式"复选框勾选才建
+// （静默安装不创建控件，gDesktopChecked 取默认值 False，与旧版一致）
+function ShouldCreateDesktopIcon: Boolean;
+begin
+  Result := gDesktopChecked;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -559,11 +799,16 @@ begin
   end
   else if CurStep = ssPostInstall then
   begin
+    // [Run] 马上要拉起新版本：等旧实例的单实例锁释放，否则新版本启动即退出
+    if not WaitForOldInstanceToExit() then
+      KillIconDockProcess();
     if UpgradeChangedDir() then
     begin
-      // 新版已落到新目录，清理旧目录里的安装文件：主程序 + 卸载器文件
-      // （unins000.* 及 Inno 可能生成的 unins001.* 等）。
+      // 新版已落到新目录，清理旧目录里的安装文件：主程序、随包的许可与说明、
+      // 卸载器文件（unins000.* 及 Inno 可能生成的 unins001.* 等）。
       DeleteFile(gOldDir + '\{#MyAppExe}');
+      DeleteFile(gOldDir + '\LICENSE');
+      DeleteFile(gOldDir + '\README.md');
       for I := 0 to 9 do
       begin
         DeleteFile(gOldDir + '\unins' + Pad3(I) + '.exe');
@@ -572,8 +817,8 @@ begin
       end;
       // 旧目录为空才删：RemoveDir 对非空目录失败，保留用户自己的文件。
       RemoveDir(gOldDir);
-      // 桌面快捷方式任务未勾选且路径变了：旧桌面 .lnk 还指向旧目录 exe，删除。
-      if not WizardIsTaskSelected('desktopicon') then
+      // 桌面快捷方式未勾选且路径变了：旧桌面 .lnk 还指向旧目录 exe，删除。
+      if not gDesktopChecked then
         DeleteFile(ExpandConstant('{autodesktop}\{#MyAppName}.lnk'));
     end;
   end;
