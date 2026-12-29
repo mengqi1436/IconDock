@@ -27,7 +27,7 @@ Windows 桌面图标收纳面板（Rust + Slint 1.19）。权威设计文档：`
 - 测试前置：`TMP`/`TEMP` 指到 `target/tmp`（沙箱不许写系统 TEMP）。中文测试过滤词在 Git Bash 下可能匹配不到，普通过滤词用 ASCII。
 - 推送前本地必须全绿：`cargo clippy --workspace --all-targets -- -D warnings` + `cargo fmt --check` + 测试。
 - CI 跑在 Windows Server 2022（无 Mica 等 Win11 能力）：行为随系统版本变化的函数，**参数校验排在版本检查前面**。本地复现集成用 `cargo test --workspace --locked --no-fail-fast`（默认写法在首个失败二进制处就停）；模拟旧系统可把版本检查临时改成恒真再跑。
-- 发版前再跑 `cargo test --release --workspace --locked`（app 组冷编译超 3 分钟）与 `scripts/check-imports.ps1 target/release/IconDock.exe`。发版步骤：根 `Cargo.toml` 升版本号 → `cargo update -w` → 提交推送 → 等 main 的 CI 绿 → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。若远端有 bot 回写的清单提交，先 `git pull --rebase` 再推。
+- 发版由推 `v*` 标签触发 `.github/workflows/release.yml`：三个并行 job（`test` 跑 debug 测试并复用 main 的 check 缓存、`build` 用 `cargo build --release -p icondock-app --locked` 出正式 exe 并核对导入表、`publish` 汇总前两者做打包签名发布与清单回写；实测约 5 分半，旧单 job 约 11 分钟）。发版步骤：根 `Cargo.toml` 升版本号 → `cargo update -w` → 提交推送 → 等 main 的 CI 绿 → `git tag -a vX.Y.Z` → `git push origin main vX.Y.Z`。若远端有 bot 回写的清单提交，先 `git pull --rebase` 再推。
 - `scripts/run-check.ps1` 是带键鼠空闲门控的运行验证，`release-manifest.ps1` 是清单签名；本地产物打包都不用它们。
 - 推送前清洗 `docs/verification/` 里的本机路径（用户名、盘符）。
 - 拉取 GitHub 文件内容用 `gh api repos/<owner>/<repo>/contents/<path> --jq '.content' | base64 -d`（raw.githubusercontent.com 直链在本机网络间歇 404/裂图）；删 Release 用 `gh release delete <标签> --yes --cleanup-tag`（连远端标签一起删）。
