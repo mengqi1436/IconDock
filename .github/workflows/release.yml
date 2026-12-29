@@ -1,9 +1,14 @@
 name: Release
 
 # 推送 v* 标签时的完整发布流程（DESIGN.md 9.4）：
-# 构建 -> 核对导入表 -> （可选）代码签名 -> 编译安装包 -> 给安装包签名
-# -> SHA256SUMS -> 给 latest.json 签名并自检 -> 创建 Release 上传四件套
-# -> 把 update/ 清单提交回 main（客户端读 main 的 raw 链接）。
+# 三个并行 job：test（debug 测试，恢复默认分支 main 的 check 缓存）→
+# build（release 构建 + 核对导入表 + 上传 exe）→ publish（needs 两者：编译安装包、
+# 可选代码签名、SHA256SUMS、清单签名自检、创建 Release 上传四件套、清单回写 main）。
+#
+# 为什么要拆：旧单 job 里先 cargo test --release（每个测试可执行文件各做一次全图
+# fat LTO 链接，约 7 分钟）再 cargo build --release（2 分钟），发布约 11 分钟。
+# 现在测试用 debug 并共享 ci.yml 的 main check 缓存（约 1 分钟），与 build 并行，
+# 实测约 5 分半完成。
 #
 # 2026-12-28 起分发只有安装包（产品决定）：不再上传裸 IconDock.exe，
 # 清单 url 指向安装包，客户端更新即静默重装。
@@ -20,7 +25,7 @@ on:
     tags: ["v*"]
 
 # 创建 Release 与把清单提交回 main 都需要 contents: write。
-# 并发保护：同一个标签的重复推送串行执行。
+# 并发保护：同一个标签的重复推送串行执行（发布不能被中途取消）。
 permissions:
   contents: write
 
@@ -32,27 +37,65 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      # 官方缓存规则允许标签运行恢复默认分支 main 的缓存；shared-key 用 check
+      # 与 ci.yml 的 check job 共用同一份 debug 缓存（不保存，避免覆盖 main 的缓存）。
+      # 测试用 debug 配置：旧 --release 测试会给每个测试目标各做一次全图 LTO 链接。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+          save-if: false
+
+      - name: 测试
+        run: cargo test --workspace --locked
+
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+          save-if: false
+
+      # --locked 按仓库 Cargo.lock 构建；-p icondock-app 不编译用不到的 release 版 xtask
+      - name: 构建
+        run: cargo build --release -p icondock-app --locked
+
+      # 发出去的产物不能依赖系统的 VC++ 运行库。脚本自己解析 PE，不依赖 dumpbin
+      # （与 ci.yml 核对的是同一个脚本，那边核对的是调试版产物）。
+      - name: 核对导入表
+        shell: pwsh
+        run: ./scripts/check-imports.ps1 target/release/IconDock.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icondock-exe
+          path: target/release/IconDock.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [test, build]
     runs-on: windows-2022
     env:
       GH_TOKEN: ${{ github.token }}
       ICONDOCK_SIGNING_KEY: ${{ secrets.ICONDOCK_SIGNING_KEY }}
       ICONDOCK_PFX_BASE64: ${{ secrets.ICONDOCK_PFX_BASE64 }}
       ICONDOCK_PFX_PASSWORD: ${{ secrets.ICONDOCK_PFX_PASSWORD }}
-
     steps:
       - uses: actions/checkout@v4
 
-      # 缓存 key 由 Cargo.lock / Cargo.toml / rustc 版本决定；本 job 里把
-      # update/latest.json 提交回 main 不影响这些输入，rust-cache 的
-      # post 步骤照常工作，不需要改动。
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: icondock-exe
+          path: target/release
 
-      # 所有 run 步骤显式用 shell: pwsh（镜像预装 PowerShell 7.6）：
-      # runner 上没有 Windows PowerShell 5.1 的 GBK 解读问题，脚本按 UTF-8 无 BOM
-      # 读取没有歧义；scripts/release-manifest.ps1 自带 BOM，5.1/7 都能跑。
-      # （windows runner 的默认 shell 本就是 pwsh，显式写出是防止默认值变化。）
-
+      # 所有 run 步骤显式用 shell: pwsh（镜像预装 PowerShell 7.6）。
       # 版本号取自根 Cargo.toml（[workspace.package] version），不手抄；
       # 并核对与标签一致（v1.2.3 <-> 1.2.3），防止发错版。
       - name: 提取版本号并核对标签
@@ -77,28 +120,11 @@ jobs:
             throw "未配置 Secret ICONDOCK_SIGNING_KEY（cargo xtask keygen 生成的 base64 私钥）"
           }
 
-      # 发布前把测试跑一遍：发出去的产物必须是测试通过的提交。--locked 保证按
-      # 仓库里的 Cargo.lock 构建，不悄悄换依赖版本
-      - name: 测试
-        run: cargo test --release --workspace --locked
-
-      - name: 构建
-        run: cargo build --release --locked
-
-      # 发出去的产物不能依赖系统的 VC++ 运行库（与 ci.yml 核对的是同一个脚本，那边核对的
-      # 是调试版产物）。脚本自己解析 PE，不依赖 dumpbin
-      - name: 核对导入表
-        shell: pwsh
-        run: ./scripts/check-imports.ps1 target/release/IconDock.exe
-
-      # ---- 代码签名（可选）：signtool 来自镜像预装的 Windows SDK
-      # （Windows2022-Readme.md：Installed Windows SDKs 10.0.22621.0 / 10.0.26100.0 等，
-      # signtool.exe 在 <SDK>\bin\<版本>\x64\ 下），取版本号最高的一个。 ----
+      # ---- 代码签名（可选）：signtool 来自镜像预装的 Windows SDK，取版本号最高的一个 ----
       - name: 定位 signtool
         if: env.ICONDOCK_PFX_BASE64 != ''
         shell: pwsh
         run: |
-          # 结构：<SDK 版本目录>\x64\signtool.exe，取版本号最高的一个
           $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory |
             Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
             Sort-Object { [version]$_.Name } -Descending |
@@ -109,10 +135,8 @@ jobs:
           "SIGNTOOL=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "signtool：$signtool"
 
-      # ---- 编译安装包。Inno Setup 无需安装：windows-2022 镜像预装
-      # InnoSetup 6.7.1（Windows2022-Readme.md；由镜像构建的 toolset-2022.json
-      # 经 Chocolatey 安装）。ISCC 默认路径 C:\Program Files (x86)\Inno Setup 6\。
-      # 版本号经 /D 传入 iss（iss 里的 AppVersion 有 0.0.0 兜底，防止误发没版本的包）。
+      # 编译安装包。Inno Setup 无需安装：windows-2022 镜像预装 InnoSetup 6.7.1，
+      # ISCC 默认路径 C:\Program Files (x86)\Inno Setup 6\。版本号经 /D 传入 iss。
       - name: 编译安装包
         shell: pwsh
         run: |
@@ -147,7 +171,7 @@ jobs:
             $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $(Split-Path $f -Leaf)"
           }
-          # 每行用 LF 结尾，与 sha256sum 系工具的惯例一致（Set-Content 会写成 CRLF）
+          # 每行用 LF 结尾，与 sha256sum 工具的惯例一致（Set-Content 会写成 CRLF）
           [IO.File]::WriteAllText(
             (Join-Path $PWD 'artifacts\SHA256SUMS'),
             (($lines -join "`n") + "`n"),
@@ -156,8 +180,7 @@ jobs:
 
       # ---- 更新清单：生成 -> 签名 -> 脚本内自动 cargo xtask verify 自检。
       # 清单的 url 与 sha256 都指向安装包（分发只有安装包，客户端更新即静默重装）。
-      # 脚本会打印 verify 的四个字段；OutDir 指向仓库 update/，这两个文件
-      # 稍后提交回 main（客户端读 raw.githubusercontent.com/main/update/latest.json）。
+      # OutDir 指向仓库 update/，这两个文件稍后提交回 main（客户端读 main 的 raw 链接）。
       - name: 生成并签名更新清单
         shell: pwsh
         run: |
@@ -178,7 +201,7 @@ jobs:
             update/latest.sig
           if-no-files-found: error
 
-      # ---- 创建 Release：自动生成的发布说明；上传四件套（安装包、校验和、清单、签名）。
+      # ---- 创建 Release：上传四件套（安装包、校验和、清单、签名）。
       - name: 创建 Release 并上传
         shell: pwsh
         run: |
@@ -193,11 +216,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "gh release create 失败（退出码 $LASTEXITCODE）" }
 
       # ---- 把 update/latest.json 与 latest.sig 提交回 main：
-      # 客户端读的是 main 的 raw 链接（不走 API、不占配额）。
-      # [skip ci] 防止这次提交再次触发 CI。并发处理：先 fetch main 并 rebase
-      # （本提交只动 update/ 两个文件，冲突概率极低；真冲突时失败转人工）。
-      # 注意：若 main 配置了分支保护，需放行 github-actions[bot] 推送，
-      # 否则此步会失败。
+      # 客户端读的是 main 的 raw 链接（不走 API、不占配额）。[skip ci] 防止这次提交再次触发 CI。
+      # 并发处理：先 fetch main 并 rebase（本提交只动 update/ 两个文件，冲突概率极低）。
+      # 注意：若 main 配置了分支保护，需放行 github-actions[bot] 推送，否则此步会失败。
       - name: 提交更新清单回 main
         shell: pwsh
         run: |
