@@ -1,18 +1,14 @@
-//! base64 编解码（RFC 4648 标准字母表，带 padding）。
-//!
-//! 不引入 base64 crate 的原因：根 Cargo.toml 的 workspace.dependencies 没有声明它，
-//! 而 icondock-app 的依赖只允许引用 workspace 已声明的条目。本模块只有解码一个函数，
-//! 手写 + 测试足够；解码结果随后都要过 ed25519 验签，错误数据拦不住验签这一关。
+//! base64 解码（RFC 4648 标准字母表，带填充）。
+//! 只用解码一个功能就不额外引依赖；解出来的数据随后都要过 ed25519 验签，错了也过不去。
 
-/// 解码 base64 文本。容忍前后空白与换行；解码长度无需按 4 对齐校验（宽松处理），
-/// 因为调用方随后都会做固定长度检查（公钥 32 字节、签名 64 字节）。
+/// 解码 base64，忽略空白和填充符后的对齐要求：调用方会检查解码长度（公钥 32 字节、签名 64 字节）。
 pub fn decode(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
     let mut seen_padding = false;
     for ch in input.chars() {
-        // 签名文件可能带结尾换行，环境变量可能带首尾空格，统一跳过空白
+        // 文件末尾换行或首尾空格统一跳过
         if ch.is_whitespace() {
             continue;
         }
@@ -47,7 +43,7 @@ mod tests {
 
     #[test]
     fn rfc4648_已知向量() {
-        // RFC 4648 第 10 节的测试向量
+        // RFC 4648 标准测试向量
         let cases: [(&str, &str); 8] = [
             ("", ""),
             ("Zg==", "f"),
@@ -56,7 +52,6 @@ mod tests {
             ("Zm9vYg==", "foob"),
             ("Zm9vYmE=", "fooba"),
             ("Zm9vYmFy", "foobar"),
-            // URL 常见的带换行形式
             ("Zm9v\n", "foo"),
         ];
         for (encoded, raw) in cases {
@@ -67,7 +62,6 @@ mod tests {
     #[test]
     fn 非法字符报错() {
         assert!(decode("Zm9*").is_err());
-        // 填充符后还有数据
         assert!(decode("Z=m9v").is_err());
     }
 

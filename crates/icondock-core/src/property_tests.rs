@@ -11,7 +11,6 @@ use crate::model::{
 use crate::platform::{LibrarySource, Platform, ScannedTarget};
 use crate::search::{normalize, NameIndex};
 
-/// 固定种子 xorshift64*：任何一步输出只由种子与调用次序决定。
 struct Rng(u64);
 
 impl Rng {
@@ -102,7 +101,7 @@ fn pick_or_ghost(rng: &mut Rng, ids: &[String], ghost: &str) -> String {
     }
 }
 
-/// 要求 1：200 组种子 × 60 步真实 layout_ops 随机序列，每步断言不变量且同种子双跑结果一致。
+// 200 组种子各跑 60 步随机操作：同种子跑两遍结果必须一模一样。
 #[test]
 fn layout_ops_200_seeds_random_sequences_and_replay() {
     let mut total_err = 0usize;
@@ -126,7 +125,7 @@ fn run_layout_sequence(seed: u64) -> (Layout, usize) {
     let mut expected_tabs = 0usize;
     let mut err_count = 0usize;
 
-    // 固定预热：每个种子必踩「系统工具无显示设置」分支，且开局有一个用户分页
+    // 先固定踩一次「系统工具不能改显示设置」，免得纯随机漏掉这个分支
     let warm_a = create_tab(&mut layout, &mut ids);
     expected_tabs += 1;
     let warm_sys = add_target_to_tab(&mut layout, &warm_a, &pool[7], &mut ids).unwrap();
@@ -404,7 +403,7 @@ fn 改过显示设置的已入库目标在应用库视图里只有一条且继�
     );
     assert!(item.target.display().unwrap().run_as_admin);
 
-    // 布局被手改 JSON 塞入同身份不同 ID（scan 为空也须只留最小 ID 一条）
+    // 手改 JSON 可能塞进同身份不同 ID 的数据，视图也只能出一条
     let mut multi = layout.clone();
     multi.targets.insert("t-dup-copy".into(), target.clone());
     let empty_items = build_library_view_with(
@@ -424,7 +423,7 @@ fn 改过显示设置的已入库目标在应用库视图里只有一条且继�
     assert_eq!(empty_items[0].id.as_deref(), Some(tid.as_str()));
 }
 
-/// 属性 1（I05/I06）：identity_key 对 display/resolved/大小写/斜杠/空白免疫、跨类型隔离；视图按身份合并。
+/// 身份键不受改名、快照、路径大小写和斜杠影响，但不同类型彼此隔离；视图按身份合并。
 #[test]
 fn identity_key_and_library_view_merge_properties() {
     let mut rng = Rng::new(0xA11CE);
@@ -608,7 +607,7 @@ fn 重复工具列表载入去重且move_tool返回真实变化() {
     );
 }
 
-/// 属性 2（I07/I08）：enabled_tools 无重复、新勾选排末尾、move_tool 返回值 == 实际顺序变化。
+/// `enabled_tools` 不重复、新勾选排末尾，`move_tool` 返回值必须如实反映顺序有没有变。
 #[test]
 fn settings_tool_sequences_match_reference_model() {
     let mut rng = Rng::new(0x70015);
@@ -664,7 +663,7 @@ fn settings_tool_sequences_match_reference_model() {
     }
 }
 
-/// 属性 3（I10/I11）：脏 Layout 下 prune 幂等与引用契约、import_bundle 闭合与往返相等。
+/// 手工塞进脏引用后：prune 幂等且不破坏分页列表，导入后引用闭合、导出再导入相等。
 #[test]
 fn prune_and_import_bundle_properties() {
     let mut rng = Rng::new(0x1F0B);
@@ -702,7 +701,6 @@ fn prune_and_import_bundle_properties() {
             layout.hidden_targets.push(h);
         }
 
-        // import_bundle：页 ID 唯一、entry 引用闭合且无共享、身份键合并、hidden 去重、往返相等
         let bundle = ExportBundle {
             layout: layout.clone(),
             settings: Settings::default(),
@@ -747,7 +745,6 @@ fn prune_and_import_bundle_properties() {
         let json = export_json(&imported, &Settings::default()).unwrap();
         assert_eq!(import_json(&json).unwrap().layout, imported);
 
-        // prune_orphans：只删孤儿 entry 与无引用目标、不动 tab.entries 序列、二次幂等
         let before = layout.clone();
         let ref_e = before.referenced_entry_ids();
         let ref_t = before.referenced_target_ids();
@@ -786,7 +783,7 @@ fn prune_and_import_bundle_properties() {
     }
 }
 
-/// 属性 4（I14）：normalize 幂等、空规范化不命中、matches(q)==matches(normalize(q))、子串单调。
+/// 搜索规范化幂等；查询规范化前后结果一致，命中的查询其子串也必须命中。
 #[test]
 fn search_normalize_and_match_properties() {
     const CHARS: &[char] = &[

@@ -1,7 +1,4 @@
-//! 应用库规则：过滤、失效判定、视图构建与筛选（`docs/DESIGN.md` 6.3 与 4.4）。
-//!
-//! 输入是最近一次扫描结果（来自 [`Platform::scan_library`]）和当前布局，
-//! 输出"应用库视图"。视图是纯数据：界面层拿它渲染"添加"窗口和搜索列表。
+//! 应用库规则：关键词过滤、失效判定，以及把扫描结果和布局合成界面用的列表。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,8 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::model::{normalize_path, Layout, ResolvedShortcut, Target};
 use crate::platform::{LibrarySource, Platform, PlatformError, ScannedTarget};
 
-/// 过滤关键词。名称含其中之一（不区分大小写的子串）就不在应用库里显示。
-/// 规则来自 6.3，`install` 与 `setup` 是对抗审查 A4 补上的。
+/// 扫描到的条目名字里带这些词（不分大小写）就默认藏起来，免得卸载、说明文档混进添加列表。
 pub const FILTER_KEYWORDS: [&str; 10] = [
     "卸载",
     "uninstall",
@@ -24,7 +20,6 @@ pub const FILTER_KEYWORDS: [&str; 10] = [
     "license",
 ];
 
-/// 一个名称是否命中过滤规则。`enabled` 为 false 时规则关闭，一律不过滤。
 pub fn matches_filter_rules(name: &str, enabled: bool) -> bool {
     if !enabled {
         return false;
@@ -35,8 +30,7 @@ pub fn matches_filter_rules(name: &str, enabled: bool) -> bool {
         .any(|keyword| lower.contains(keyword))
 }
 
-/// 一个条目属于"添加"窗口四类筛选中的哪一类。
-/// 系统工具不属于任何一类（它的分页由设置勾选生成，不从应用库添加）。
+/// 「添加」窗口的四类筛选；系统工具不在这里添加（由设置勾选生成），返回 `None`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryType {
     App,
@@ -45,7 +39,6 @@ pub enum EntryType {
     Url,
 }
 
-/// 目标归入哪一类筛选。
 pub fn entry_type(target: &Target) -> Option<EntryType> {
     match target {
         Target::Lnk { .. } | Target::Appx { .. } => Some(EntryType::App),
@@ -56,58 +49,41 @@ pub fn entry_type(target: &Target) -> Option<EntryType> {
     }
 }
 
-/// 应用库视图里的一条。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryItem {
-    /// 目标在布局里的 ID。扫描到但还没加入布局的目标没有 ID，加入时才分配。
+    /// 布局里的目标 ID；刚扫描到、还没加入布局的目标还没有 ID。
     pub id: Option<String>,
     pub target: Target,
-    /// 显示名：用户的显示覆盖优先，其次扫描名，最后目标自带的默认名。
+    /// 显示优先级：覆盖名 > 扫描名 > 目标默认名。
     pub name: String,
-    /// 来源。布局里独有的目标（手动添加的文件、导入后失效的目标）没有来源。
     pub source: Option<LibrarySource>,
-    /// 名称命中过滤规则。只对扫描来源的条目做过滤，用户手动添加的不误伤。
+    /// 命中关键词过滤（只对扫描来源生效，手动添加的不误伤）。
     pub filtered: bool,
-    /// 在应用库里被手动隐藏。
     pub hidden: bool,
-    /// 已加入任何分页。
     pub in_tabs: bool,
-    /// 已失效（判定规则见 [`is_target_invalid`]）。程序不会自动删除，只显示灰色。
+    /// 失效只标灰显示，程序不自动删用户数据。
     pub invalid: bool,
 }
 
-/// 构建视图需要的全部输入。
 pub struct LibraryInput<'a> {
     pub platform: &'a dyn Platform,
     pub layout: &'a Layout,
-    /// 最近一次扫描的结果。为空时视图只剩布局里已有的目标。
     pub scan: &'a [ScannedTarget],
-    /// 过滤规则是否启用（来自设置）。
     pub filter_enabled: bool,
 }
 
-/// 构建应用库视图：扫描结果与布局里的目标合并、去重，并算出各标志位。
-///
-/// 顺序：先扫描结果（按扫描顺序），再布局里独有的目标（按 ID 排序），保持稳定。
-///
-/// 失效判定对每个目标逐条现算（[`is_target_invalid`]，快捷方式要解析目标）。
-/// 扫描线程已经把判定表算好时，改走 [`build_library_view_with`] 免去解析。
+/// 合并扫描结果和布局目标：先放扫描结果（保持扫描顺序），再补布局独有的目标（按 ID 排保证稳定）。
+/// 逐个现场判失效要解析快捷方式，后台已经算好时改用 [`build_library_view_with`] 查表。
 pub fn build_library_view(input: &LibraryInput) -> Vec<LibraryItem> {
     build_library_view_with(input, &|_| None)
 }
 
-/// [`build_library_view`] 的查表变体：`invalid` 对某目标返回 `Some(是否失效)` 时
-/// 直接采信，返回 `None` 才现场判定（[`is_target_invalid`]）。
-///
-/// 两条路径的语义：生产里扫描线程对每个扫描条目算好判定随结果带回（快捷方式
-/// 解析都在后台线程），主线程重建视图时对扫描来源的目标查表；表里没有的目标
-/// （布局独有的手动条目等）仍现算。测试与工具可以用任意闭包替代表。
+/// `invalid` 返回 `Some` 就直接采信（让扫描线程在后台算好），返回 `None` 才在这里现场解析判定。
 pub fn build_library_view_with(
     input: &LibraryInput<'_>,
     invalid: &dyn Fn(&Target) -> Option<bool>,
 ) -> Vec<LibraryItem> {
-    // 布局里的目标 ID。按身份键合并（路径大小写/斜杠与 display 差异不拆成两条）；
-    // 同一个身份键若有多个 ID，按 ID 排序后取先遇到的，保证结果稳定。
+    // 按身份键合并目标；同一身份有多个 ID 时取排序后的第一个，保证每次结果一样
     let mut id_of_target: HashMap<String, &str> = HashMap::new();
     let targets_by_id: BTreeMap<&String, &Target> = input.layout.targets.iter().collect();
     for (id, target) in &targets_by_id {
@@ -120,15 +96,13 @@ pub fn build_library_view_with(
     let mut items = Vec::new();
     let mut seen_targets: HashSet<String> = HashSet::new();
 
-    // 扫描来源的条目
     for scanned in input.scan {
         let key = scanned.target.identity_key();
         if !seen_targets.insert(key.clone()) {
-            // 同一个目标出现多次（用户级与系统级目录指向同一文件）只留一条
             continue;
         }
         let id = id_of_target.get(&key).map(|id| (*id).to_owned());
-        // 已入库的目标继承布局里的自定义显示设置（重命名、图标、提权等）
+        // 已入库的目标要带上用户改过的名字、图标等显示设置
         let mut view_target = scanned.target.clone();
         if let Some(layout_display) = id
             .as_deref()
@@ -152,8 +126,7 @@ pub fn build_library_view_with(
         ));
     }
 
-    // 布局里独有的目标：手动添加的文件、文件夹、网址，以及失效后扫描不再返回的。
-    // 同身份多个 ID 时把见过的身份键也记入 seen_targets，保证只取按 ID 排序最先的一条。
+    // 布局里独有的目标（手动加的文件、网址，或扫描已经扫不到的失效项）也放进列表
     for (id, target) in &targets_by_id {
         if !seen_targets.insert(target.identity_key()) {
             continue;
@@ -199,7 +172,7 @@ fn make_item(
     }
 }
 
-/// 最近一次扫描里所有商店应用的 AUMID（统一小写）。失效判定用。
+/// 本次扫描到的商店应用 AUMID（转小写），用来判断商店应用还在不在。
 pub fn known_aumids(scan: &[ScannedTarget]) -> HashSet<String> {
     scan.iter()
         .filter_map(|scanned| match &scanned.target {
@@ -209,18 +182,8 @@ pub fn known_aumids(scan: &[ScannedTarget]) -> HashSet<String> {
         .collect()
 }
 
-/// 判定一个目标是否失效。规则来自 6.3：
-///
-/// | 类型 | 判定 |
-/// |---|---|
-/// | 快捷方式 | `.lnk` 文件不存在，或解析出的目标非空且文件不存在 |
-/// | 商店应用 | AUMID 不在最近一次扫描结果里 |
-/// | 文件、文件夹 | 路径不存在 |
-/// | 网址、系统工具 | 不判失效 |
-///
-/// 解析快捷方式时的 `Ok(None)` 表示目标为空（MSI 广告快捷方式），不算失效；
-/// 除"文件不存在"（[`PlatformError::NotFound`]）之外的解析错误按正常处理，
-/// 宁可显示一个点了会失败的条目，也不误删。
+/// 失效判定：快捷方式或它的目标文件不在、商店应用不在本次扫描里、文件/文件夹路径不在。
+/// 网址和系统工具永不失效；快捷方式目标为空（MSI 广告快捷方式）或解析报普通错误时也不算失效——宁可留着，别误删。
 pub fn is_target_invalid(
     target: &Target,
     known_aumids: &HashSet<String>,
@@ -230,7 +193,7 @@ pub fn is_target_invalid(
         Target::Lnk { path, resolved, .. } => {
             let path = Path::new(path);
             if !path.exists() {
-                // 桌面快捷方式被删后，只要保存过解析出的真实目标且它还在，就仍可用
+                // 快捷方式本体被删了，但之前存下的真实目标还在就还能用
                 return match resolved {
                     Some(saved) => !Path::new(&saved.path).exists(),
                     None => true,
@@ -249,11 +212,7 @@ pub fn is_target_invalid(
     }
 }
 
-/// "打开所在位置"要在资源管理器里选中的路径。
-///
-/// 快捷方式穿透到解析出的目标（定位到应用本体而不是 `.lnk` 自己）；
-/// 解析失败、目标为空、目标不存在时退回快捷方式自己。文件与文件夹就是自身。
-/// 商店应用、网址、系统工具没有磁盘路径，返回 `None`。
+/// 「打开所在位置」要定位的路径：快捷方式优先选真实目标，解析不到或目标已不存在才退回 `.lnk` 自己；商店应用、网址、系统工具没有磁盘路径返回 `None`。
 pub fn location_to_reveal(target: &Target, platform: &dyn Platform) -> Option<PathBuf> {
     match target {
         Target::Lnk { path, resolved, .. } => {
@@ -272,8 +231,7 @@ pub fn location_to_reveal(target: &Target, platform: &dyn Platform) -> Option<Pa
     }
 }
 
-/// 布局里还没有解析快照、且 `.lnk` 文件仍在的快捷方式路径（去重）。
-/// 后台补全线程拿它逐条解析。
+/// 收集存在但还没解析快照的快捷方式路径（去重），交给后台线程补解析。
 pub fn missing_lnk_paths(layout: &Layout) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -293,8 +251,7 @@ pub fn missing_lnk_paths(layout: &Layout) -> Vec<PathBuf> {
     out
 }
 
-/// 用扫描结果里同路径快捷方式的解析快照，补全布局里还没有快照的快捷方式。
-/// 只填 `resolved`，不动用户的显示设置；返回是否有改动。
+/// 用扫描结果里同路径的快照补齐布局里缺快照的快捷方式，只填 `resolved` 不改用户显示设置。
 pub fn merge_resolved_from_scan(layout: &mut Layout, scan: &[ScannedTarget]) -> bool {
     let mut by_path: HashMap<String, ResolvedShortcut> = HashMap::new();
     for scanned in scan {
@@ -312,7 +269,6 @@ pub fn merge_resolved_from_scan(layout: &mut Layout, scan: &[ScannedTarget]) -> 
     apply_resolved_map(layout, &by_path)
 }
 
-/// 把后台补全得到的解析快照写回布局（按路径匹配，只补 `resolved` 为空的快捷方式）。
 pub fn apply_resolved_patches(
     layout: &mut Layout,
     patches: &[(PathBuf, Option<ResolvedShortcut>)],
@@ -346,7 +302,6 @@ fn apply_resolved_map(layout: &mut Layout, by_path: &HashMap<String, ResolvedSho
     changed
 }
 
-/// "添加"窗口的类型筛选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TypeFilter {
     #[default]
@@ -357,21 +312,16 @@ pub enum TypeFilter {
     Url,
 }
 
-/// 应用库视图的筛选条件，对应"添加"窗口的控件。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LibraryQuery {
     pub type_filter: TypeFilter,
-    /// "仅看未加入任何分页"
     pub only_not_in_tabs: bool,
-    /// 是否显示手动隐藏的条目（默认不显示）
     pub include_hidden: bool,
-    /// 是否显示命中过滤规则的条目（默认不显示）
     pub include_filtered: bool,
-    /// 是否显示失效的条目（默认不显示；重新定位流程需要打开）
+    /// 默认不显示失效项，只有「重新定位」流程会打开。
     pub include_invalid: bool,
 }
 
-/// 按条件筛出视图里的条目（借用，不改变顺序）。
 pub fn filter_items<'a>(items: &'a [LibraryItem], query: &LibraryQuery) -> Vec<&'a LibraryItem> {
     items
         .iter()
@@ -426,7 +376,6 @@ mod tests {
         }
     }
 
-    /// 在临时目录里造一个真实存在的文件，返回它的路径。
     fn touch(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, b"").expect("创建文件不应失败");
@@ -454,8 +403,6 @@ mod tests {
         assert!(matches_filter_rules("README!", true));
         assert!(matches_filter_rules("LICENSE.txt", true));
         assert!(matches_filter_rules("许可证信息", true));
-        // 十个关键词里上面已覆盖 9 个，补上"帮助"对应的英文之外的其余检查：
-        // 逐个关键词确认都能命中
         for keyword in FILTER_KEYWORDS {
             let name = format!("某某{keyword}某某");
             assert!(
@@ -475,46 +422,37 @@ mod tests {
     #[test]
     fn invalid_rules_for_shortcuts() {
         let dir = tempfile::tempdir().expect("临时目录不应失败");
-        // 三个真实存在的 .lnk 文件，解析结果各不相同
         for name in ["ok.lnk", "dead.lnk", "empty.lnk"] {
             touch(dir.path(), name);
         }
         touch(dir.path(), "target.exe");
         let platform = FakePlatform::new(FakeState {
             shortcut_targets: HashMap::from([
-                // 存在且目标存在
                 (
                     dir.path().join("ok.lnk"),
                     Some(dir.path().join("target.exe")),
                 ),
-                // 存在但目标不存在
                 (
                     dir.path().join("dead.lnk"),
                     Some(PathBuf::from("C:\\nowhere\\gone.exe")),
                 ),
-                // 目标为空（MSI 广告快捷方式）
                 (dir.path().join("empty.lnk"), None),
             ]),
             ..Default::default()
         });
         let empty = HashSet::new();
 
-        // .lnk 文件本身不存在
         assert!(is_target_invalid(
             &lnk("C:\\missing.lnk"),
             &empty,
             &platform
         ));
-        // .lnk 存在，目标也存在
         let ok = lnk(dir.path().join("ok.lnk").to_str().expect("路径可显示"));
         assert!(!is_target_invalid(&ok, &empty, &platform));
-        // .lnk 存在，目标不存在
         let dead = lnk(dir.path().join("dead.lnk").to_str().expect("路径可显示"));
         assert!(is_target_invalid(&dead, &empty, &platform));
-        // 目标为空：不算失效
         let empty_target = lnk(dir.path().join("empty.lnk").to_str().expect("路径可显示"));
         assert!(!is_target_invalid(&empty_target, &empty, &platform));
-        // 解析报 NotFound（平台层报文件不存在）：失效
         let unconfigured = lnk(dir
             .path()
             .join("unconfigured.lnk")
@@ -526,8 +464,6 @@ mod tests {
 
     #[test]
     fn missing_shortcut_file_is_invalid_without_asking_the_platform() {
-        // 文件不存在时不用问平台：FakeState 里没有任何配置，
-        // 若实现真的去查 shortcut_target 会得到 NotFound，这里验证路径检查先于解析。
         let dir = tempfile::tempdir().expect("临时目录不应失败");
         let platform = FakePlatform::new(FakeState::default());
         assert!(is_target_invalid(
@@ -568,7 +504,6 @@ mod tests {
         };
         assert!(is_target_invalid(&folder_dead, &empty, &platform));
 
-        // 商店应用：在扫描里有效，不在则失效；AUMID 大小写不敏感
         let aumid = "Vendor.App_8wekyb3d8bbwe!App";
         let known = HashSet::from([aumid.to_lowercase()]);
         let appx = Target::Appx {
@@ -578,7 +513,6 @@ mod tests {
         assert!(!is_target_invalid(&appx, &known, &platform));
         assert!(is_target_invalid(&appx, &empty, &platform));
 
-        // 网址与系统工具永不失效
         let url = Target::Url {
             url: "https://example.com".to_owned(),
             display: Display::default(),
@@ -726,9 +660,7 @@ mod tests {
 
         let scan = vec![
             scanned(target.clone(), "应用", LibrarySource::UserStartMenu),
-            // 同一目标第二次出现：应被去重
             scanned(target.clone(), "应用", LibrarySource::CommonStartMenu),
-            // 尚未入库的目标
             scanned(
                 Target::Appx {
                     aumid: "X.Y!Z".to_owned(),
@@ -766,7 +698,6 @@ mod tests {
     #[test]
     fn view_includes_layout_only_targets_with_flags() {
         let dir = tempfile::tempdir().expect("临时目录不应失败");
-        // 手动添加的文件：不在扫描结果里
         let file_path = touch(dir.path(), "手动文件.txt");
         let other_path = touch(dir.path(), "另一个手动文件.txt");
         let file_target = Target::File {
@@ -776,7 +707,6 @@ mod tests {
                 ..Display::default()
             },
         };
-        // 失效目标：扫描不再返回它
         let mut layout = Layout::default();
         layout.targets.insert("t-file".to_owned(), file_target);
         layout.targets.insert(
@@ -786,7 +716,7 @@ mod tests {
                 display: Display::default(),
             },
         );
-        // 名称含关键词的手动目标：来源是 None，不应被过滤误伤
+        // 手动加的文件就算名字带「卸载」也不能被关键词规则藏掉
         layout.targets.insert(
             "t-uninstall".to_owned(),
             Target::File {
@@ -995,7 +925,6 @@ mod tests {
         let items = sample_items();
         let shown = filter_items(&items, &LibraryQuery::default());
         let ids: Vec<Option<&str>> = shown.iter().map(|i| i.id.as_deref()).collect();
-        // 隐藏（t-4）、过滤（t-3）、失效（t-5）默认不显示
         assert_eq!(ids, vec![Some("t-1"), Some("t-2"), Some("t-6")]);
     }
 
@@ -1049,7 +978,6 @@ mod tests {
             assert_eq!(ids, expected, "筛选 {filter:?}");
         }
 
-        // 系统工具不属于四类：只在"全部"里出现
         let query = LibraryQuery {
             type_filter: TypeFilter::File,
             ..LibraryQuery::default()

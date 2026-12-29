@@ -1,5 +1,4 @@
-//! 配色页色卡的数据：从参考站来的八套显示原站的五个色值，所见即原站的卡，
-//! 不随主题三值变；原创四套照旧跟亮暗变体走。
+//! 参考站配色卡固定显示原站五色（不随主题三值变），原创四套色卡跟亮暗变体走。
 
 use icondock_core::model::ColorFamily;
 
@@ -17,7 +16,6 @@ fn cards_of_site_families_show_the_site_colors_in_any_theme() {
             .position(|found| *found == family)
             .expect("家族应当在色卡列表里")
     };
-    // 一套亮本色、一套暗本色：主题三值是浅是深，卡上都是原站的那五个色值
     for dark in [false, true] {
         let cards = build_swatches(dark);
         assert_eq!(

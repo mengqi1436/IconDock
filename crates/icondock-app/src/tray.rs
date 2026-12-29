@@ -1,18 +1,15 @@
-//! 托盘：左键单击打开面板，右键菜单里放"退出"（方案 4.9）。
-//! 菜单里其余条目与气泡通知（热键占用、更新进度、上次异常退出）由后续里程碑实现。
+//! 托盘：左键单击打开面板，右键菜单退出。
 //!
-//! 设置里可以关掉托盘图标（`Settings::tray_icon`）：关掉就是把这个组件放掉，图标随之
-//! 从通知区域移除；再打开就重新创建。程序常驻不靠它：app::run 用的是
-//! `run_event_loop_until_quit`，没有任何窗口和托盘可见时事件循环照样运行。
+//! 设置里可以关掉托盘图标：关掉就释放组件、从通知区域移除，再打开重新创建。
+//! 程序常驻不靠托盘图标：主循环用 `run_event_loop_until_quit`，换成普通事件循环会在
+//! 所有窗口都隐藏、托盘也关掉时直接结束进程。
 
 use std::rc::Rc;
 
-// DockTray::new()、on_tray_clicked、on_quit_requested 都是生成代码的固有方法，不需要 ComponentHandle
 use crate::DockTray;
 
-/// 托盘图标。组件句柄必须持有着，放下它图标就没了；两个回调存成共享的，重建图标后还接得上。
-///
-/// `on_quit` 在用户点右键菜单的"退出 IconDock"时调用，应当让事件循环结束。
+/// 托盘图标句柄，必须一直持有，释放掉图标就没了。回调存成共享的，重建图标后还能用。
+/// `on_quit` 在点右键菜单退出时调用，应当让事件循环结束。
 pub struct TrayIcon {
     tray: Option<DockTray>,
     on_clicked: Rc<dyn Fn()>,
@@ -20,7 +17,7 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// 先不创建图标。显不显示由调用方随后用 [`Self::set_shown`] 按设置决定。
+    /// 先不创建图标，之后用 set_shown 按设置决定显隐。
     pub fn new(on_clicked: impl Fn() + 'static, on_quit: impl Fn() + 'static) -> Self {
         Self {
             tray: None,
@@ -33,7 +30,7 @@ impl TrayIcon {
         self.tray.is_some()
     }
 
-    /// 显示或移除图标，状态没变时什么都不做。创建失败时返回错误，原状态不变。
+    /// 显示或移除图标；状态没变或创建失败时都不改变原状态。
     pub fn set_shown(&mut self, shown: bool) -> Result<(), slint::PlatformError> {
         if shown == self.is_shown() {
             return Ok(());
@@ -54,8 +51,7 @@ impl TrayIcon {
 
 #[cfg(test)]
 mod tests {
-    //! 图标资源的检查。两张图都由 `scripts/make-icons.py` 生成（源图已移出仓库、在 git 历史里），
-    //! 换图后要重跑它。
+    //! 图标资源检查。两张图由 `scripts/make-icons.py` 生成，换源图后要重跑它。
 
     use std::path::Path;
 
@@ -63,8 +59,7 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
     }
 
-    /// 编进 exe 的图标每一档尺寸都要有。缺了的档系统会拿别的档去缩，
-    /// 而列表、任务栏、资源管理器的大图标各有各的尺寸，缩出来的多半是糊的
+    /// ico 里每一档常用尺寸都得有：缺档时系统拿别的尺寸去缩，任务栏和资源管理器里容易变糊
     #[test]
     fn 程序图标各档尺寸齐全() {
         let bytes = std::fs::read(asset("resources/IconDock.ico")).expect("读得到图标文件");
@@ -90,8 +85,7 @@ mod tests {
         assert_eq!(sides, [16, 20, 24, 32, 40, 48, 64, 256]);
     }
 
-    /// 托盘图得是接近显示尺寸的小图、带透明的圆角：界面库把它原样交给系统，
-    /// 换成大图的话每张都占内存，还得靠系统去缩，缩出来是糊的
+    /// 托盘图标要直接是 32x32 圆角透明小图：大图原样交给系统再缩放会占内存又显糊
     #[test]
     fn 托盘图标是透明圆角的小图() {
         let file = std::fs::File::open(asset("ui/icon.png")).expect("读得到托盘图标");

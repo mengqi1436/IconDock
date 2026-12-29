@@ -1,9 +1,7 @@
-// 外观页的"主题"设置行：三张选项芯片（跟随系统 / 浅色 / 深色）。由 appearance.slint 组合
 import { Theme, OptionChip } from "../common.slint";
 import { SettingRow } from "setting_row.slint";
 
-// 主题：只决定所选配色用亮变体还是暗变体。取值用选项芯片，与图标大小一行
-// 是同一种控件；分段控件留给顶部的分区导航，两种语言不混
+// 主题只决定配色用亮变体还是暗变体。这里用选项芯片，把分段控件留给顶部的页面导航，避免样式撞车
 export component ThemeSetting inherits SettingRow {
     in-out property <int> theme;
     callback theme-picked(int);

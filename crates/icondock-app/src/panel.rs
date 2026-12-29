@@ -1,8 +1,6 @@
-//! 面板窗口的显示与隐藏（方案 4.1 的"关闭"行与多显示器行为）。
+//! 面板窗口的显示与隐藏。
 //!
-//! 两条实测结论在这里落地：
-//! 1. `show()` 之后必须显式调用 `set_foreground_window`，否则键盘进不去、失焦事件也不来；
-//! 2. 失焦隐藏只针对面板窗口自己，热区窗口的焦点变化不参与。
+//! `show()` 之后必须再调 `set_foreground_window`，否则 Windows 不把键盘焦点交过来，失焦事件也不来。
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,27 +16,24 @@ use crate::geometry::{
 };
 use crate::App;
 
-/// 面板现在是否显示着。更新检查器在后台线程读它：只有面板隐藏时才允许重启替换
-/// （方案 9.3），所以用原子量而不是 Slint 的窗口状态（后者只能在主线程碰）。
+/// 面板是否可见。后台更新线程也读它判断能否安装更新，而 Slint 窗口状态只能在主线程碰，所以用原子量。
 static PANEL_VISIBLE: AtomicBool = AtomicBool::new(false);
 
-/// 面板是否显示着。任何线程都可以调用。
+/// 面板是否显示着，任何线程都能调。
 pub fn panel_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::SeqCst)
 }
 
-/// "自有弹出物计数"：面板因自己的文件对话框、添加窗口、属性窗口而失焦时计数大于零，
-/// 就忽略这次失焦不隐藏（方案 7.2）。打开时 push、关闭时 pop，必须成对。
+/// 自有弹窗（文件对话框、添加/属性窗口）的打开计数：大于 0 时面板失焦也不隐藏。push 和 pop 必须成对。
 ///
-/// 右键菜单不走这个计数：它没有可靠的"已关闭"回调，压进去就一定漏掉 pop。菜单弹出时
-/// 前台是本进程的菜单窗口，由 [`should_hide_on_focus_loss`] 的另一个条件放行。
+/// 右键菜单不走这里：它没有可靠的关闭回调，计进去就会漏减。菜单开着时前台是本进程菜单窗口，
+/// 由 [`should_hide_on_focus_loss`] 的前台判断放行。
 #[derive(Debug, Default)]
 pub struct PopupCounter {
     open_count: std::cell::Cell<u32>,
 }
 
 impl PopupCounter {
-    /// 弹出物打开时加一。返回 `Rc` 包装方便在多个回调间共享。
     pub fn shared() -> Rc<Self> {
         Rc::new(Self::default())
     }
@@ -51,7 +46,7 @@ impl PopupCounter {
         self.open_count.set(self.open_count.get().saturating_sub(1));
     }
 
-    /// 全部清零。漏掉的 pop 在面板下次显示时兜底。
+    /// 全部清零，在面板下次显示时兜底修掉漏掉的 pop。
     pub fn reset(&self) {
         self.open_count.set(0);
     }
@@ -61,13 +56,11 @@ impl PopupCounter {
     }
 }
 
-/// 面板收到失焦事件时要不要隐藏（方案 7.2）。三种情况不隐藏：
+/// 面板失焦时是否隐藏。三种情况不算用户点去别处，不隐藏：
 ///
-/// - 有自己的弹出物开着（文件对话框、添加窗口、属性窗口）；
-/// - 前台窗口仍是本进程的，也就是右键菜单正弹着。用户点去别的程序时前台一定属于
-///   别的进程，所以这一条不会把"点到了别处"误判成"还在自己人手里"。
-/// - 正在录制全局热键：按 Win 这类系统键会把焦点抢走（开始菜单弹出），录制不能被
-///   这样打断（2026-12-25 拍板：录到不可注册的键要停留录制态给提示）。
+/// - 自己的弹窗开着；
+/// - 前台仍是本进程（如右键菜单弹着；点去别的程序时前台一定属于别的进程）；
+/// - 正在录制热键：按 Win 这类系统键会弹出开始菜单抢走焦点，不能因此打断录制。
 pub fn should_hide_on_focus_loss(
     popups_open: bool,
     foreground_is_ours: bool,
@@ -76,9 +69,7 @@ pub fn should_hide_on_focus_loss(
     !popups_open && !foreground_is_ours && !hotkey_recording
 }
 
-/// 全屏暂停判定（方案 7.4 第 3 步）：前台是全屏程序、且它的进程不在用户排除列表里
-/// 才暂停。进程名取不到时按"不在排除列表"处理，保守暂停。`excluded` 现在为空，
-/// 后续里程碑从设置读取。
+/// 前台是全屏程序、且进程名不在排除列表里才暂停。进程名取不到时保守按暂停处理。
 pub fn should_pause_for_fullscreen(
     fullscreen: bool,
     foreground_process: Option<&str>,
@@ -95,16 +86,14 @@ pub fn should_pause_for_fullscreen(
     }
 }
 
-/// 一次唤出请求最终做什么。只有热键会得到"隐藏"：它是切换键，面板已经显示着就收起
+/// 一次唤出请求要做的动作：只有热键会触发 Hide（当开关用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelAction {
     Show,
     Hide,
 }
 
-/// 面板隐藏着时任何来源都是显示。面板显示着时只有热键是收起：用户按它就是为了把面板
-/// 叫出来或收回去，两种状态它都得管。其余来源（托盘左键、热区、第二实例、启动）在面板
-/// 已显示时按"再显示一次"处理，行为与从前一致
+/// 面板隐藏时一律 Show；已显示时只有热键是 Hide（用户拿它当开关），托盘、热区等其它来源仍只是再显示一次。
 pub fn action_for(source: ShowSource, visible: bool) -> PanelAction {
     if visible && source == ShowSource::Hotkey {
         PanelAction::Hide
@@ -135,7 +124,7 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     let logical = clamp_logical_size(logical);
     let position = placement(monitor, remembered.as_ref(), logical);
 
-    // 窗口尺寸用物理像素下发：跨屏缩放时 Slint 的逻辑像素按主屏折算，直接给物理值最稳
+    // 尺寸直接下发物理像素：Slint 逻辑像素跨屏时按主屏缩放折算，容易算错
     let scale = effective_scale(monitor.scale_factor);
     let phys_w = physical_pixels(logical.width, scale).max(1.0) as u32;
     let phys_h = physical_pixels(logical.height, scale).max(1.0) as u32;
@@ -143,33 +132,29 @@ pub fn show(app: &App, platform: &dyn Platform, store: &impl GeometryStore, sour
     let window = app.window();
     window.set_position(PhysicalPosition::new(position.x, position.y));
     window.set_size(PhysicalSize::new(phys_w, phys_h));
-    // 显示之前就把属主与工具窗口样式落位（对齐 Rolan 的时序：Shell 从首个可见拍
-    // 看到的就是 owned+TOOLWINDOW，按钮从源头不存在）。实体未建时句柄为 0，空过无害
+    // 显示前先落位属主和工具窗口样式，让任务栏从第一帧就看不到按钮；实体没建时句柄为 0，空跑一次无害
     let _ = icondock_platform::set_tool_window(hwnd_of(window));
     if let Err(error) = app.show() {
         eprintln!("[面板] 显示失败：{error}");
         return;
     }
     PANEL_VISIBLE.store(true, Ordering::SeqCst);
-    // 显示后立刻把键盘焦点收进 Esc 处理域，再向系统要前台
+    // 先把键盘焦点收进面板的 Esc 处理域，再向系统要前台
     app.invoke_focus_input();
 
     let hwnd = hwnd_of(window);
-    // 最小化过的窗口要用还原而不是普通显示，否则还是一条最小化的小条躺在屏幕上
+    // 最小化过的窗口要调还原，普通 show 只会留一条最小化的小条在屏幕上
     let _ = icondock_platform::ensure_restored(hwnd);
-    // 不占任务栏按钮（2026-12-24 拍板），Alt+Tab 的图标见 set_window_big_icon 的说明。
-    // 显示前已落位过一次；实体当时还没建好的情况在这里补位，已就位时是幂等空操作
+    // 再补一次工具窗口样式和大图标：实体若是在上面 show 时才建好的，前面那次句柄为 0 没设上
     let tool_ok = icondock_platform::set_tool_window(hwnd);
     let icon_ok = icondock_platform::set_window_big_icon(hwnd);
     let foreground_ok = icondock_platform::set_foreground_window(hwnd);
     if platform.os_build_number() >= 22621 {
-        // 系统背景材质。失败（太旧或调用不可用）就忽略：面板自带半透明底色兜底
+        // Mica 背景只有新版系统支持，失败就忽略，面板自带半透明底色兜底
         let _ = icondock_platform::set_backdrop(hwnd, icondock_platform::Backdrop::Mica);
     }
-    // 面板界面钩子：清弹出物计数、清搜索、按当前几何刷新（M4 接入）
     crate::app::panel_ui::panel_shown();
-    // 能重新唤出说明设置气泡已经关过了：录制态在这里兜底复位，
-    // 防感知不到的关闭路径（点外面自动收起等）残留标志把热键吞掉
+    // 兜底复位热键录制标志：设置弹窗若被点外面等路径关掉而漏了复位，残留的录制标志会一直吞掉热键
     crate::app::panel_ui::reset_hotkey_recording();
     eprintln!(
         "[面板] 唤出（{}）→ 显示器 ({},{}) {}x{} 缩放 {:.2}，位置 ({},{}) 尺寸 {}x{}，取前台 {}，工具窗口 {}，Alt+Tab 图标 {}",
@@ -195,10 +180,10 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
     if !window.is_visible() {
         return;
     }
-    // 面板要藏了，设置气泡一定跟着关：录制态在这里兜底复位
+    // 面板藏了设置弹窗也会跟着关，顺带兜底复位热键录制标志
     crate::app::panel_ui::reset_hotkey_recording();
 
-    // 记住这次的位置尺寸：锚定面板中心所在的显示器
+    // 锚定面板中心所在的显示器来记位置尺寸
     let position = window.position();
     let size = window.size();
     let scale = f64::from(window.scale_factor());
@@ -225,9 +210,7 @@ pub fn hide(app: &App, platform: &dyn Platform, store: &impl GeometryStore, reas
     eprintln!("[面板] 隐藏（{reason}）");
 }
 
-/// 从 Slint 窗口取 Win32 句柄。窗口是惰性创建的，`show()` 之前取到的是 0。
-/// 窗口实体更要等事件循环回调才创建：热区窗口的工具窗口样式由启动后的补写负责，
-/// 不在 rebuild 里当场取句柄。添加窗口、属性窗口在打开后也用它取句柄。
+/// 取 Slint 窗口的 Win32 句柄。窗口实体是惰性创建的，show 之前或实体建好前取到的是 0。
 pub(crate) fn hwnd_of(window: &slint::Window) -> isize {
     use raw_window_handle::HasWindowHandle as _;
     window
@@ -235,7 +218,6 @@ pub(crate) fn hwnd_of(window: &slint::Window) -> isize {
         .window_handle()
         .ok()
         .and_then(|handle| match handle.as_raw() {
-            // raw-window-handle 0.6 里 hwnd.get() 已经是 isize
             raw_window_handle::RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
             _ => None,
         })
@@ -249,16 +231,12 @@ mod tests {
 
     #[test]
     fn hotkey_toggles_the_panel() {
-        // 面板隐藏着：热键把它叫出来
         assert_eq!(action_for(ShowSource::Hotkey, false), PanelAction::Show);
-        // 面板显示着：同一个键把它收回去
         assert_eq!(action_for(ShowSource::Hotkey, true), PanelAction::Hide);
     }
 
     #[test]
     fn other_sources_never_hide_the_panel() {
-        // 托盘、热区、第二实例、启动都只是"显示"：面板已经显示着时再按也不收起，
-        // 行为与热键会切换之前一致
         for source in [
             ShowSource::Tray,
             ShowSource::EdgeZone,
@@ -302,7 +280,6 @@ mod tests {
             Some("game.exe"),
             &excluded
         ));
-        // 不区分大小写
         assert!(!should_pause_for_fullscreen(
             true,
             Some("PLAYER.EXE"),
@@ -325,9 +302,8 @@ mod tests {
         counter.pop();
         assert!(counter.has_popup_open());
         counter.pop();
-        counter.pop(); // 多减不会下溢
+        counter.pop();
         assert!(!counter.has_popup_open());
-        // 清零后重新计数不受之前的影响
         counter.push();
         counter.reset();
         assert!(!counter.has_popup_open());
@@ -335,21 +311,17 @@ mod tests {
 
     #[test]
     fn focus_loss_hides_only_when_the_user_went_elsewhere() {
-        // 什么都没开着、前台是别的程序：点到了别处，隐藏
         assert!(should_hide_on_focus_loss(false, false, false));
-        // 自己的文件对话框、添加窗口开着：不隐藏
         assert!(!should_hide_on_focus_loss(true, false, false));
-        // 右键菜单弹着（前台是本进程的菜单窗口）：不隐藏
         assert!(!should_hide_on_focus_loss(false, true, false));
         assert!(!should_hide_on_focus_loss(true, true, false));
-        // 录制全局热键：按 Win 会把焦点抢给开始菜单，不能算"点到了别处"
+        // 按 Win 录热键会弹开始菜单抢走焦点，不算用户点去了别处
         assert!(!should_hide_on_focus_loss(false, false, true));
         assert!(!should_hide_on_focus_loss(true, true, true));
     }
 
     #[test]
     fn monitor_helpers_accept_the_shared_types() {
-        // 编译层面的护栏：panel 的公共函数与 geometry 的纯函数用同一套显示器类型
         fn takes_monitor(monitors: &[Monitor], point: Option<Point>) -> bool {
             monitor_for_point(monitors, point).is_some()
         }

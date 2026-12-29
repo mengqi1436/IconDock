@@ -1,5 +1,4 @@
-// 顶边热区窗口：无边框、置顶、透明、高 2 物理像素，由 Rust 侧按显示器创建多份。
-// 属性写法来自 G1 探针实测：2 像素高的透明窗口能收到鼠标进入事件。
+// 顶边热区窗口：高 2 物理像素的透明置顶小条，鼠标碰上去就触发回调；由 Rust 按显示器各建一份
 export component EdgeHotzone inherits Window {
     no-frame: true;
     always-on-top: true;

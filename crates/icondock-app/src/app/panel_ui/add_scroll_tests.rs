@@ -1,9 +1,5 @@
-//! 添加窗口的滚动行为回归测试。
-//!
-//! Flickable 不写 `content-height` 时按自身高度自动算（自动算法只合并布局类型的
-//! 子元素，这里的视口是手算坐标的 Rectangle，不算数），运行时放行滚轮的条件
-//! `content_height > 视口高` 恒不成立：列表再多也只能看见前 5 行，滚轮与拖动都没反应。
-//! 这里的用例只断言用户观察得到的画面变化，不碰实现细节。
+//! 添加窗口的滚动回归测试。
+//! 手算坐标的 Rectangle 视口不会被 Flickable 自动算进 content-height，不显式写就永远滚不动。
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::WindowEvent;
@@ -16,12 +12,11 @@ use super::snapshots::{
 use icondock_core::model::{Display, Settings, TabBarPos, Target, Theme};
 use icondock_core::platform::{LibrarySource, RgbaIcon, ScannedTarget};
 
-/// 最后一条「应用 59」的独占图标色：滚到底后它在可视区出现，是"看到了最后一条"的记号
+/// 最后一条「应用 59」独占红色，其余统一蓝色，靠颜色认出最后一条有没有进画面
 const LAST_COLOR: [u8; 3] = [0xc8, 0x2b, 0x2b];
-/// 其余条目的统一图标色
 const REST_COLOR: [u8; 3] = [0x2b, 0x6c, 0xb0];
 
-/// 60 条「应用 NN」：60 条 = 20 行，列表可视区只放得下 5 行，必须滚动才看得到全部
+/// 60 条分 20 行，可视区只放得下 5 行，不滚动看不到最后一条
 fn many_apps() -> Vec<ScannedTarget> {
     (0..60)
         .map(|i| ScannedTarget {
@@ -35,7 +30,6 @@ fn many_apps() -> Vec<ScannedTarget> {
         .collect()
 }
 
-/// 纯色方块图标
 fn solid_icon(size: u32, rgb: [u8; 3]) -> RgbaIcon {
     let mut pixels = Vec::with_capacity((size * size * 4) as usize);
     for _ in 0..size * size {
@@ -44,7 +38,6 @@ fn solid_icon(size: u32, rgb: [u8; 3]) -> RgbaIcon {
     RgbaIcon::new(size, size, pixels)
 }
 
-/// 最后一条「应用 59」给纯红，其余统一纯蓝：靠颜色认条目，不靠清单序号
 fn fill_two_colors() {
     fill_icons_with(&[], |identity, size, _| {
         Some(if identity.ends_with("/59") {
@@ -64,8 +57,7 @@ fn last_row_red(buffer: &SharedPixelBuffer<Rgb8Pixel>) -> usize {
     })
 }
 
-/// 在 draw_stable 的原始画面（窗口坐标）里数一块区域的近似色像素。
-/// premultiplied 通道在不透明处（alpha 255）与本色相等，这里只数不透明的像素
+/// 在窗口坐标的原始画面里数近似色像素；只数 alpha=255 的像素，此时 premultiplied 通道等于本色
 fn count_in_shot(
     buffer: &SharedPixelBuffer<PremultipliedRgbaColor>,
     x0: u32,
@@ -90,10 +82,8 @@ fn count_in_shot(
     n
 }
 
-/// 两张原始画面的列表可视区（窗口 y 176..420）是否逐字节相同。
-/// `PremultipliedRgbaColor` 没实现 `PartialEq`，比字节。搜索框里有聚焦的文本光标，
-/// 它的闪烁走真实时钟、不随快照平台的假时钟走，比较必须避开搜索框那一带；
-/// 滚动是否复位、滚动条回没回到顶部，都落在这段列表区里
+/// 比较列表可视区（窗口 y 176..420）是否逐字节相同。必须避开上方搜索框：
+/// 输入框光标的闪烁走真实时钟、不跟快照的假时钟走，整窗比会被光标闪动干扰。
 fn list_region_identical(
     a: &SharedPixelBuffer<PremultipliedRgbaColor>,
     b: &SharedPixelBuffer<PremultipliedRgbaColor>,
@@ -105,7 +95,6 @@ fn list_region_identical(
     a.as_bytes()[start..end] == b.as_bytes()[start..end]
 }
 
-/// 在添加窗口列表区中心滚一下滚轮。`down` 为真向下滚，超出范围的增量会被夹住
 fn scroll(window: &MinimalSoftwareWindow, down: bool) {
     window.dispatch_event(WindowEvent::PointerScrolled {
         position: LogicalPosition::new(290f32, 300f32),
@@ -114,16 +103,13 @@ fn scroll(window: &MinimalSoftwareWindow, down: bool) {
     });
 }
 
-/// 把指针挪到标题条的空白处（无 hover 视觉效果），清掉滚轮事件落在条目上留下的悬停态。
-/// 比较滚动前后的画面时，悬停高亮是无关的干扰
+/// 把指针挪到标题条空白处清掉条目悬停高亮，免得干扰滚动前后的画面对比
 fn clear_hover(window: &MinimalSoftwareWindow) {
     window.dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(10f32, 10f32),
     });
 }
 
-/// 没有搜索词（60 条 20 行）：向下滚画面发生实质变化、最后一条出现在可视区；
-/// 往回滚到顶后画面与最初逐像素一致
 #[test]
 fn 没有搜索词时列表滚到底再滚回顶画面复原() {
     install_platform();
@@ -150,7 +136,6 @@ fn 没有搜索词时列表滚到底再滚回顶画面复原() {
         ADD_WIDTH,
         ADD_HEIGHT,
     );
-    // 最后一条在第 20 行，初始可视区（前 5 行）里不该有它
     assert_eq!(
         last_row_red(&top),
         0,
@@ -190,9 +175,6 @@ fn 没有搜索词时列表滚到底再滚回顶画面复原() {
     );
 }
 
-/// 搜索「应用」命中全部 60 条（20 行）：滚到底能看到第 60 条。
-/// 这是用户报告的"应用添加时无法搜索到全部"的直接对应——命中都在行模型里，
-/// 只是滚不动看不见
 #[test]
 fn 搜索命中全部时滚动能看到最后一条() {
     install_platform();
@@ -211,13 +193,11 @@ fn 搜索命中全部时滚动能看到最后一条() {
         st.open_add_window();
         st.add_query_changed("应用".into());
     });
-    // 数据层前提：60 条全命中 = 20 行。搜到而看不见，问题只在滚动
     let rows = super::dispatch(|st| st.add_rows_model.row_count());
     assert_eq!(rows, Some(20), "搜「应用」应当命中全部 60 条，共 20 行");
     fill_two_colors();
     show_window(&windows.add, ADD_WIDTH, ADD_HEIGHT);
 
-    // 滚之前第 60 条不在可视区
     let before = draw_stable(&windows.add, "搜索滚前", ADD_WIDTH, ADD_HEIGHT);
     assert_eq!(
         count_in_shot(&before, 24, 176, 556, 420, LAST_COLOR),
@@ -234,7 +214,6 @@ fn 搜索命中全部时滚动能看到最后一条() {
     );
 }
 
-/// 命中不超过一屏（搜「应用 59」只有 1 条）：滚轮不改变画面。不该滚的时候不动
 #[test]
 fn 命中不足一屏时滚轮不动画面() {
     install_platform();

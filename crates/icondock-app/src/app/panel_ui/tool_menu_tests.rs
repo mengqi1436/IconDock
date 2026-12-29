@@ -1,4 +1,4 @@
-//! 系统工具标签右键菜单（连续勾选系统工具）与设置三页精简的行为回归。
+//! 系统工具标签右键菜单（连续勾选工具不关菜单）与普通标签/条目/空白菜单的行为回归。
 
 use icondock_core::model::{Settings, SystemTool, Theme};
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -32,8 +32,7 @@ fn snapshot_rgb(
     super::snapshots::panel_shot(&window.main, name, false)
 }
 
-/// 系统标签右键菜单外框左上角在窗口坐标里的位置：右键按在系统芯片 (50, 25) 时左缘为 38；
-/// 菜单高 493 超出内容区高度，弹出层被贴到窗口下缘内（520 - 493 = 27），由快照实测核对。
+/// 系统菜单左上角窗口坐标：右键按在 (50, 25)，菜单高 493 超出窗口会被贴到下缘内（520 - 493 = 27）
 const SYS_MENU: (u32, u32) = (38, 27);
 /// 工具项 i 的中心 y（窗口坐标）：前两项「添加」「新建分页」+ 一条分隔线之后是 15 个工具。
 fn tool_row_center_y(i: u32) -> u32 {
@@ -65,14 +64,12 @@ fn 系统标签菜单连续点两个工具项两次都真实切换且菜单仍�
     assert!(menu_is_open(&shot), "右键系统工具标签后菜单应当弹出");
     assert!(super::dispatch(|st| st.tab_menu_model.row_count() == 18).expect("面板已初始化"));
 
-    // 默认：此电脑(0) 开、运行(11) 关
     assert!(
         tool_check_pixels(&shot, 0) >= 8,
         "此电脑初始勾选勾号应当可见"
     );
     assert_eq!(tool_check_pixels(&shot, 11), 0, "运行初始未勾选不该有蓝勾");
 
-    // 第一次连续点：此电脑勾掉、运行勾上
     click(
         &windows,
         (SYS_MENU.0 as f32 + 100.0, tool_row_center_y(0) as f32),
@@ -100,7 +97,6 @@ fn 系统标签菜单连续点两个工具项两次都真实切换且菜单仍�
         .expect("面板已初始化")
     );
 
-    // 第二次再点这两个：此电脑勾回、运行勾回（关），菜单依旧不关
     click(
         &windows,
         (SYS_MENU.0 as f32 + 100.0, tool_row_center_y(0) as f32),
@@ -135,7 +131,7 @@ fn 系统标签工具动作不看菜单上下文直接分派且边界外不动()
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, _windows, _) = build_panel(dir.path(), &layout_with(2), &Settings::default(), &[]);
 
-    // 故意把 menu_ctx 停在一个普通条目上，再发工具菜单动作：必须直接分派给工具，不看 menu_ctx
+    // 故意把 menu_ctx 停在普通条目上再发工具动作，确认工具分派不依赖 menu_ctx
     let entry_id = {
         let layout = layout_with(2);
         layout.tabs[0].entries[0].clone()
@@ -151,7 +147,6 @@ fn 系统标签工具动作不看菜单上下文直接分派且边界外不动()
     })
     .expect("面板已初始化"));
 
-    // 30 与 46 不在工具段内，不能误触发
     app.invoke_menu_action(30);
     app.invoke_menu_action(46);
     assert!(super::dispatch(|st| {
@@ -175,7 +170,6 @@ fn 系统标签菜单含分隔线与全部工具且无重命名删除普通标�
     click(&windows, (50.0, 25.0), PointerEventButton::Right);
     let shot = snapshot_rgb(&windows, "19-system-tab-tools-menu-layout");
     assert!(menu_is_open(&shot));
-    // 结构断言：前三项是添加、新建分页、分隔线（没有重命名/删除），随后是 15 个工具标题
     super::dispatch(|st| {
         let m = &st.tab_menu_model;
         assert_eq!(m.row_count(), 18);
@@ -208,7 +202,6 @@ fn 系统标签菜单含分隔线与全部工具且无重命名删除普通标�
         sep.b
     );
 
-    // 系统标签菜单里的「添加」（第一项）点击后打开添加窗口并关掉菜单
     click(
         &windows,
         (SYS_MENU.0 as f32 + 100.0, (SYS_MENU.1 + 18) as f32),
@@ -225,7 +218,6 @@ fn 系统标签菜单含分隔线与全部工具且无重命名删除普通标�
     );
     super::dispatch(|st| st.close_add_window()).expect("面板已初始化");
 
-    // 普通标签（index 1）右键：保持原有菜单（含分隔线共 5 行），「新建分页」点一项立即关菜单并新建分页
     click(&windows, (160.0, 25.0), PointerEventButton::Right);
     let normal = snapshot_rgb(&windows, "normal-tab-menu-unchanged");
     let left = 148; // tab1 x = 116，点在窗口 x=160 -> menu-x = 116 + (160-128) = 148；菜单顶 y = 52
@@ -246,7 +238,6 @@ fn 系统标签菜单含分隔线与全部工具且无重命名删除普通标�
         "普通标签菜单高度仍是 129，不应拉长到列出 15 个工具"
     );
     let tabs_before = app.get_tabs().row_count();
-    // 普通标签菜单「新建分页」是最后一行，中心 y = 52 + 4 + 28 + 28 + 9 + 28 + 14 = 163
     click(
         &windows,
         (left as f32 + 100.0, 163.0),
@@ -276,7 +267,6 @@ fn 条目与空白菜单默认点一项立即关菜单() {
     show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
     super::snapshots::fill_icons(&[]);
 
-    // 条目菜单：右键第一格 (40, 92)，菜单外框 (52, 104) 起，点恒可用的「打开」（中心 y = 122）
     click(&windows, (40.0, 92.0), PointerEventButton::Right);
     let entry_shot = snapshot_rgb(&windows, "entry-menu-default-open");
     assert!(
@@ -290,7 +280,6 @@ fn 条目与空白菜单默认点一项立即关菜单() {
         "条目菜单点一项后应立即关闭"
     );
 
-    // 空白菜单：右键 (100, 400)，菜单外框 (100, 391) 起，点「新建分页」（中心 y = 465）
     click(&windows, (100.0, 400.0), PointerEventButton::Right);
     let blank_shot = snapshot_rgb(&windows, "blank-menu-default-open");
     assert!(

@@ -1,8 +1,5 @@
 //! 电源与桌面会话动作：睡眠、休眠、关机、重启、注销、锁定、清空回收站。
-//!
-//! 写法来自 W3 探针对 API 签名的静态确认：睡眠/休眠用 `SetSuspendState`，
-//! 关机/重启/注销用 `ExitWindowsEx`，锁定用 `LockWorkStation`。
-//! 这些动作需要 `SeShutdownPrivilege`，先给自己启用（失败交给动作本身报错）。
+//! 除锁定和清空回收站外，执行前要先给进程启用关机特权 `SeShutdownPrivilege`。
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{
@@ -18,17 +15,13 @@ use windows::Win32::UI::Shell::SHEmptyRecycleBinW;
 
 use icondock_core::platform::{PlatformError, PlatformResult};
 
-/// 这台机器能不能休眠。由"休眠"菜单项置灰使用。
 pub(crate) fn hibernate_available() -> bool {
-    // 安全性：IsPwrHibernateAllowed 无参数无副作用
     unsafe { IsPwrHibernateAllowed() != 0 }
 }
 
-/// 睡眠（`hibernate = false`）或休眠（`true`）。不弹确认，确认是界面层的事。
+/// 睡眠（`hibernate = false`）或休眠（`true`），不弹确认框。
 pub(crate) fn suspend(hibernate: bool) -> PlatformResult<()> {
-    // 方案 4.6：睡眠也需要关机特权
     enable_shutdown_privilege()?;
-    // 安全性：SetSuspendState 只有三个标量参数
     let ok = unsafe { SetSuspendState(hibernate as u8, 0, 0) };
     if ok == 0 {
         return Err(PlatformError::System(if hibernate {
@@ -40,28 +33,24 @@ pub(crate) fn suspend(hibernate: bool) -> PlatformResult<()> {
     Ok(())
 }
 
-/// 关机 / 重启 / 注销。`EWX_SHUTDOWN` / `EWX_REBOOT` 不带强制标志，应用可以阻止，
-/// 系统自己弹确认（方案 4.6）。
+/// 关机 / 重启 / 注销。不传强制标志，允许其他应用阻止，确认框由系统自己弹。
 pub(crate) fn exit_windows(flags: EXIT_WINDOWS_FLAGS) -> PlatformResult<()> {
     enable_shutdown_privilege()?;
-    // 安全性：ExitWindowsEx 只有标量参数
     unsafe { ExitWindowsEx(flags, SHUTDOWN_REASON(0)) }
         .map_err(|e| PlatformError::System(format!("无法执行关机/重启/注销：{e}")))
 }
 
-/// 锁定当前会话。不需要关机特权。
 pub(crate) fn lock_workstation() -> PlatformResult<()> {
-    // 安全性：LockWorkStation 无参数
     unsafe { LockWorkStation() }.map_err(|e| PlatformError::System(format!("无法锁定：{e}")))
 }
 
-/// 清空回收站。保留系统自己的确认框（不传 `SHERB_NOCONFIRMATION`）。
+/// 清空回收站，保留系统自带的确认框。
 pub(crate) fn empty_recycle_bin() -> PlatformResult<()> {
-    // 安全性：root path 传 null 表示所有卷；SHEmptyRecycleBinW 只读参数
+    // 路径传 null 表示清空所有盘的回收站；标志传 0 表示保留系统确认框
     match unsafe { SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), 0) } {
         Ok(()) => Ok(()),
         Err(e) => {
-            // 回收站本来就是空的时候系统返回 E_UNEXPECTED，结果已经是"空"，按成功处理
+            // 回收站本来就是空的时系统会返回 E_UNEXPECTED，这本来就是要的结果，算成功
             if e.code().0 == 0x8000_FFFFu32 as i32 {
                 Ok(())
             } else {
@@ -71,12 +60,8 @@ pub(crate) fn empty_recycle_bin() -> PlatformResult<()> {
     }
 }
 
-/// 给当前进程令牌启用 `SeShutdownPrivilege`。
-///
-/// 失败不提前拦截：`AdjustTokenPrivileges` 报"未指派"时说明本进程拿不到该特权
-/// （组策略限制），让后面的动作自己失败并报错更准确。
+/// 给当前进程启用关机特权 `SeShutdownPrivilege`。
 fn enable_shutdown_privilege() -> PlatformResult<()> {
-    // 安全性：token 由 OpenProcessToken 打开、出口 CloseHandle；luid 由系统填充
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(
@@ -105,9 +90,8 @@ fn enable_shutdown_privilege() -> PlatformResult<()> {
         if let Err(e) = result {
             return Err(PlatformError::System(format!("无法启用关机特权：{e}")));
         }
-        // 注意：本进程没被指派该特权时（组策略限制），API 仍返回成功、只是
-        // GetLastError 是 ERROR_NOT_ALL_ASSIGNED，这里没有区别，放行让后面的
-        // 动作自己失败并报错
+        // 注意：被组策略收走特权时，AdjustTokenPrivileges 也会返回成功（只是内部错误码变成
+        // ERROR_NOT_ALL_ASSIGNED）。这里不细查，直接放行，让后面的动作自己失败报错更准确
         Ok(())
     }
 }

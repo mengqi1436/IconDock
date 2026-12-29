@@ -1,13 +1,7 @@
-//! 自动更新模块（DESIGN.md 9.3 与 3.4）。
-//!
-//! 流程：每 15 分钟（首轮在启动 1 分钟后）拉取仓库 `update/latest.json` 与
-//! `latest.sig`，对原始字节验签通过后才解析；版本更新才后台下载安装包，SHA-256
-//! 校验一致后，等面板处于隐藏状态时静默运行安装包并退出。安装器经 Restart
-//! Manager 关闭仍在运行的旧实例、覆盖安装并启动新版本（2026-12-28 起分发只有
-//! 安装包，原来的"下载裸 exe 五步自替换"已随产品决定移除）。任何一步失败都放弃
-//! 本轮并给界面层发 [`UpdateEvent::Failed`]（带发布页链接）。
-//!
-//! 对外接口：[`spawn`] 启动后台线程常驻检查（尊重设置的 auto_update 开关）。
+//! 自动更新：定时拉取 `latest.json` 和 `latest.sig`，对原始字节验签通过后才解析；
+//! 版本更新就后台下载安装包、校验 SHA-256，等面板隐藏时静默运行安装包并退出本进程，
+//! 由安装器关闭旧实例、覆盖安装并启动新版。任一步失败都放弃本轮并发
+//! [`UpdateEvent::Failed`]（附发布页链接）。用 [`spawn`] 启动后台检查线程。
 
 mod b64;
 mod client;
@@ -25,30 +19,24 @@ use std::time::Duration;
 use client::UreqClient;
 use updater::DefaultUpdateIo;
 
-/// 更新清单的检查地址：仓库 `update/latest.json` 的 raw 链接（方案 9.3：
-/// 不走 GitHub API，不占 API 配额）
+/// 更新清单地址：直接拉仓库 raw 文件，不走 GitHub API，不占接口配额
 pub const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/mengqi1436/IconDock/main/update/latest.json";
-/// 签名文件的检查地址，与清单同目录
 pub const SIGNATURE_URL: &str =
     "https://raw.githubusercontent.com/mengqi1436/IconDock/main/update/latest.sig";
-/// 发布页地址：清单本身拿不到时（拉清单就失败）给界面层兜底用
+/// 发布页兜底地址：清单拉不到时发给界面层提示用户手动下载
 pub const RELEASE_PAGE: &str = "https://github.com/mengqi1436/IconDock/releases/latest";
 
-/// 启动后到首次检查的间隔（方案 9.3：启动后 1 分钟做第一次检查）
 pub const FIRST_DELAY: Duration = Duration::from_secs(60);
-/// 检查间隔（方案 9.3：之后每 15 分钟一次）
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// 更新事件的接收回调，在后台线程被调用；界面层用它转发回主线程
-/// （`invoke_from_event_loop`）更新提示
+/// 更新事件回调，在后台线程触发；界面层要用 `invoke_from_event_loop` 转回主线程处理
 pub type EventHandler = Box<dyn Fn(UpdateEvent) + Send>;
 
-/// "面板现在是否隐藏"的查询。由主代理接主线程的面板状态
-/// （窗口句柄比较等，须在事件循环线程外可安全调用）。
+/// 查询面板当前是否隐藏；会被后台线程调用，实现里不能碰只能在主线程碰的东西
 pub type PanelHiddenCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// 检查器发给界面层的事件（提示界面由后续里程碑实现）
+/// 检查器发给界面层的事件
 pub enum UpdateEvent {
     /// 清单验签通过且版本更新，正在后台下载
     Downloading { version: String },
@@ -58,27 +46,20 @@ pub enum UpdateEvent {
     Ready { version: String },
 }
 
-/// 更新检查器的配置
 #[derive(Debug, Clone)]
 pub struct UpdateConfig {
     pub manifest_url: String,
     pub signature_url: String,
-    /// 当前程序版本，与清单版本比较（一般取 `env!("CARGO_PKG_VERSION")`）
     pub current_version: String,
-    /// 安装包下载目录（`%LOCALAPPDATA%\IconDock\update`）
     pub download_dir: PathBuf,
-    /// 首次检查前的延迟
     pub first_delay: Duration,
-    /// 检查间隔
     pub interval: Duration,
-    /// 设置里的"自动更新"开关（`Settings::auto_update`）
     pub auto_update: bool,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
-        // LOCALAPPDATA 拿不到时下载目录为空，下载会失败并走 Failed 路径，
-        // 不影响常驻；正常接线应由调用方用 DataDirs 的 update 目录覆盖
+        // LOCALAPPDATA 拿不到时目录为空，下载失败会走 Failed 分支，不影响常驻；正常调用方会传 DataDirs 的目录
         let download_dir = std::env::var("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join("IconDock").join("update"))
             .unwrap_or_default();
@@ -94,14 +75,10 @@ impl Default for UpdateConfig {
     }
 }
 
-/// 启动后台常驻检查器，返回线程句柄（一般直接丢弃，进程退出时线程自然消失）。
+/// 在后台线程启动常驻检查（设置关闭自动更新时直接返回，不启动线程逻辑）。
 ///
-/// `on_event` 在这个后台线程上被调用；`panel_hidden` 由主代理接主线程的面板状态。
-/// 设置里关闭了自动更新时，本函数直接返回、不启动任何东西。
-///
-/// 新版本就绪时先发 [`UpdateEvent::Ready`]，然后静默启动安装包并结束本线程。
-/// 调用方收到 Ready 之后必须让主线程尽快有序退出，安装器经 Restart Manager
-/// 关闭仍在运行的旧实例；退得慢也只是被安装器等一下，不会让更新落空。
+/// 新版本就绪时先发 [`UpdateEvent::Ready`] 再启动安装包。调用方收到 Ready 后必须让主线程
+/// 尽快走正常流程退出事件循环（删运行中标记、释放单实例锁）；退得慢安装器会等，但直接强退进程会误报崩溃。
 pub fn spawn(
     config: UpdateConfig,
     on_event: EventHandler,
@@ -121,16 +98,14 @@ pub fn spawn(
             );
             std::thread::sleep(config.first_delay);
             loop {
-                // Ready 事件由 run_once 在启动更新器前发出（它手上才有新版本号）
                 match updater::run_once_with_embedded_key(
                     &config,
                     &mut make_io(&config, &panel_hidden),
                     &on_event,
                 ) {
                     RoundOutcome::Restarting => {
-                        // 安装包已在后台启动。这里不能 exit：那样主线程来不及做
-                        // 有序退出（删运行中标记、释放单实例锁），新进程会误报"上次异常退出"。
-                        // Ready 事件已交给界面层，由主线程退出事件循环让位，线程到这里结束
+                        // 这里绝不能直接结束整个进程：主线程还没走正常退出（删运行中标记、释放单实例锁），
+                        // 新版启动会误报上次是崩溃。Ready 事件已经发给界面层，本后台线程到此结束即可。
                         return;
                     }
                     RoundOutcome::Failed => eprintln!("[更新] 本轮失败，下一轮再试"),
@@ -157,8 +132,7 @@ fn make_io(config: &UpdateConfig, panel_hidden: &PanelHiddenCheck) -> DefaultUpd
 mod tests {
     use super::*;
 
-    /// 占位公钥格式由 public_key.rs 自己的测试守住；
-    /// 这里守住常量 URL 指向仓库的 update 目录（发布流程依赖这两个地址）
+    /// 守住更新 URL 指向仓库的 update 目录：发布流程依赖这两个地址
     #[test]
     fn 检查地址指向仓库_update_目录() {
         assert!(MANIFEST_URL.ends_with("/update/latest.json"));
@@ -178,7 +152,6 @@ mod tests {
 
     #[test]
     fn 检查器用的是配置里的地址() {
-        // 配置里改了地址（测试用的假服务器、将来的镜像）必须真的生效
         let config = UpdateConfig {
             manifest_url: "https://example.invalid/latest.json".to_string(),
             signature_url: "https://example.invalid/latest.sig".to_string(),

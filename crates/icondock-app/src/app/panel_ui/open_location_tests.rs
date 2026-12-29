@@ -1,8 +1,5 @@
-//! 「打开所在位置」（动作 [`super::menus::action::OPEN_LOCATION`]）对各类条目的行为：
-//! 快捷方式穿透到目标本体；解析失败、目标为空、目标不存在时留在快捷方式自己；
-//! 文件条目仍是自身路径（行为不变）。
-//!
-//! 启动线程是异步的：读 `launches` 前每 10 毫秒轮询一次，最多等 3 秒。
+//! 「打开所在位置」（[`super::menus::action::OPEN_LOCATION`]）行为测试。
+//! 启动在后台线程异步执行，断言前用 `wait_for_launches` 轮询等待。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +14,6 @@ use icondock_core::platform::LaunchRequest;
 
 use super::snapshots::{build_panel, install_platform};
 
-/// 造一个只含 `target` 一个条目的布局，返回（布局，条目 ID）。
 fn layout_of(target: &Target) -> (Layout, String) {
     let mut layout = Layout::default();
     let mut ids = IdGenerator::new();
@@ -31,7 +27,6 @@ fn layout_of(target: &Target) -> (Layout, String) {
     (layout, entry_id)
 }
 
-/// 搭一个只含 `target` 一个条目的面板，登记快捷方式解析表，返回（条目 ID，假平台）。
 fn panel_with(
     dir: &Path,
     target: &Target,
@@ -43,14 +38,12 @@ fn panel_with(
     (entry_id, platform)
 }
 
-/// 触发「打开所在位置」。
 fn open_location(entry_id: &str) {
     super::dispatch(|st| st.entry_menu_action(entry_id, super::menus::action::OPEN_LOCATION))
         .expect("状态应当已初始化");
 }
 
-/// 等后台线程把启动请求记下来：每 10 毫秒查一次，最多等 3 秒。
-/// 超时就断言失败，并把已拿到的请求打印出来。
+/// 等后台线程把启动请求记进 `launches`，最多等 3 秒，超时打印已收到的请求
 fn wait_for_launches(platform: &FakePlatform, count: usize) -> Vec<LaunchRequest> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -66,7 +59,6 @@ fn wait_for_launches(platform: &FakePlatform, count: usize) -> Vec<LaunchRequest
     }
 }
 
-/// 断言恰好一条请求：目标是 explorer.exe，`args` 是对 `expected` 的 `/select,`。
 fn assert_reveal(launches: &[LaunchRequest], expected: &Path) {
     assert_eq!(launches.len(), 1, "应恰好一条启动请求，实际：{launches:?}");
     let request = &launches[0];
@@ -88,7 +80,6 @@ fn assert_reveal(launches: &[LaunchRequest], expected: &Path) {
     );
 }
 
-/// 一个指向 `target_path` 的快捷方式条目（解析表由调用方另行登记）。
 fn lnk_target(lnk_path: &Path) -> Target {
     Target::Lnk {
         path: lnk_path.to_string_lossy().into_owned(),
@@ -101,7 +92,6 @@ fn lnk_target(lnk_path: &Path) -> Target {
 fn lnk_with_existing_target_reveals_target() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
-    // 目标文件真实存在
     let target_path = dir.path().join("app_body.exe");
     std::fs::write(&target_path, b"stub").expect("写目标文件不应失败");
     let lnk_path = dir.path().join("shortcut.lnk");
@@ -120,7 +110,6 @@ fn lnk_with_existing_target_reveals_target() {
 fn lnk_with_missing_target_falls_back_to_lnk() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
-    // 临时目录里没有这个目标文件
     let missing_target = dir.path().join("gone").join("app_body.exe");
     let lnk_path = dir.path().join("shortcut.lnk");
     let (entry_id, platform) = panel_with(
@@ -139,7 +128,6 @@ fn lnk_resolution_error_falls_back_to_lnk() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let lnk_path = dir.path().join("shortcut.lnk");
-    // 解析表里没有这条 .lnk：shortcut_target 返回 NotFound
     let (entry_id, platform) = panel_with(dir.path(), &lnk_target(&lnk_path), HashMap::new());
 
     open_location(&entry_id);
@@ -172,7 +160,7 @@ fn lnk_with_empty_target_falls_back_to_lnk() {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let lnk_path = dir.path().join("shortcut.lnk");
-    // 解析表里值是 None：目标为空（MSI 广告快捷方式）
+    // None 对应目标为空的快捷方式（如 MSI 广告快捷方式）
     let (entry_id, platform) = panel_with(
         dir.path(),
         &lnk_target(&lnk_path),
@@ -221,11 +209,10 @@ fn targets_without_disk_path_launch_nothing() {
             tool: SystemTool::TaskManager,
         },
     ];
-    // 每个目标各搭一个面板（面板只含这一个条目），逐个触发后都不该有启动请求
     for target in &no_path {
         let (entry_id, platform) = panel_with(dir.path(), target, HashMap::new());
         open_location(&entry_id);
-        // 反向断言只能等一小段：后台线程若要发请求，这段时间里早该记下了
+        // 反向断言没法轮询，只能固定等 300 毫秒确认后台线程没发请求
         std::thread::sleep(Duration::from_millis(300));
         let launches = platform.with_state(|st| st.launches.clone());
         assert!(

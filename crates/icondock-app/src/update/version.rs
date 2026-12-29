@@ -1,11 +1,8 @@
-//! 版本比较。
-//!
-//! 只做更新检查够用的简化版语义化版本：`[v]主.次.修订[-预发布后缀]`。
-//! 数字段逐个比较，位数不同时缺的按 0 补齐（`0.10.0` 大于 `0.9.0`）；
-//! 数字全部相同时，带预发布后缀的小于不带后缀的（`1.2.0` 大于 `1.2.0-beta`）。
+//! 简化版语义化版本比较：`[v]主.次.修订[-预发布后缀]`。
+//! 数字段逐个比，位数不够补 0（`0.10.0` > `0.9.0`）；数字相同时正式版大于预发布版
+//! （`1.2.0` > `1.2.0-beta`）。
 
-/// 比较 `candidate` 与 `current`：candidate 更新时返回 true。
-/// 任一版本无法解析返回 false（宁可少更新，也不按错误数据去替换程序）。
+/// candidate 比 current 新时返回 true。任一版本解析失败都返回 false：宁可不更新，也不拿坏数据替换程序。
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     matches!(
         compare(candidate, current),
@@ -13,7 +10,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     )
 }
 
-/// 完整比较。返回 None 表示解析失败。
+/// 比较两个版本号，解析失败返回 None。
 pub fn compare(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
 
@@ -22,7 +19,7 @@ pub fn compare(a: &str, b: &str) -> Option<std::cmp::Ordering> {
 
     let len = numbers_a.len().max(numbers_b.len());
     for index in 0..len {
-        // 缺失的段按 0 补齐，保证 0.10 > 0.9、1.0 > 1.0.0 之外的位数差异也能比
+        // 位数不够补 0（比如 1.0 当成 1.0.0 比）
         let left = numbers_a.get(index).copied().unwrap_or(0);
         let right = numbers_b.get(index).copied().unwrap_or(0);
         match left.cmp(&right) {
@@ -40,7 +37,7 @@ pub fn compare(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// 解析 `[v]数字[.数字...][-后缀]`。段必须全是 ASCII 数字；解析失败返回 None。
+/// 解析 `[v]数字[.数字...][-后缀]`，数字段必须全是数字，失败返回 None。
 fn parse(version: &str) -> Option<(Vec<u64>, Option<String>)> {
     let text = version.trim();
     let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
@@ -53,7 +50,6 @@ fn parse(version: &str) -> Option<(Vec<u64>, Option<String>)> {
         if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        // parse 对超长数字返回 None，直接按解析失败处理
         numbers.push(segment.parse::<u64>().ok()?);
     }
     if numbers.is_empty() {

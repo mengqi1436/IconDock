@@ -1,11 +1,8 @@
-// 设置弹窗的主题页（第一页）：主题、图标大小。定位与显隐由外壳在实例化处设置。
-// 这页只做组合，两个设置各是一个模块，与本文件同在 ui/settings/ 目录下：
-// 主题 theme_setting.slint、图标大小 icon_size_setting.slint。配色自成第二页，不在这页里
+// 设置弹窗的主题页（第 0 页）：组合主题与图标大小两行；位置和显隐由外层 settings_pop.slint 设置
 import { Theme } from "../common.slint";
 import { IconSizeSetting } from "icon_size_setting.slint";
 import { ThemeSetting } from "theme_setting.slint";
 
-// 主题页：主题、图标大小
 export component ThemePage inherits VerticalLayout {
     in-out property <int> theme;
     in property <int> icon-size;

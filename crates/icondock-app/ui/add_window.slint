@@ -1,10 +1,6 @@
-// 添加窗口（M4，方案 4.4）：列出全部应用，可搜索、可按四类筛选、"仅看未加入任何分页"开关。
-// 单击条目加入当前分页（窗口保持打开）；Ctrl/Shift 多选后"添加所选"；
-// "选择文件 / 选择文件夹 / 添加网址"三个入口由 Rust 侧调用系统对话框。
-// 从本窗口拖条目到分页网格明确不做（留给后续里程碑）。
-// 样式是苹果官网的工具卡片：圆角 18、实底、一圈细线；筛选是一排选项芯片，
-// 每个条目也是一颗芯片，多选时边框变成操作蓝。
-// 类型筛选按钮的值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
+// 添加窗口：列出应用库条目，支持搜索、按四类筛选和"仅看未加入任何分页"。
+// 单击条目直接加入当前分页（窗口不关）；Ctrl/Shift 多选后点"添加所选"。
+// 类型筛选值与 Rust 侧 library::TypeFilter 对应：0 全部 1 应用 2 文件夹 3 文件 4 网址
 
 import {
     Theme, AddRow, ThemedButton, OptionChip, CloseIcon, CheckBox, TextInputField, SystemToolIcon,
@@ -23,7 +19,6 @@ export component AddWindow inherits Window {
 
     in-out property <bool> dark <=> Theme.dark;
 
-    // 条目行模型与状态
     in property <[AddRow]> rows;
     in property <int> selected-count;
     in property <int> type-filter;
@@ -33,14 +28,14 @@ export component AddWindow inherits Window {
     callback query-changed(string);
     callback type-filter-changed(int);
     callback only-new-toggled(bool);
-    // 单击条目：index 是 Rust 侧筛选后列表的下标，ctrl/shift 是修饰键
+    // index 是 Rust 侧筛选后列表里的下标
     callback item-clicked(int, bool, bool);
     callback add-selected-clicked();
     callback pick-file-clicked();
     callback pick-folder-clicked();
     callback url-confirmed(string);
     callback close-requested();
-    // 网址输入框的内容（输入框在深层嵌套里，经根属性中转）
+    // 网址输入框嵌在深层布局里，经根属性中转它的文字
     in-out property <string> url-value;
 
     forward-focus: key-scope;
@@ -56,7 +51,7 @@ export component AddWindow inherits Window {
         border-color: Theme.border;
         clip: true;
 
-        // 顶部标题条：标题与关闭，可拖动。y 必须写：只给尺寸的元素会被摆在父元素正中
+        // y 必须写：只给尺寸不写坐标的元素会被 Slint 摆在父容器正中间
         Rectangle {
             x: 0;
             y: 0;
@@ -73,7 +68,6 @@ export component AddWindow inherits Window {
                 color: Theme.text;
                 vertical-alignment: center;
             }
-            // 关闭
             Rectangle {
                 x: parent.width - 48px;
                 y: 12px;
@@ -89,7 +83,6 @@ export component AddWindow inherits Window {
                 CloseIcon {}
             }
         }
-        // 标题与内容之间的分隔线
         Rectangle {
             y: 51px;
             width: 100%;
@@ -112,7 +105,6 @@ export component AddWindow inherits Window {
                 edited(text) => { root.query-changed(text); }
             }
 
-            // 类型筛选与"仅看未加入任何分页"
             HorizontalLayout {
                 spacing: Theme.space-8;
                 OptionChip {
@@ -164,15 +156,14 @@ export component AddWindow inherits Window {
                 }
             }
 
-            // 条目列表：行分组 + Flickable（与面板网格同一结构）。每行几个由 Rust 侧决定
+            // 每行几个条目由 Rust 侧分组决定
             flick := Flickable {
                 vertical-stretch: 1;
-                // 内容高度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
-                // 下面这个视口是手算坐标的 Rectangle，不算数。不写的话 content-height 等于自身高度，
-                // 滚轮与拖动都被当成无事可做
+                // content-height 必须显式写给 Flickable：它的自动高度只认布局容器，
+                // 下面这个手算坐标的 Rectangle 不算数。不写的话内容高恒等于视口高，滚轮与拖动全失效
                 content-height: Math.max(flick.height,
                     2px + root.rows.length * (44px + Theme.space-4));
-                // x、y 必须写：只给尺寸的容器会被摆在视口正中，行数多时第一行被挤出可视区
+                // x、y 必须写：不给坐标的容器会被摆在视口正中，行数多时第一行会被挤出可视区
                 Rectangle {
                     x: 0;
                     y: 0;
@@ -193,21 +184,19 @@ export component AddWindow inherits Window {
                             animate background { duration: 150ms; }
                             cell-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                // clicked 回调不带修饰键，用 pointer-event 取 Ctrl/Shift
+                                // TouchArea 的 clicked 回调不带修饰键，要 Ctrl/Shift 多选只能在 pointer-event 里取
                                 pointer-event(e) => {
                                     if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
                                         root.item-clicked(item.index, e.modifiers.control, e.modifiers.shift);
                                     }
                                 }
                             }
-                            // 左 8 与图标格上下各 8 呼应；右 4 给选中勾号留一点呼吸的边。
-                            // 宽必须写：不写就是条目的整宽，布局右缘会连同选中勾号一起伸到条目外
+                            // 宽必须写：不写会被撑成条目的整宽，右缘的选中勾号会跟着伸到条目外面
                             HorizontalLayout {
                                 x: Theme.space-8;
                                 width: parent.width - Theme.space-8 - Theme.space-4;
                                 spacing: Theme.space-8;
-                                // 图标格：没有图标时是占位底。
-                                // 布局里固定尺寸的元素默认贴着行顶，要在条目里居中得明说
+                                // 横排布局里的固定尺寸子元素默认贴着行顶，要居中必须显式写对齐属性
                                 Rectangle {
                                     cross-axis-self-alignment: center;
                                     width: 28px;
@@ -249,8 +238,7 @@ export component AddWindow inherits Window {
                                         wrap: no-wrap;
                                     }
                                 }
-                                // 勾号：选中除了边框，再给一个不靠颜色的记号。
-                                // 用路径画，不靠字体字形——字形可能缺字，路径在任何环境都画得出来
+                                // 勾号用 Path 画而不用字体字形：避免快照或某些环境下缺字、画不出来
                                 Rectangle {
                                     visible: item.selected;
                                     width: 16px;
@@ -273,7 +261,6 @@ export component AddWindow inherits Window {
                 }
             }
 
-            // 底部：三个入口
             HorizontalLayout {
                 height: 36px;
                 spacing: Theme.space-8;
@@ -285,7 +272,6 @@ export component AddWindow inherits Window {
                     label: "选择文件夹";
                     clicked => { root.pick-folder-clicked(); }
                 }
-                // 添加网址：输入框加按钮
                 url-input := TextInputField {
                     horizontal-stretch: 1;
                     placeholder: "https://…";
@@ -297,7 +283,6 @@ export component AddWindow inherits Window {
                     clicked => { root.url-confirmed(root.url-value); }
                 }
             }
-            // 底部：扫描提示、已选数目、添加所选
             HorizontalLayout {
                 height: 36px;
                 spacing: Theme.space-12;
@@ -323,9 +308,7 @@ export component AddWindow inherits Window {
             }
         }
 
-        // 常显滚动条：画在列表区右缘外的内边距空白里（x 从内容区右缘起 6px），
-        // 条目右缘的选中勾号不能被它压住。纵向与列表区（flick）对齐：位置和高度
-        // 都从布局里取，行结构变了这里跟着变
+        // 滚动条放在列表右侧的内边距空白里，不压住条目右缘的选中勾号；位置和高度跟着列表布局走
         ScrollBar {
             x: parent.width - Theme.space-24;
             y: layout.y + flick.y;

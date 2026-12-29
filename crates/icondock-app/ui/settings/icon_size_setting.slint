@@ -1,8 +1,6 @@
-// 外观页的"图标大小"设置行：四档选项芯片（32 / 48 / 64 / 96）。由 appearance.slint 组合
 import { Theme, OptionChip } from "../common.slint";
 import { SettingRow } from "setting_row.slint";
 
-// 图标大小：固定四档（拍板）
 export component IconSizeSetting inherits SettingRow {
     in property <int> icon-size;
     callback icon-size-picked(int);

@@ -1,11 +1,5 @@
-//! IconDock 的 Windows 平台层。全部 Win32 调用都集中在这个 crate 里。
-//!
-//! 分两类：
-//!
-//! - [`RealPlatform`] 实现 `icondock_core::platform::Platform`，是核心逻辑和界面层使用
-//!   系统功能的唯一通道，由各个功能模块分工实现。
-//! - [`set_foreground_window`] 等几个函数直接面向窗口，要拿窗口句柄，不适合放进契约，
-//!   由应用层在界面线程上调用。
+//! Windows 平台层，所有 Win32 调用都收在这里。
+//! 大部分功能走 [`RealPlatform`]；少数直接操作窗口句柄的函数单独导出，由界面层调用。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,16 +28,13 @@ pub use window::{
     show_error_box, tool_window_reshow_active, Backdrop,
 };
 
-/// `init()` 是否已在本进程调用过：重复调用的失败不算数，只有第一次声明失败才取证。
 static INIT_CALLED: AtomicBool = AtomicBool::new(false);
 
-/// 进程级的初始化，程序启动后要最先调用：声明按显示器感知 DPI，之后拿到的坐标才
-/// 都是物理像素。失败不中止启动（被程序清单固定或已声明过时系统拒绝是预期内的），
-/// 但第一次声明就失败时打一条取证日志：显示器缩放系数的语义依赖这条声明成功
-/// （`GetDpiForMonitor` 对非 per-monitor 进程返回系统 DPI）。
+/// 启动时最先调用，声明按显示器感知 DPI，之后拿到的坐标才是物理像素。
+/// 重复声明或被 manifest 固定时系统会拒绝，属正常情况不中止启动；但第一次失败要记日志，
+/// 因为不生效的话 `GetDpiForMonitor` 只会返回系统 DPI，缩放系数就错了。
 pub fn init() {
     let first = !INIT_CALLED.swap(true, Ordering::SeqCst);
-    // 安全性：SetProcessDpiAwarenessContext 只有标量参数
     unsafe {
         if let Err(error) = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,

@@ -1,8 +1,7 @@
 //! IconDock 入口。
 //!
-//! 启动顺序：卸载清理分支（`--uninstall-cleanup`）→ 软件渲染器环境变量（必须先于一切
-//! Slint 调用）→ 平台初始化 → 数据目录 → panic 钩子 → 单实例 → 运行中标记
-//! （上次异常退出检测）→ [`app::run`] 常驻。
+//! 启动顺序不能乱：卸载清理参数检查 → 设软件渲染器环境变量（必须先于一切 Slint 调用）
+//! → 平台初始化 → 建数据目录 → panic 钩子 → 单实例检查 → 运行中标记 → [`app::run`] 常驻。
 
 // 发布版不带控制台窗口；调试版保留，方便看运行日志
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -25,8 +24,7 @@ use icondock_core::platform::{Platform, PlatformResult};
 use icondock_platform::RealPlatform;
 
 fn main() -> ExitCode {
-    // 卸载清理：卸载程序在删除文件之前以 --uninstall-cleanup 调用，没有界面，做完直接退出。
-    // 要放在 Slint 路径之前
+    // 卸载程序删文件前先带 --uninstall-cleanup 调我们做清理：不用界面，做完直接退出，必须赶在 Slint 初始化前
     if std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--uninstall-cleanup")
@@ -34,12 +32,11 @@ fn main() -> ExitCode {
         return ExitCode::from(uninstall_cleanup());
     }
 
-    // 必须在任何 Slint 调用之前设置：产品只用软件渲染器，不链接 OpenGL（方案 7.4）
+    // 只用软件渲染器：必须在任何 Slint 调用之前设好，Slint 初始化后再改就晚了
     std::env::set_var("SLINT_BACKEND", "winit-software");
-    // 进程级初始化：声明按显示器感知 DPI，之后拿到的坐标才都是物理像素
+    // 声明按显示器感知 DPI，之后拿到的窗口坐标才都是物理像素
     icondock_platform::init();
 
-    // 应用层全部走 Platform trait；这里是唯一构造真实实现的一处
     let platform: Arc<dyn Platform> = Arc::new(RealPlatform);
     let dirs = match platform.data_dirs() {
         Ok(dirs) => dirs,
@@ -48,8 +45,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // 三个数据目录在这里一次建好。首次使用时它们都不存在，而各处写文件的地方只管写，
-    // 不建目录的话布局在面板第一次隐藏之前都存不下来（方案 6.1）
+    // 提前建好三个数据目录：后面写配置和布局的地方只管写文件、不管建目录
     for dir in [&dirs.config, &dirs.local, &dirs.logs] {
         if let Err(error) = std::fs::create_dir_all(dir) {
             startup_failure(&format!("建不了数据目录 {}：{error}", dir.display()));
@@ -61,10 +57,8 @@ fn main() -> ExitCode {
 
     let requests = Arc::new(app::ShowRequest::new());
 
-    // 单实例要在运行中标记之前做：第二个实例不该看到第一个实例的标记而误报"上次异常退出"，
-    // 更不能在退出时把第一个实例的标记删掉。
-    // 拿不到锁（已有实例）就直接退出；机制不可用时记一条日志照常运行。
-    // guard 与 listener 都要活到程序退出，提前放下就失去了单实例约束
+    // 单实例检查必须在运行中标记之前：否则第二个实例会把第一个实例的标记当成"上次崩溃残留"误报，
+    // 退出时还会把正在运行的第一个实例的标记删掉。guard 和 listener 必须活到程序退出，提前释放就失去保护。
     let mut instance_guard = None;
     let mut show_listener = None;
     match icondock_platform::acquire_single_instance() {
@@ -95,10 +89,7 @@ fn main() -> ExitCode {
         }
     }
 
-    // 运行中标记：正常退出时删除；panic 路径直接 exit(101) 留下标记，
-    // 下次启动由 RunMarker::create 检测到并写"上次异常退出"的日志
-    // 隐藏的顶层属主窗口：四个窗口都挂到它名下，任务栏不给按钮、Alt+Tab 也不列出。
-    // 必须在界面库建出任何窗口之前建好（界面库的窗口创建时就带它）
+    // 隐藏属主窗口必须在界面库创建任何窗口之前建好：窗口都挂它名下，任务栏和 Alt+Tab 才不露出来
     if !icondock_platform::install_default_owner() {
         eprintln!("[启动] 建不了隐藏属主窗口：任务栏与 Alt+Tab 可能露出本程序的窗口");
     }
@@ -111,7 +102,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("[退出] 运行出错：{error}");
-            // 发布版没有控制台，不弹这个框的话用户只看到托盘图标没出现，毫无线索
+            // 发布版没有控制台，不弹这个框用户只看到程序没起来，不知道发生了什么
             icondock_platform::show_error_box(
                 "IconDock 无法运行",
                 &format!("{error}\n\n日志目录：{}", dirs.logs.display()),
@@ -119,21 +110,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    // 正常退出：释放单实例与运行中标记（panic 钩子的 exit 不走这里，标记留在原地）
+    // 正常退出时 drop 会删掉运行中标记并释放单实例锁；panic 钩子里的直接 exit 不走这里，标记才会留下
     drop(show_listener);
     drop(instance_guard);
     drop(run_marker);
     code
 }
 
-/// 启动早期的致命错误。发布版没有控制台，不弹框的话用户只看到双击之后什么都没发生
+/// 启动早期致命错误弹窗（发布版没有控制台，不弹用户只看到双击没反应）。
 fn startup_failure(message: &str) {
     eprintln!("[启动] {message}");
     icondock_platform::show_error_box("IconDock 无法启动", message);
 }
 
-/// 卸载清理（方案 9.2）：取消开机自启；桌面图标是由本程序藏起来的时候恢复显示。
-/// 退出码 0 全部成功，1 有一步失败。要在卸载程序删掉配置之前调用，因为要读设置。
+/// 卸载清理：取消开机自启；桌面图标若是本程序藏的则恢复显示。退出码 0 全部成功，1 有失败。
+/// 必须在卸载程序删掉配置之前调用，因为要读设置。
 fn uninstall_cleanup() -> u8 {
     icondock_platform::init();
     let platform = RealPlatform;
@@ -158,8 +149,8 @@ fn uninstall_cleanup() -> u8 {
     u8::from(failed)
 }
 
-/// 桌面图标是不是本程序藏的：设置里开着"隐藏桌面图标"，而且桌面图标现在确实藏着。
-/// 读不到设置或者查不到现状时都不算：宁可留着，也不乱动用户的桌面。
+/// 桌面图标是不是本程序藏的：设置里开了隐藏、且当前确实藏着才算。
+/// 读不到设置或查不到现状一律不算：宁可留着，也不乱动用户的桌面。
 fn hidden_by_us(setting: Option<bool>, currently_hidden: PlatformResult<bool>) -> bool {
     setting == Some(true) && currently_hidden == Ok(true)
 }
@@ -172,11 +163,9 @@ mod tests {
     #[test]
     fn desktop_icons_are_ours_only_when_setting_and_desktop_agree() {
         assert!(hidden_by_us(Some(true), Ok(true)));
-        // 设置里没开、读不到设置、或者桌面图标本来就露着，都不是本程序藏的
         assert!(!hidden_by_us(Some(false), Ok(true)));
         assert!(!hidden_by_us(None, Ok(true)));
         assert!(!hidden_by_us(Some(true), Ok(false)));
-        // 查不到现状时不去动桌面
         assert!(!hidden_by_us(
             Some(true),
             Err(PlatformError::NotFound("桌面".to_owned()))

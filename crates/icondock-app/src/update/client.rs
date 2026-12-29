@@ -1,9 +1,7 @@
-//! HTTP 客户端：GET 清单与下载新版本，带超时、大小上限与可测的重试。
+//! HTTP 客户端：拉清单与下载安装包，带超时、大小上限与递增重试。
 //!
-//! TLS 用 ureq 的 native-tls feature（系统自带 schannel，方案 8 的拍板项），
-//! 不引入 rustls / aws-lc-sys / ring。"发请求"与"等待"都做成可注入的
-//! （[`HttpClient`] trait 与 [`with_retry`] 的 sleep 闭包），
-//! 重试逻辑不联网、不真等就能测到（方案 9.3 的硬性要求）。
+//! TLS 用 ureq 的 native-tls（系统自带 schannel），不额外引入 rustls 等加密库。
+//! 请求和等待都能注入假实现，重试逻辑测试时不联网也不真等。
 
 use std::fmt;
 use std::path::Path;
@@ -11,36 +9,33 @@ use std::time::Duration;
 
 use ureq::Agent;
 
-/// ureq 3 的响应类型：它 re-export 的 http crate 的泛型 Response，body 固定为 ureq::Body
 type UreqResponse = ureq::http::Response<ureq::Body>;
 
-/// 单次 read 卡死的兜底上限：请求挂死时最迟这个时间报错
+/// 单次读取卡死的超时上限
 const READ_TIMEOUT_SECS: u64 = 15;
-/// 清单与签名这类小文件的整次请求预算
+/// 清单与签名小文件的整次请求超时
 pub const MANIFEST_TIMEOUT_SECS: u64 = 15;
-/// 下载约 12 MB 的安装包的整次请求预算（本机到 GitHub 偶发中断，预算放宽）
+/// 安装包下载的整次请求超时（大文件下载慢，预算放宽）
 pub const DOWNLOAD_TIMEOUT_SECS: u64 = 300;
-/// 清单/签名的最大体积，远超实际需要的几百字节
+/// 清单与签名的最大体积（防止异常响应读爆内存）
 pub const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
-/// 新版本 exe 的最大体积（设计目标约 12 MB，上限放宽到 100 MB）
+/// 安装包的最大体积
 pub const DOWNLOAD_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
-/// HTTP 错误分类，决定哪些失败值得重试
+/// HTTP 错误分类，决定值不值得重试
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpErrorKind {
-    /// 连接或读取超时
     Timeout,
-    /// 网络层失败（连接被重置、DNS 失败等）
+    /// 网络层失败（连接重置、DNS 失败等）
     Network,
     /// HTTP 状态码非 2xx
     Status(u16),
-    /// 响应超过大小上限
     TooLarge,
-    /// 其他（本地文件 IO 等），一般重试也没用
+    /// 其他错误（如本地写盘失败），重试也没用
     Other,
 }
 
-/// 带 `Display` 的 HTTP 错误，错误信息用中文、能直接写进日志给用户看
+/// 带中文错误说明的 HTTP 错误，能直接写进日志
 #[derive(Debug, Clone)]
 pub struct HttpError {
     pub kind: HttpErrorKind,
@@ -55,7 +50,7 @@ impl HttpError {
         }
     }
 
-    /// 超时与网络中断按方案 9.3 需要递增重试；状态码、超限、本地 IO 重试无意义
+    /// 只有超时和网络中断值得重试；状态码错误、超限、本地 IO 失败重试没用。
     pub fn is_retryable(&self) -> bool {
         matches!(self.kind, HttpErrorKind::Timeout | HttpErrorKind::Network)
     }
@@ -67,16 +62,13 @@ impl fmt::Display for HttpError {
     }
 }
 
-/// 发 HTTP 请求的抽象。生产实现是 [`UreqClient`]，测试用假实现替换。
+/// HTTP 请求接口：生产用 [`UreqClient`]，测试注入假实现。
 pub trait HttpClient: Send + Sync {
-    /// GET 并读取响应体，最多 max_bytes；非 2xx 返回错误
     fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, HttpError>;
 
-    /// GET 并把响应体流式写入 dest，返回写入的字节数
     fn download_to_file(&self, url: &str, dest: &Path, max_bytes: u64) -> Result<u64, HttpError>;
 }
 
-/// 真实客户端：ureq 3 + 系统 TLS。
 pub struct UreqClient {
     agent: Agent,
 }
@@ -89,8 +81,8 @@ impl Default for UreqClient {
 
 impl UreqClient {
     pub fn new() -> Self {
-        // 这里只启用了 native-tls 一个加密后端，ureq 的默认选择却是 Rustls。
-        // 不明说的话，第一个 HTTPS 请求会在 ureq 内部 panic
+        // 项目只启用了 native-tls 这个加密后端，但 ureq 默认优先选 Rustls；
+        // 不显式指定的话，第一次发 HTTPS 请求就会在 ureq 内部 panic
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .build();
@@ -103,7 +95,6 @@ impl UreqClient {
         Self { agent }
     }
 
-    /// 发起 GET。整次请求的预算按用途给：清单小、下载大。
     fn call(&self, url: &str, call_timeout: Duration) -> Result<UreqResponse, HttpError> {
         self.agent
             .get(url)
@@ -145,7 +136,7 @@ fn ensure_success(response: &UreqResponse) -> Result<(), HttpError> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        // 正常走不到这里：ureq 默认把非 2xx 变成 Err(StatusCode)，双保险
+        // ureq 默认已把非 2xx 转成 Err，这里再加一道保险
         Err(HttpError::new(
             HttpErrorKind::Status(status),
             format!("HTTP 状态码 {status}"),
@@ -193,7 +184,7 @@ impl HttpClient for UreqClient {
                 break;
             }
             total += read as u64;
-            // 流式边收边查，避免超大响应把磁盘写满才报错
+            // 边下边查大小上限，避免超大响应把磁盘写满才报错
             if total > max_bytes {
                 return Err(HttpError::new(
                     HttpErrorKind::TooLarge,
@@ -208,8 +199,7 @@ impl HttpClient for UreqClient {
     }
 }
 
-/// 重试策略：最多 max_attempts 次尝试，第 n 次失败后等 base_delay * factor^(n-1)。
-/// 默认 3 次尝试、间隔 2 秒、4 秒（方案 9.3：按间隔递增重试）。
+/// 重试策略：最多试 max_attempts 次，第 n 次失败后等 base_delay * factor^(n-1)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -227,13 +217,8 @@ impl Default for RetryPolicy {
     }
 }
 
-/// 带间隔递增重试的执行器。
-///
-/// - `operation`：要重试的操作；
-/// - `is_retryable`：判断错误是否值得重试；
-/// - `sleep`：等待函数，测试注入假实现，不真的等待。
-///
-/// 只有可重试错误才重试；次数耗尽后返回最后一次错误。
+/// 带递增间隔的重试：只对 is_retryable 为 true 的错误重试，次数耗尽返回最后一次错误。
+/// sleep 由调用方传入，方便测试时不用真等。
 pub fn with_retry<T, E>(
     mut operation: impl FnMut() -> Result<T, E>,
     is_retryable: impl Fn(&E) -> bool,
@@ -283,7 +268,6 @@ mod tests {
         );
         assert_eq!(result.unwrap(), 42);
         assert_eq!(calls, 3, "第三次成功，共尝试 3 次");
-        // 间隔递增：10ms、20ms
         assert_eq!(
             sleeps,
             vec![Duration::from_millis(10), Duration::from_millis(20)]
@@ -351,8 +335,7 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
-    /// 其余测试都注入假的客户端，走不到真实的加密配置，唯一联网的那个又默认不跑，
-    /// 所以这里不靠网络钉住 `UreqClient::new` 的加密选择（为什么必须是它见那边的注释）
+    /// 不联网也要守住 TLS 后端选择：其它测试都用假客户端，唯一联网的那个又默认不跑
     #[test]
     fn 真实客户端用的是系统自带的加密() {
         assert_eq!(
@@ -361,9 +344,8 @@ mod tests {
         );
     }
 
-    /// 联网测试：本机到 GitHub 的连接不稳定，失败不代表代码有问题，默认不跑
-    /// （`cargo test -p icondock-app -- --ignored` 手动验证，方案 8 要求换
-    /// native-tls 后重验 HTTPS 连通性）。
+    /// 真实联网测试：网络波动失败不代表代码有问题，默认忽略；
+    /// 手动跑 `cargo test -p icondock-app -- --ignored` 验证 HTTPS 连通性。
     #[test]
     #[ignore = "需要真实网络，本机到 GitHub 的连接不稳定，CI 不跑"]
     fn 联网_get_vscode_readme() {

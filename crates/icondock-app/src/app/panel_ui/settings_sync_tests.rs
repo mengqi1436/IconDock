@@ -1,9 +1,5 @@
-//! 切主题、切配色后选中态回写的测试。
-//!
-//! 缺陷：`set_theme_setting` 与 `set_color_family_setting` 改了设置、应用了外观、
-//! 写了盘，唯独没有把选中态写回界面属性 `settings-theme` 与
-//! `settings-color-family`（全仓只有 attach 写过），芯片的选中态是只读比较，
-//! 于是切完之后芯片还停在旧的选择上。
+//! 设置项修改后回写界面选中态的测试。芯片选中态是只读比较界面属性的，
+//! 光改设置不写回 `settings-theme` / `settings-color-family`，芯片会停在旧选择。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,8 +15,6 @@ use super::snapshots::{
 };
 use super::test_support::layout_with;
 
-/// 切主题后选中态跟随实际生效的主题：写回的是按设置算出的规范索引，
-/// 不是界面传来的原始 index
 #[test]
 fn 切主题后选中态跟随实际生效的主题() {
     install_platform();
@@ -28,14 +22,11 @@ fn 切主题后选中态跟随实际生效的主题() {
     let (app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(3), &Settings::default(), &[]);
 
-    // 默认主题是跟随系统，attach 写入的选中态是 0
     assert_eq!(app.get_settings_theme(), 0, "初始选中态应当是跟随系统（0）");
 
-    // 点"深色"：外观实际生效为深色，选中态属性也应当跟到 2
     app.invoke_settings_theme_changed(2);
     assert_eq!(app.get_settings_theme(), 2, "点深色后选中态应当是 2");
 
-    // 点回"跟随系统"
     app.invoke_settings_theme_changed(0);
     assert_eq!(
         app.get_settings_theme(),
@@ -44,8 +35,7 @@ fn 切主题后选中态跟随实际生效的主题() {
     );
 }
 
-/// 切配色后选中态跟随实际生效的家族：属性写的是家族在 ALL 里的规范位置，
-/// 越界的 index 落到 clamp 后的实际家族上，而不是原样写回
+/// 属性要写家族在 `ColorFamily::ALL` 里的规范位置，越界 index 必须写回 clamp 后的位置
 #[test]
 fn 切配色后选中态跟随实际生效的家族() {
     install_platform();
@@ -53,7 +43,6 @@ fn 切配色后选中态跟随实际生效的家族() {
     let (app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(3), &Settings::default(), &[]);
 
-    // 点第 4 张色卡（琥珀橙）：选中态应当跟到 3
     app.invoke_settings_family_changed(3);
     assert_eq!(
         app.get_settings_color_family(),
@@ -70,7 +59,6 @@ fn 切配色后选中态跟随实际生效的家族() {
         "越界 99 落到末位家族，选中态应当是规范位置 {last}"
     );
 
-    // 负数 -5 被 clamp 到首位（苹果蓝），选中态回到规范位置 0
     app.invoke_settings_family_changed(-5);
     assert_eq!(
         app.get_settings_color_family(),
@@ -79,8 +67,6 @@ fn 切配色后选中态跟随实际生效的家族() {
     );
 }
 
-/// 系统工具右键菜单模型按 `SystemTool::ALL` 顺序给出标题与动作编号，
-/// 勾选切换立即落库并回写菜单模型的 checked（不是初始字面量快照）。
 #[test]
 fn 系统工具菜单模型标题勾选态实时刷新并落库() {
     install_platform();
@@ -93,7 +79,6 @@ fn 系统工具菜单模型标题勾选态实时刷新并落库() {
         .position(|t| *t == SystemTool::Run)
         .expect("运行工具在 ALL 里") as i32;
     let run_act = super::menus::action::TOOL_TOGGLE_FIRST + run_idx;
-    // 运行默认未勾选：点一次勾上
     app.invoke_menu_action(run_act);
     super::dispatch(|st| st.prepare_tab_menu(0)).expect("面板应当已初始化");
     let row_at = run_idx as usize + 3; // 前三行是添加、新建分页、分隔线
@@ -118,7 +103,6 @@ fn 系统工具菜单模型标题勾选态实时刷新并落库() {
         "勾选应当持久化到 settings.json"
     );
 
-    // 再点一次取消勾选同样生效并回写
     app.invoke_menu_action(run_act);
     let state = super::dispatch(|st| {
         let row = st
@@ -130,7 +114,6 @@ fn 系统工具菜单模型标题勾选态实时刷新并落库() {
     .expect("面板应当已初始化");
     assert_eq!(state, (false, false));
 
-    // 后 15 行顺序与 SystemTool::ALL 完全一致，每项动作编号都是 TOOL_TOGGLE_FIRST + 下标
     super::dispatch(|st| {
         assert_eq!(st.tab_menu_model.row_count(), SystemTool::ALL.len() + 3);
         for (i, tool) in SystemTool::ALL.iter().enumerate() {
@@ -146,9 +129,7 @@ fn 系统工具菜单模型标题勾选态实时刷新并落库() {
     .expect("面板应当已初始化");
 }
 
-/// 分区导航第 `index` 段的中心（面板坐标）。气泡挂在面板右上：x = 720-336-8 = 376、
-/// y = 标签栏高 52 + 8 = 60（见 app.slint 里 settings-pop 的定位）；导航在气泡内
-/// (16, 52)、304 宽三段等分（槽两侧内边距 2、段间 2，见 SegmentedControl）
+/// 分区导航第 `index` 段的中心（面板坐标）：按 app.slint 里气泡位置与气泡内导航内边距手算
 fn nav_segment_center(index: usize) -> slint::LogicalPosition {
     let option_w = (304.0 - 4.0 - 2.0 * 2.0) / 3.0;
     slint::LogicalPosition::new(
@@ -157,7 +138,6 @@ fn nav_segment_center(index: usize) -> slint::LogicalPosition {
     )
 }
 
-/// 设置弹窗只有主题、配色、通用三页：三段都能点中，越界页码 3 不再有选中分段块。
 #[test]
 fn 设置只有三页且没有工具页() {
     install_platform();
@@ -214,10 +194,8 @@ fn 设置只有三页且没有工具页() {
     );
 }
 
-/// 录制中切页要先发取消回调（settings_pop.slint 分区导航 picked 的分支）。
-/// 真实的录制态在测试里造不出来（热键句柄只能由真实注册构造），所以这里只测
-/// 界面分支的接线：录制标志为真时切页要发出 hotkey-cancel，为假时不发。
-/// 挂计数回调会替换掉接线时挂的那个，没关系——这条测试要验证的就是界面分支会发出它
+/// 真实热键录制态在测试里造不出来（热键句柄只能真实注册得到），这里直接写录制标志测界面分支：
+/// 录制中切页要发出 hotkey-cancel，非录制不发。测试用自己的计数回调替换原回调。
 #[test]
 fn 录制中切页先发出热键取消() {
     install_platform();
@@ -241,21 +219,18 @@ fn 录制中切页先发出热键取消() {
         });
     };
 
-    // 录制标志置真（界面属性可写）：点"通用"段，先发取消再切页
     app.set_settings_hotkey_recording(true);
     click(nav_segment_center(2));
     assert_eq!(cancels.get(), 1, "录制中切页应当发出一次热键取消");
     assert_eq!(app.get_settings_page(), 2, "点击分区导航应当切到通用页");
 
-    // 录制标志为假时切页不再发取消
     app.set_settings_hotkey_recording(false);
     click(nav_segment_center(1));
     assert_eq!(cancels.get(), 1, "非录制态切页不该再发取消");
     assert_eq!(app.get_settings_page(), 1, "第二次点击应当切到配色页");
 }
 
-/// 启动时以真实 Run 值为准：安装器没勾开机自启（Run 值不存在）而配置里还是默认的
-/// true 时，界面与设置都要显示关，并把同步结果持久化，配置不再残留错误的值。
+/// 自启以系统真实 Run 值为准：Run 值不存在时覆盖配置里的默认开并落盘
 #[test]
 fn 启动时未自启的真实状态覆盖配置默认开() {
     install_platform();
@@ -276,7 +251,6 @@ fn 启动时未自启的真实状态覆盖配置默认开() {
     assert!(!saved, "同步后的值应当持久化到 settings.json");
 }
 
-/// 反向：配置里是关、但 Run 值确实存在（例如安装器勾了开机自启）时，启动后显示开。
 #[test]
 fn 启动时真实自启状态覆盖配置里的关() {
     install_platform();

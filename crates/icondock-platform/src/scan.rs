@@ -1,15 +1,8 @@
-//! 扫描应用库：开始菜单的用户级与系统级目录、用户桌面与公共桌面顶层的快捷方式，
-//! 加 `shell:AppsFolder`。
+//! 扫描应用库：用户/系统开始菜单（递归）、用户/公共桌面（只收顶层 `.lnk`）、以及 `shell:AppsFolder`。
 //!
-//! 全部写法来自早期 W3 技术验证探针在本机的实测：
-//! `SHGetKnownFolderPath(FOLDERID_AppsFolder)` 在本机会失败，取 AppsFolder 要用
-//! 解析名 `shell:AppsFolder`，这个回退逻辑保留在这里。
-//!
-//! 桌面只收顶层的 `.lnk`，不递归：桌面文件夹里的东西不是桌面图标。桌面快捷方式
-//! 与开始菜单快捷方式指向同一程序（解析出的目标路径忽略大小写）时只留开始菜单
-//! 那份；解析失败或目标为空的条目保留。桌面没有扫出条目时不做任何目标解析。
-//!
-//! 扫描不做任何过滤，"卸载、帮助"等关键词的过滤由 `icondock-core::library` 负责。
+//! 注意取 AppsFolder 要用解析名 `shell:AppsFolder`，`SHGetKnownFolderPath(FOLDERID_AppsFolder)` 会失败。
+//! 桌面快捷方式与开始菜单指向同一程序时只留开始菜单那份；解析不出目标的保留。
+//! 扫描本身不过滤"卸载、帮助"等关键词，过滤在 `icondock-core::library` 做。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -36,7 +29,7 @@ use icondock_core::platform::{
 /// 扫描应用库。耗时有几百毫秒，调用方应放到后台线程。
 pub(crate) fn scan_library() -> PlatformResult<Vec<ScannedTarget>> {
     com::with_com(|| {
-        // 两个开始菜单目录都取不到时才算失败，单个失败跳过对应来源
+        // 两个开始菜单目录都拿不到才算失败，只丢一个时跳过那部分
         let user_dir = known_folder(&FOLDERID_Programs);
         let common_dir = known_folder(&FOLDERID_CommonPrograms);
         if user_dir.is_none() && common_dir.is_none() {
@@ -44,12 +37,10 @@ pub(crate) fn scan_library() -> PlatformResult<Vec<ScannedTarget>> {
                 "无法定位开始菜单目录（SHGetKnownFolderPath 失败）".to_owned(),
             ));
         }
-        // 桌面两个目录（用户桌面与公共桌面）取不到就跳过，不算失败
         let desktop_user = known_folder(&FOLDERID_Desktop);
         let desktop_common = known_folder(&FOLDERID_PublicDesktop);
         let desktop_dirs = [desktop_user.as_deref(), desktop_common.as_deref()];
 
-        // 解析快捷方式目标：已在初始化过 COM 的线程上，with_com 可重入
         let mut out = scan_dirs(
             user_dir.as_deref(),
             common_dir.as_deref(),
@@ -58,20 +49,13 @@ pub(crate) fn scan_library() -> PlatformResult<Vec<ScannedTarget>> {
         );
 
         scan_apps_folder(&mut out)?;
-        // 桌面快捷方式补上解析快照：真实目标绝对路径与自带参数、工作目录。
-        // 删除桌面图标后仍能按快照回退启动；目标为空或解析失败的保持 None。
+        // 给桌面条目记下真实目标快照：以后桌面图标被删了，还能按快照回退启动
         fill_desktop_resolved(&mut out, &mut shortcut_info);
         Ok(out)
     })
 }
 
-/// 扫描主体：目录参数化，快捷方式目标经 `resolve` 闭包注入（不碰 COM，测试用临时
-/// 目录驱动桌面分支）。
-///
-/// `user` / `common` 是开始菜单目录，递归收集；`desktops` 是用户桌面与公共桌面，
-/// 各自传 `None` 表示取不到（跳过该目录），只收顶层 `.lnk`。桌面快捷方式若与开始
-/// 菜单快捷方式指向同一程序（目标路径忽略大小写）不收录；解析失败或目标为空的
-/// 条目保留。桌面一个条目都没有时 `resolve` 一次都不会被调用。
+/// 扫描目录并去重。目录与解析函数都作为参数传入，测试可以不用 COM、直接用临时目录驱动。
 fn scan_dirs(
     user: Option<&Path>,
     common: Option<&Path>,
@@ -92,17 +76,11 @@ fn scan_dirs(
     drop_desktop_duplicates(start_menu, desktop, resolve)
 }
 
-/// 快捷方式目标解析器。真实实现是 [`shortcut_target`]，测试用表驱动闭包替代，
-/// 让去重逻辑不必碰 COM。
 type ResolveTarget<'a> = &'a mut dyn FnMut(&Path) -> PlatformResult<Option<PathBuf>>;
 
-/// 去重：桌面快捷方式若与已收录的开始菜单快捷方式指向同一个程序（解析出的目标
-/// 路径，忽略大小写比较），丢弃桌面那份，开始菜单优先。解析失败或目标为空的条目
-/// 保留——解析不出目标不构成重复的证据。
-///
-/// 桌面没有条目时原样返回开始菜单结果，`resolve` 一次都不调（开始菜单的快捷方式
-/// 稍后还要为失效判定解析，这里不能让桌面为空的机器白解析一百多遍）；开始菜单没有
-/// 条目时同理，桌面没有可冲突的对象，原样返回。本函数是纯函数，不碰 COM。
+/// 桌面快捷方式若与开始菜单快捷方式指向同一程序（目标路径忽略大小写），丢掉桌面那份。
+/// 解析失败或目标为空的保留：解析不出来不算重复的证据。任一方为空时直接返回，不调用 `resolve`，
+/// 免得桌面为空的机器白白解析一百多个开始菜单快捷方式。
 fn drop_desktop_duplicates(
     start_menu: Vec<ScannedTarget>,
     desktop: Vec<ScannedTarget>,
@@ -114,7 +92,6 @@ fn drop_desktop_duplicates(
     if start_menu.is_empty() {
         return desktop;
     }
-    // 已收录条目的目标路径集合（小写）。解析失败的开始菜单条目不进集合。
     let known: HashSet<String> = start_menu
         .iter()
         .filter_map(|entry| match &entry.target {
@@ -126,7 +103,6 @@ fn drop_desktop_duplicates(
     start_menu
         .into_iter()
         .chain(desktop.into_iter().filter(|entry| match &entry.target {
-            // 解析失败或目标为空：没有重复证据，保留
             Target::Lnk { path, .. } => match resolve(Path::new(path)) {
                 Err(_) | Ok(None) => true,
                 Ok(Some(target)) => !known.contains(&target.to_string_lossy().to_lowercase()),
@@ -145,7 +121,6 @@ pub(crate) fn shortcut_target(path: &Path) -> PlatformResult<Option<PathBuf>> {
         )));
     }
     com::with_com(|| {
-        // 安全性：以下 COM 调用只操作传入的路径字符串与本地缓冲
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| PlatformError::System(format!("无法创建快捷方式解析对象：{e}")))?;
@@ -157,9 +132,9 @@ pub(crate) fn shortcut_target(path: &Path) -> PlatformResult<Option<PathBuf>> {
                 PlatformError::System(format!("无法读取快捷方式 {}：{e}", path.display()))
             })?;
             let mut buf = [0u16; 1024];
-            // 标志用默认值：shell 展开目标里的环境变量。Windows 自带程序的快捷方式
-            // 目标写成 %windir%\system32\cmd.exe、%comspec%，拿原始写法（SLGP_RAWPATH）
-            // 去判断存在性永远是不存在，一整批系统程序会被判成失效
+            // GetPath 必须用默认标志让系统展开环境变量：自带程序的快捷方式写的是
+            // %windir%\system32\cmd.exe、%comspec%，如果用 SLGP_RAWPATH 拿原始字符串去判断
+            // 文件存在，系统自带工具会整批被误判失效并隐藏
             link.GetPath(&mut buf, std::ptr::null_mut(), 0)
                 .map_err(|e| {
                     PlatformError::System(format!("无法解析快捷方式 {}：{e}", path.display()))
@@ -174,9 +149,8 @@ pub(crate) fn shortcut_target(path: &Path) -> PlatformResult<Option<PathBuf>> {
     })
 }
 
-/// 解析快捷方式的完整启动信息：展开环境变量的目标绝对路径、自带参数与工作目录。
-/// 目标为空返回 `Ok(None)`；目标不存在也返回 `Ok(None)`（不缓存失效路径）；
-/// 目标本身是 `.lnk` 时递归解析到最终目标（深度上限 8，成环即停）。
+/// 解析快捷方式的目标路径（已展开环境变量）、参数和工作目录。
+/// 目标为空或目标文件不存在时返回 `Ok(None)`（不缓存失效路径）；目标是另一个 `.lnk` 时继续往里追，最多 8 层防死循环。
 pub(crate) fn shortcut_info(path: &Path) -> PlatformResult<Option<ShortcutInfo>> {
     let mut visited = HashSet::new();
     shortcut_info_inner(path, 0, &mut visited)
@@ -200,7 +174,6 @@ fn shortcut_info_inner(
         return Ok(None);
     }
     let (target, args, working_dir) = com::with_com(|| {
-        // 安全性：以下 COM 调用只操作传入的路径字符串与本地缓冲
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| PlatformError::System(format!("无法创建快捷方式解析对象：{e}")))?;
@@ -212,7 +185,7 @@ fn shortcut_info_inner(
                 PlatformError::System(format!("无法读取快捷方式 {}：{e}", path.display()))
             })?;
             let mut buf = [0u16; 32768];
-            // 标志用默认值：shell 展开目标里的环境变量（见 shortcut_target 的注释）
+            // 同 shortcut_target：默认标志才会展开环境变量
             link.GetPath(&mut buf, std::ptr::null_mut(), 0)
                 .map_err(|e| {
                     PlatformError::System(format!("无法解析快捷方式 {}：{e}", path.display()))
@@ -292,9 +265,8 @@ fn fill_desktop_resolved(
     }
 }
 
-/// `SHGetKnownFolderPath` 的简单包装，失败返回 `None`（调用方跳过该来源）。
 fn known_folder(guid: &windows::core::GUID) -> Option<PathBuf> {
-    // 安全性：返回的 PWSTR 由系统分配，用完立即 CoTaskMemFree
+    // 系统返回的字符串用 CoTaskMemFree 释放
     unsafe {
         match SHGetKnownFolderPath(guid, KF_FLAG_DEFAULT, None) {
             Ok(p) => {
@@ -311,7 +283,6 @@ fn known_folder(guid: &windows::core::GUID) -> Option<PathBuf> {
     }
 }
 
-/// 递归收集目录下的 `.lnk`，每条生成一个 [`ScannedTarget`]。
 fn push_lnk_dir(dir: &Path, source: LibrarySource, out: &mut Vec<ScannedTarget>) {
     let mut files = Vec::new();
     walk_lnk(dir, &mut files);
@@ -327,7 +298,7 @@ fn push_lnk_top_level(dir: &Path, source: LibrarySource, out: &mut Vec<ScannedTa
     };
     for entry in read_dir.flatten() {
         let path = entry.path();
-        // 用 symlink_metadata 判断类型：目录与目录符号链接都不进入
+        // 不跟随符号链接，防止目录链接绕成环
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -343,7 +314,6 @@ fn push_lnk_top_level(dir: &Path, source: LibrarySource, out: &mut Vec<ScannedTa
     }
 }
 
-/// 把一个 `.lnk` 路径变成条目：显示名 = 文件名去掉 `.lnk` 扩展名。
 fn push_scanned(path: PathBuf, source: LibrarySource, out: &mut Vec<ScannedTarget>) {
     let name = path
         .file_stem()
@@ -360,14 +330,12 @@ fn push_scanned(path: PathBuf, source: LibrarySource, out: &mut Vec<ScannedTarge
     });
 }
 
-/// 递归收集 `.lnk` 文件路径。不跟随符号链接，避免目录环。
 fn walk_lnk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in read_dir.flatten() {
         let path = entry.path();
-        // 用 symlink_metadata 判断类型，目录符号链接不进入递归
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -384,10 +352,8 @@ fn walk_lnk(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// 用解析名枚举 `shell:AppsFolder`，只收录解析名含感叹号的打包应用。
 fn scan_apps_folder(out: &mut Vec<ScannedTarget>) -> PlatformResult<()> {
-    // 安全性：以下全是 shell COM 调用，只写本地缓冲与输出向量
     unsafe {
-        // W3 探针实测：FOLDERID_AppsFolder 在本机上 SHGetKnownFolderPath 会失败，
-        // 所以直接用等价的解析名
+        // 不用 SHGetKnownFolderPath(FOLDERID_AppsFolder)：实测会失败，解析名 shell:AppsFolder 才稳
         let item: IShellItem =
             SHCreateItemFromParsingName(&HSTRING::from("shell:AppsFolder"), None::<&IBindCtx>)
                 .map_err(|e| {
@@ -398,7 +364,6 @@ fn scan_apps_folder(out: &mut Vec<ScannedTarget>) -> PlatformResult<()> {
             .map_err(|e| PlatformError::System(format!("无法绑定应用列表：{e}")))?;
 
         let mut enum_obj: Option<IEnumIDList> = None;
-        // EnumObjects 返回 HRESULT，用 .ok() 转成 Result
         folder
             .EnumObjects(
                 Default::default(),
@@ -415,7 +380,6 @@ fn scan_apps_folder(out: &mut Vec<ScannedTarget>) -> PlatformResult<()> {
         let mut pidls: [*mut ITEMIDLIST; 64] = std::mem::zeroed();
         loop {
             let mut fetched = 0u32;
-            // Next 失败或取完（fetched == 0）都结束循环
             if enumerator.Next(&mut pidls, Some(&mut fetched)).is_err() || fetched == 0 {
                 break;
             }
@@ -423,6 +387,7 @@ fn scan_apps_folder(out: &mut Vec<ScannedTarget>) -> PlatformResult<()> {
                 if let Some(scanned) = read_appx_entry(&folder, pidl, &mut display_buf) {
                     out.push(scanned);
                 }
+                // pidl 是系统分配的内存，每条用完都要释放
                 CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
             }
             if (fetched as usize) < pidls.len() {
@@ -433,16 +398,14 @@ fn scan_apps_folder(out: &mut Vec<ScannedTarget>) -> PlatformResult<()> {
     }
 }
 
-/// 读一个 AppsFolder 子项；只有解析名含 `!` 的打包应用才生成条目。
 unsafe fn read_appx_entry(
     folder: &IShellFolder,
     pidl: *mut ITEMIDLIST,
     display_buf: &mut [u16; 2048],
 ) -> Option<ScannedTarget> {
-    // 显示名来自应用清单（比如"计算器"），解析名是 包族名!应用ID
     let name = display_name(folder, pidl, SHGDN_NORMAL, display_buf)?;
     let parsing = display_name(folder, pidl, SHGDN_FORPARSING, display_buf)?;
-    // 不含感叹号的是系统注册的其他项（控制面板页等），不收录
+    // 解析名是 包族名!应用ID；不带 `!` 的是控制面板页之类的系统项，不是打包应用，跳过
     if !parsing.contains('!') {
         return None;
     }
@@ -456,7 +419,6 @@ unsafe fn read_appx_entry(
     })
 }
 
-/// 取子项的显示名或解析名，失败返回 `None`（跳过该子项）。
 unsafe fn display_name(
     folder: &IShellFolder,
     pidl: *mut ITEMIDLIST,
@@ -471,12 +433,11 @@ unsafe fn display_name(
     Some(utf16_buf_to_string(buf))
 }
 
-/// 图标提取与启动共用的取图路径：快捷方式、文件、文件夹用路径本身，
-/// 商店应用要挂 `shell:AppsFolder\` 前缀。网址与系统工具不在其中。
+/// 取图标用的 shell 路径：商店应用挂 `shell:AppsFolder\` 前缀；网址和系统工具不走这里。
 pub(crate) fn shell_item_path(target: &Target) -> Option<String> {
     match target {
         Target::Lnk { path, resolved, .. } => {
-            // 桌面快捷方式被删后，按保存的真实目标取图标，否则重启后图标会落空
+            // 桌面快捷方式被删了就按快照里的真实目标取图标，免得重启后图标没了
             if !Path::new(path).exists() {
                 if let Some(saved) = resolved {
                     if Path::new(&saved.path).exists() {
@@ -488,13 +449,11 @@ pub(crate) fn shell_item_path(target: &Target) -> Option<String> {
         }
         Target::File { path, .. } | Target::Folder { path, .. } => Some(path.clone()),
         Target::Appx { aumid, .. } => Some(format!("shell:AppsFolder\\{aumid}")),
-        // 网址取 favicon 不在本里程碑，系统工具由 icon 模块单独处理
         Target::Url { .. } | Target::System { .. } => None,
     }
 }
 
-/// 图标提取统一使用的 SIIGBF 组合：只要图标、返回可以比请求更大。
-/// SIIGBF 的 BitOr 不是 const，所以做成函数。
+/// 只要图标，且允许返回比请求尺寸大的位图。SIIGBF 的位或运算不是 const，只能写成函数。
 pub(crate) fn icon_flags() -> windows::Win32::UI::Shell::SIIGBF {
     windows::Win32::UI::Shell::SIIGBF_ICONONLY | windows::Win32::UI::Shell::SIIGBF_BIGGERSIZEOK
 }
@@ -510,7 +469,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    /// 临时目录 RAII 守卫：测试结束（含 panic 失败）自动删除，免各用例手写清理。
+    /// 测试结束（含 panic）自动清理临时目录。
     struct TempDirGuard(PathBuf);
     impl std::ops::Deref for TempDirGuard {
         type Target = PathBuf;
@@ -545,15 +504,14 @@ mod tests {
         paths
     }
 
-    /// 在目录下写一个空 `.lnk`（扫描只看扩展名，不读内容），返回它的路径。
+    /// 扫描只看扩展名不读内容，所以空文件就够当 `.lnk` 用。
     fn make_lnk(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         fs::write(&path, b"").expect("写空 .lnk 不应失败");
         path
     }
 
-    /// 表驱动解析器：键是 `.lnk` 的完整路径字符串，值 `Some(目标)` / `None`（目标为空）；
-    /// 表里没有的路径返回 [`PlatformError::NotFound`]。每次调用把 `calls` 加一。
+    /// 假的快捷方式解析器：按表查结果，表里没有就报错，并用 `calls` 记录被调了几次。
     fn table_resolver(
         calls: &Rc<Cell<usize>>,
         table: Vec<(String, Option<String>)>,
@@ -572,7 +530,6 @@ mod tests {
         }
     }
 
-    /// 便捷构造解析表条目。
     fn row(lnk: &Path, target: Option<&str>) -> (String, Option<String>) {
         (
             lnk.to_string_lossy().to_string(),
@@ -580,7 +537,6 @@ mod tests {
         )
     }
 
-    /// 桌面独有快捷方式被收录：来源是 Desktop，显示名是文件名去掉扩展名。
     #[test]
     fn desktop_shortcut_is_scanned_with_desktop_source() {
         let menu = temp_dir("desktop-独有-菜单");
@@ -613,8 +569,6 @@ mod tests {
         );
     }
 
-    /// 桌面快捷方式与开始菜单某个快捷方式文件不同、名字也不同、但指向同一个
-    /// exe 时不重复收录，只留开始菜单那条。
     #[test]
     fn desktop_shortcut_with_same_program_is_dropped() {
         let menu = temp_dir("desktop-同程序-菜单");
@@ -635,7 +589,6 @@ mod tests {
         assert_eq!(out[0].name, "正式名");
     }
 
-    /// 桌面只扫顶层：子文件夹里的 .lnk 不是桌面图标，不收。
     #[test]
     fn lnk_inside_desktop_subfolder_is_not_collected() {
         let desktop = temp_dir("desktop-子目录");
@@ -648,8 +601,6 @@ mod tests {
         assert!(out.is_empty(), "桌面子文件夹的 .lnk 不该收录：{out:?}");
     }
 
-    /// 桌面目录不存在（取不到 known folder 传 None，或路径本身不存在）时，
-    /// 结果与没有桌面来源时完全一致。
     #[test]
     fn missing_desktop_directory_changes_nothing() {
         let menu = temp_dir("desktop-目录不存在-菜单");
@@ -665,8 +616,6 @@ mod tests {
         assert_eq!(baseline[0].source, LibrarySource::UserStartMenu);
     }
 
-    /// 桌面为空（目录存在但一个 .lnk 都没有）时，解析闭包一次都不被调用：
-    /// 开始菜单的条目不为去重白白解析。
     #[test]
     fn empty_desktop_never_resolves_targets() {
         let menu = temp_dir("desktop-空桌面-菜单");
@@ -679,7 +628,6 @@ mod tests {
         assert_eq!(calls.get(), 0, "桌面为空时不应解析任何快捷方式");
     }
 
-    /// 桌面快捷方式解析失败（表里没有）或目标为空（Ok(None)）时都保留。
     #[test]
     fn desktop_shortcut_with_unresolvable_target_is_kept() {
         let menu = temp_dir("desktop-解析不出-菜单");
@@ -690,11 +638,7 @@ mod tests {
         let calls = Rc::new(Cell::new(0usize));
         let mut resolve = table_resolver(
             &calls,
-            vec![
-                row(&menu_lnk, Some("C:\\Apps\\M.exe")),
-                // broken 故意不进表：解析返回 Err
-                row(&empty, None),
-            ],
+            vec![row(&menu_lnk, Some("C:\\Apps\\M.exe")), row(&empty, None)],
         );
         let out = scan_dirs(Some(&menu), None, &[Some(&desktop), None], &mut resolve);
         assert_eq!(out.len(), 3, "两条解析不出的桌面条目都要保留：{out:?}");
@@ -715,11 +659,9 @@ mod tests {
             names.contains(&"目标为空"),
             "目标为空的条目要保留：{names:?}"
         );
-        // 文件名去扩展名的断言顺带覆盖：解析失败的那条路径不进表，只看得到文件名
         assert!(broken.file_name().is_some());
     }
 
-    /// 重复判定忽略目标路径的大小写：`C:\Apps\X.exe` 与 `c:\apps\x.exe` 视为同一程序。
     #[test]
     fn duplicate_check_ignores_target_case() {
         let menu = temp_dir("desktop-大小写-菜单");
@@ -775,8 +717,7 @@ mod tests {
         assert!(out.is_empty(), "非 .lnk 文件不应当收集，实际收集到 {out:?}");
     }
 
-    /// 用 shell 在目录下写一个真实的 `.lnk`，目标由 [`IShellLinkW::SetPath`] 原样给定
-    /// （含 `%变量%` 的写法会原样存进去）。返回它的路径，由调用方删除。
+    /// 通过系统 COM 创建真实的 `.lnk`（`SetPath` 会把 `%变量%` 原样写进去）。
     fn make_real_lnk(dir: &Path, name: &str, target: &str) -> PathBuf {
         use super::{CoCreateInstance, IPersistFile, IShellLinkW, ShellLink, CLSCTX_INPROC_SERVER};
         use windows::core::{Interface, HSTRING};
@@ -795,9 +736,8 @@ mod tests {
         path
     }
 
-    /// 目标写成环境变量的快捷方式（Windows 自带的命令提示符、PowerShell、管理工具
-    /// 都是这样），解析结果要给展开后的路径：失效判定拿它判断目标存不存在，
-    /// 带着变量名的原始写法永远判成"不存在"，一整批系统程序会被当成失效藏起来。
+    /// 锁住 `GetPath` 展开环境变量的行为：Windows 自带工具写的是 `%ComSpec%` 这类变量路径，
+    /// 不展开会被误判成目标不存在而隐藏。
     #[test]
     fn shortcut_target_expands_environment_variables() {
         use super::{
@@ -811,8 +751,7 @@ mod tests {
         let dir = temp_dir("shortcut-env");
         let comspec = std::env::var("ComSpec").expect("ComSpec 应当存在");
         let lnk = make_real_lnk(&dir, "命令提示符.lnk", "%ComSpec%");
-        // 前提：shell 把变量写法原样存下了。哪天它改成保存时就展开，这条测试就测不到
-        // 展开，要换一种造法
+        // 先确认 shell 存文件时确实原样保留了 `%ComSpec%`；若哪天系统改成保存时就展开，这里要换造法
         let stored = crate::com::with_com(|| unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                 .expect("创建快捷方式对象不应失败");
@@ -828,7 +767,7 @@ mod tests {
         assert_eq!(stored, "%ComSpec%", "前提变了：shell 没有原样保存变量写法");
 
         let target = shortcut_target(&lnk).expect("解析快捷方式不应失败");
-        // 路径不区分大小写：shell 读回时按磁盘上的实际大小写，环境变量值未必一致
+        // 比较忽略大小写：shell 按磁盘实际大小写返回，环境变量值的大小写未必一致
         let lowered = target
             .as_deref()
             .map(|t| t.to_string_lossy().to_lowercase());
@@ -843,7 +782,6 @@ mod tests {
         );
     }
 
-    /// 目标是普通路径的快捷方式，解析结果原样给出。
     #[test]
     fn shortcut_target_keeps_plain_path() {
         use super::shortcut_target;
@@ -859,8 +797,8 @@ mod tests {
         assert_eq!(target, Some(PathBuf::from(&notepad)));
     }
 
-    /// 目标不存在的快捷方式仍然给 `Some(展开后的路径)`，不是 `None`：调用方靠
-    /// `None` 识别"目标为空"（广告快捷方式），靠路径存在性识别失效，两者不能混。
+    /// 目标文件不存在时也要返回展开后的路径（`Some`）：`None` 只留给"目标为空"的广告快捷方式，
+    /// 两者含义不同不能混。
     #[test]
     fn shortcut_target_reports_missing_target_as_expanded_path() {
         use super::shortcut_target;
@@ -873,7 +811,6 @@ mod tests {
         assert!(!target.expect("应当是 Some").exists());
     }
 
-    /// 造一个带参数与工作目录的真实 .lnk。
     fn make_real_lnk_with(
         dir: &Path,
         name: &str,
@@ -955,7 +892,7 @@ mod tests {
             comspec.to_lowercase(),
             "要拿到最终目标而不是内层 .lnk"
         );
-        // 实测 shell 保存指向 .lnk 的快捷方式时已把目标展开到最终 exe，参数取内层的
+        // shell 保存指向 .lnk 的快捷方式时会直接把目标写成最终 exe，所以这里参数取的是内层那份
         assert_eq!(info.args.as_deref(), Some("/c inner"));
         assert_eq!(
             info.working_dir,

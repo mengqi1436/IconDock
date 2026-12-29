@@ -1,8 +1,4 @@
-//! [`Platform`](icondock_core::platform::Platform) 的真实实现。
-//!
-//! 每个方法转到对应的功能模块：`scan` 扫描与解析、`icon` 取图标、`launch` 启动、
-//! `power` 电源动作、`dialog` 文件对话框、`fullscreen` 全屏与前台进程、`monitors` 显示器、
-//! `desktop_icons` 桌面图标、`autostart` 开机自启、`sysinfo` 系统信息与排序。
+//! `Platform` 的真实实现：无状态，每个方法直接转发到对应的功能模块。
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -13,7 +9,6 @@ use icondock_core::platform::{
     ShortcutInfo, Target,
 };
 
-/// 平台实现本体，无状态，所有方法都转发到各功能模块的自由函数。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealPlatform;
 

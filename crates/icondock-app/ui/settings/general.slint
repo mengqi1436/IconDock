@@ -1,15 +1,10 @@
-// 设置弹窗的通用页：开机自启、托盘图标、隐藏桌面图标、全局热键四个设置。
-// 每个设置是一个独立模块，与本文件同在 ui/settings/ 目录下：
-// autostart_setting.slint（开机自启）、tray_icon_setting.slint（托盘图标）、
-// hide_icons_setting.slint（隐藏桌面图标）、hotkey_setting.slint（全局热键）。
-// 这里只做组合与转接，定位与显隐由外壳在实例化处设置
+// 设置弹窗的通用页（第 2 页）：组合自启、托盘图标、隐藏桌面图标、全局热键四行；位置和显隐由外层设置
 import { Theme } from "../common.slint";
 import { AutostartSetting } from "autostart_setting.slint";
 import { TrayIconSetting } from "tray_icon_setting.slint";
 import { HideIconsSetting } from "hide_icons_setting.slint";
 import { HotkeySetting } from "hotkey_setting.slint";
 
-// 通用页：开机自启、托盘图标、隐藏桌面图标、全局热键
 export component GeneralPage inherits VerticalLayout {
     in-out property <bool> autostart;
     in-out property <bool> tray-icon;

@@ -1,9 +1,4 @@
-//! 扫描线程带回的失效判定表的三个行为：
-//! 1. 表里有的条目，重建视图时直接采信表，不在主线程现算；
-//! 2. 表里没有的条目，回退主线程现算；
-//! 3. `scan_with_invalid` 返回的表覆盖全部扫描条目（与现算结果一致）。
-//!
-//! 全部走真实的 `attach` 与假平台，`apply_scan` 模拟扫描完成回调。
+//! 扫描带回的失效判定表：表里有就直接采信（不在主线程现算），没有才回退现算。
 
 use icondock_core::model::{Display, Settings, Target};
 use icondock_core::platform::{LibrarySource, ScannedTarget};
@@ -11,7 +6,7 @@ use icondock_core::platform::{LibrarySource, ScannedTarget};
 use super::snapshots::{build_panel, install_platform};
 use super::test_support::layout_with;
 
-/// 一个指向不存在路径的快捷方式：文件不存在，现算必定判失效。
+/// 指向不存在路径的快捷方式，现算必判失效
 fn dead_lnk() -> Target {
     Target::Lnk {
         path: r"C:\nowhere\不存在.lnk".to_owned(),
@@ -20,7 +15,6 @@ fn dead_lnk() -> Target {
     }
 }
 
-/// 只含 `dead_lnk` 一条的扫描结果。
 fn scan_of(target: &Target) -> Vec<ScannedTarget> {
     vec![ScannedTarget {
         target: target.clone(),
@@ -37,8 +31,7 @@ fn 表里标有效的条目重建时不再现算() {
     let scan = scan_of(&dead);
     let (_app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(1), &Settings::default(), &scan);
-    // 把这条在表里标成"有效"（尽管它指向不存在的路径）：
-    // 重建视图必须信表，不能现算——现算会把它判成失效
+    // 故意在表里把失效路径标成有效：若偷偷现算就会判成失效，立刻露馅
     let invalid = super::dispatch(|st| {
         st.scan_invalid.insert(dead.clone(), false);
         st.apply_scan(scan.clone());
@@ -63,7 +56,6 @@ fn 表里没有的条目回退主线程现算() {
     let scan = scan_of(&dead);
     let (_app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(1), &Settings::default(), &scan);
-    // 表保持为空：这条不在表里，按现算规则（路径不存在）判失效
     let invalid = super::dispatch(|st| {
         st.scan_invalid.clear();
         st.apply_scan(scan.clone());
@@ -120,7 +112,6 @@ fn 扫描线程带回的表覆盖全部扫描条目且与现算一致() {
 
     let (scan, table) = super::scan_with_invalid(&platform).expect("假平台扫描不应失败");
     assert_eq!(scan.len(), 3, "扫描结果应当原样带回");
-    // 每个扫描条目都在表里，且没有多余的键
     assert_eq!(table.len(), scan.len(), "表应当恰好覆盖全部扫描条目");
     for scanned in &scan {
         assert!(
@@ -129,8 +120,6 @@ fn 扫描线程带回的表覆盖全部扫描条目且与现算一致() {
             scanned.target.identity_key()
         );
     }
-    // 判定值与主线程现算一致：文件存在判有效、快捷方式目标不存在判失效、
-    // 商店应用在扫描里判有效
     let known = library::known_aumids(&scan);
     for scanned in &scan {
         let expected = library::is_target_invalid(&scanned.target, &known, &platform);
@@ -146,7 +135,6 @@ fn 扫描线程带回的表覆盖全部扫描条目且与现算一致() {
     assert!(!table[&appx], "扫描里有的商店应用应判有效");
 }
 
-/// 扫描日志里的来源分布：两级开始菜单合并计数，商店应用与桌面各算各的，顺序固定。
 #[test]
 fn 扫描日志按来源计数() {
     let entry = |name: &str, source| ScannedTarget {

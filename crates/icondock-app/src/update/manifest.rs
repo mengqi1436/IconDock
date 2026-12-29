@@ -1,20 +1,16 @@
-//! 更新清单的解析与验签（方案 9.3）。
+//! 更新清单的解析与验签。
 //!
-//! 关键顺序：**先验签、再解析**。`latest.sig` 是对 `latest.json` 原始字节的
-//! ed25519 签名，必须对收到的原始字节验签，通过之后才能 serde 反序列化。
-//! 绝不能先解析再重新序列化去验签——清单将来新增任何字段，重新序列化的
-//! 字节就与签名时的字节不一致，所有老版本的静默更新会静默失效
-//! （对抗审查 F3 用运行实验证明过：299 字节变 264 字节，验签失败）。
+//! 安全红线：**必须先对收到的原始字节验签，通过后再解析 JSON**。
+//! 绝不能解析后重新序列化再验签：清单一旦新增字段或字段顺序变了，重新拼出的字节
+//! 就跟当初签名的字节对不上，所有老版本都会验签失败、静默收不到更新。
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 
 use crate::update::b64;
 
-/// 更新清单。字段就是方案 9.3 规定的四项：版本号、下载地址、SHA-256、发布页地址。
-///
-/// 刻意没有 `deny_unknown_fields`：发布方将来给清单加字段时（例如 signed_at），
-/// 老版本必须仍然能解析成功——前提是签名是对原始字节做的（见模块注释）。
+/// 更新清单：版本号、下载地址、SHA-256、发布页地址。
+/// 刻意不加 `deny_unknown_fields`：以后发布方给清单加字段时，老版本也必须还能解析（见模块注释）。
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub version: String,
@@ -51,7 +47,7 @@ pub fn verify_bytes(raw: &[u8], signature_b64: &str, public_key_b64: &str) -> bo
         Err(_) => return false,
     };
     let signature = Signature::from_bytes(&signature_array);
-    // verify_strict 比 verify 多拒绝一批非规范签名，对安全场景更合适
+    // 严格验签：把非规范编码的签名也一并拒掉，防止签名被改成另一个形式蒙混过关
     verifying_key.verify_strict(raw, &signature).is_ok()
 }
 
@@ -60,11 +56,10 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
-    /// 固定测试种子：只为单元测试可复现，绝不用于生产
+    /// 仅用于单元测试的固定种子，严禁用于正式签名
     const TEST_SEED: [u8; 32] = *b"icondock-update-test-seed-00032!";
 
-    // 应用侧的 b64 模块只提供解码（生产代码不需要编码），
-    // 测试里用这份最小编码凑齐签名链路；它与 decode 的互逆性由 RFC 向量测试保证。
+    // 生产只用解码，测试里自带最简 base64 编码来造签名。
     fn b64_encode_for_test(data: &[u8]) -> String {
         const TABLE: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -122,7 +117,6 @@ mod tests {
 
     #[test]
     fn 多出未知字段仍能解析() {
-        // 对抗审查 F3 场景的基础：清单新增字段后，老版本解析不能报错
         let raw = br#"{"version":"1.3.0","url":"https://example.com","sha256":"cc","release_page":"https://example.com/r","signed_at":"2026-12-22T15:00:00Z"}"#;
         let manifest = parse(raw).expect("未知字段应被忽略");
         assert_eq!(manifest.version, "1.3.0");
@@ -146,7 +140,6 @@ mod tests {
         let raw = sample_manifest_bytes();
         let signature = test_sign(&raw);
         let public_key = test_public_key();
-        // 逐字节篡改：每个位置改过的字节都必须验签失败
         for index in 0..raw.len() {
             let mut tampered = raw.clone();
             tampered[index] ^= 0x01;
@@ -159,9 +152,7 @@ mod tests {
 
     #[test]
     fn 清单多一个字段时旧结构体仍验签通过_对抗审查场景() {
-        // 对抗审查 F3 的核心场景：发布方在清单里新增 signed_at 字段。
-        // 老版本代码解析这个新清单必须成功，且对原始字节验签必须通过。
-        // 若实现写成"解析后重新序列化再验签"，此测试必失败（字节序变了）。
+        // 清单新增 signed_at 字段后，旧结构体解析和原始字节验签都必须通过（若改成重新序列化再验签这里必挂）
         let raw = br#"{"version":"1.3.0","url":"https://example.com/IconDock.exe","sha256":"ccdd","release_page":"https://example.com/releases","signed_at":"2026-12-22T15:00:00Z"}"#;
         let signature = test_sign(raw);
         let public_key = test_public_key();
@@ -179,9 +170,7 @@ mod tests {
         let raw = sample_manifest_bytes();
         let signature = test_sign(&raw);
         let public_key = test_public_key();
-        // 截断的签名
         assert!(!verify_bytes(&raw, &signature[..40], &public_key));
-        // 错误的公钥长度
         assert!(!verify_bytes(&raw, &signature, "Zm9vYmFy"));
     }
 }

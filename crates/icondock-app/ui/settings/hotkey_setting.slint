@@ -1,10 +1,6 @@
-// 设置弹窗通用页的"全局热键"设置行：按钮、录制态与按键捕获域都在这一个文件里。
-// 页面组合在 general.slint，行组件在 setting_row.slint
 import { ThemedButton } from "../common.slint";
 import { SettingRow } from "setting_row.slint";
 
-// 全局热键：点更改进录制态，录完立即试注册。
-// 注册失败与不可用键的红字占掉说明那一行，行高不变
 export component HotkeySetting inherits SettingRow {
     in-out property <bool> hotkey-recording;
     in property <string> hotkey-display;
@@ -29,7 +25,7 @@ export component HotkeySetting inherits SettingRow {
         }
     }
 
-    // 录制态的按键捕获域：ConfirmDialog 同款手法，进录制态时焦点交给它
+    // 录制热键时把焦点交给这个不可见的捕获域，按键才会直接进录制回调，不被别处截走
     hotkey-scope := FocusScope {
         width: 0px;
         height: 0px;
@@ -37,7 +33,6 @@ export component HotkeySetting inherits SettingRow {
             if (!root.hotkey-recording) {
                 reject
             } else if (e.text == Key.Escape) {
-                // Esc 取消，旧绑定原样保留
                 root.hotkey-cancel();
                 accept
             } else {

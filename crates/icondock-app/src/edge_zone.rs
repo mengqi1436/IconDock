@@ -1,7 +1,5 @@
-//! 顶边热区：每块显示器一个窗口（方案 4.1），鼠标在顶边中央停留满 200 毫秒唤出面板。
-//!
-//! "停留判定"拆成 [`DwellTracker`] 纯逻辑，单元测试不碰窗口；
-//! [`EdgeZoneSet`] 只做窗口的创建、布局与回调接线。
+//! 顶边热区：每块显示器顶边中央放一条热区窗口，鼠标停留满一定时间唤出面板。
+//! 停留计时是纯逻辑（[`DwellTracker`]），窗口创建与管理在 [`EdgeZoneSet`]。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,19 +13,18 @@ use icondock_core::platform::{Monitor, Platform};
 use crate::app::{ShowRequest, ShowSource};
 use crate::EdgeHotzone;
 
-/// 停留阈值（方案 4.1：停留 200 毫秒触发）
 pub const DWELL_THRESHOLD_MS: u64 = 200;
-/// 计时轮询间隔。够细，快速掠过（远小于阈值）不可能误触发
+/// 停留检测的轮询间隔（毫秒）
 pub const POLL_INTERVAL_MS: u64 = 20;
-/// 热区窗口高度，物理像素（方案 4.1：高 2 像素）
+/// 热区窗口高度（物理像素）
 pub const ZONE_HEIGHT: u32 = 2;
 
-/// 一路鼠标的停留判定：进入开始计时，离开清零，满阈值只触发一次。
+/// 鼠标停留判定：进入开始计时、离开清零，每次停留满阈值只触发一次。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct DwellTracker {
-    /// 进入时刻（任意单调毫秒时钟）。`None` 表示当前不在热区里。
+    /// 进入时刻（单调毫秒时钟）；None 表示当前不在热区里
     entered_at_ms: Option<u64>,
-    /// 本次停留是否已经触发过；离开再进入才重新武装
+    /// 本次停留是否已触发过；离开再进来才重新计时
     fired: bool,
 }
 
@@ -41,7 +38,7 @@ impl DwellTracker {
         self.entered_at_ms = None;
     }
 
-    /// 轮询一次。只有"停留在区内且从未触发、距进入已满阈值"才返回 true，且只返回一次。
+    /// 停留在区内满 threshold_ms 且本次还没触发过时返回 true（只返回这一次）。
     pub fn poll(&mut self, now_ms: u64, threshold_ms: u64) -> bool {
         match self.entered_at_ms {
             Some(entered_at)
@@ -55,27 +52,25 @@ impl DwellTracker {
     }
 }
 
-/// 一个热区窗口的位置与宽度：所在显示器顶边中央，宽为屏宽的三分之一。
-/// 返回 `(x, y, 宽)`，物理像素。
+/// 热区位置与宽度：所在显示器顶边中央，宽为屏宽三分之一。返回物理像素 `(x, y, 宽)`。
 pub fn zone_geometry(monitor: &Monitor) -> (i32, i32, u32) {
     let width = (monitor.bounds.width / 3).max(1);
     let x = monitor.bounds.x + (monitor.bounds.width - width) / 2;
     (x, monitor.bounds.y, width as u32)
 }
 
-/// 全部热区窗口的集合。只在界面线程上使用。
+/// 全部热区窗口的集合，只能在主线程使用。
 pub struct EdgeZoneSet {
     zones: Vec<EdgeHotzone>,
     trackers: Rc<RefCell<Vec<DwellTracker>>>,
-    /// 20 毫秒一次的轮询计时器。句柄必须留在这里：Timer 被放下时计时就停了，
-    /// 所以这个"从未读取"的字段是刻意保留的
+    /// Timer 一被释放计时就停，所以必须一直持有这个字段（哪怕从不读它）
     #[allow(dead_code)]
     poll_timer: Timer,
     clock_origin: Instant,
 }
 
 impl EdgeZoneSet {
-    /// 建立集合并启动轮询。窗口要等 [`EdgeZoneSet::rebuild`] 才创建。
+    /// 创建集合并启动停留轮询；热区窗口由 [`EdgeZoneSet::rebuild`] 创建。
     pub fn new(request: Arc<ShowRequest>) -> Self {
         let clock_origin = Instant::now();
         let trackers: Rc<RefCell<Vec<DwellTracker>>> = Rc::new(RefCell::new(Vec::new()));
@@ -110,18 +105,15 @@ impl EdgeZoneSet {
         }
     }
 
-    /// 按当前显示器列表重建全部热区窗口并显示，返回窗口数量。
-    /// 全屏恢复、显示器增减、分辨率变化之后都整个重建，比逐个修补简单可靠。
+    /// 按当前显示器列表创建或刷新热区窗口并显示，返回窗口数量。数量变了才销毁重建。
     pub fn rebuild(
         &mut self,
         platform: &dyn Platform,
     ) -> Result<usize, Box<dyn std::error::Error>> {
         let monitors = platform.monitors()?;
 
-        // 显示器数量没变时窗口实体都还活着（全屏暂停只是隐藏过）：更新位置并重新
-        // 显示即可，绝不销毁重建——新建实体的首拍扩展样式带着 APPWINDOW 且登记即可见，
-        // 落位永远慢 show 一拍，Shell 评估的那一下就是任务栏按钮闪现（魔兽世界
-        // Alt+Tab 切出的场景，explorer 正在重绘任务栏时窗口期更长）
+        // 显示器数量没变时复用原窗口（挪位置再 show），不销毁重建：新建窗口一出来就是可见的且带 APPWINDOW 样式，
+        // 补写工具窗口样式慢半拍，任务栏按钮会先闪一下（比如游戏 Alt+Tab 切出、热区从全屏恢复时）。
         if !self.zones.is_empty() && self.zones.len() == monitors.len() {
             for (zone, monitor) in self.zones.iter().zip(monitors.iter()) {
                 let slint_window = zone.window();
@@ -129,13 +121,13 @@ impl EdgeZoneSet {
                 slint_window.set_position(PhysicalPosition::new(x, y));
                 slint_window.set_size(PhysicalSize::new(width, ZONE_HEIGHT));
                 let _ = slint_window.show();
-                // 幂等兜底：样式与属主早已就位，这里只是防某一路被界面库重写过
+                // 兜底再补一次样式与属主，防被界面库重写
                 icondock_platform::set_tool_window(crate::panel::hwnd_of(slint_window));
             }
             return Ok(self.zones.len());
         }
 
-        // 先 drop 旧窗口再建新的：同位置重复显示两次会闪
+        // 先释放旧窗口再建新的，免得同一位置叠两个窗口闪一下
         self.zones.clear();
         self.trackers.borrow_mut().clear();
 
@@ -168,9 +160,8 @@ impl EdgeZoneSet {
             }
 
             window.show()?;
-            // 界面库建实体时的初始扩展样式带着 APPWINDOW（内部标志写死），登记即可见：
-            // 立刻落位属主与工具窗口样式并装上守卫，赶在 Shell 评估这一拍之前；
-            // 兜底枚举最长要等一秒才追上，那一秒的按钮就是任务栏上的闪现
+            // 界面库新建窗口默认带 APPWINDOW 且登记即可见，必须立刻补属主和工具窗口样式并装守卫：
+            // 等每秒兜底轮询来补就太晚了，那空档里任务栏按钮会冒出来
             icondock_platform::set_tool_window(crate::panel::hwnd_of(window.window()));
             self.zones.push(window);
             eprintln!(
@@ -280,7 +271,7 @@ mod tests {
 
     #[test]
     fn zone_width_rounds_down_when_not_divisible() {
-        // 1000/3 = 333，居中偏移 (1000-333)/2 = 333
+        // 宽 1000 时三分之一取整是 333，居中偏移 (1000-333)/2 也是 333
         let (x, _, width) = zone_geometry(&monitor(0, 1000));
         assert_eq!((x, width), (333, 333));
     }

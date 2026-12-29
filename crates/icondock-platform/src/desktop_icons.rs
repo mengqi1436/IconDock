@@ -1,7 +1,4 @@
-//! 隐藏与显示桌面图标：写 `HideIcons` 注册表值并通知资源管理器刷新。
-//!
-//! 实现对应方案 4.10：写 `HKCU\...\Explorer\Advanced` 下的 `HideIcons`（DWORD），
-//! 再广播 `WM_SETTINGCHANGE("ShellState")` 让资源管理器重读。
+//! 隐藏/显示桌面图标：改注册表 `HideIcons` 后必须广播通知，资源管理器才会重读。
 
 use windows::core::HSTRING;
 use windows::Win32::System::Registry::{KEY_READ, KEY_SET_VALUE};
@@ -33,10 +30,10 @@ pub(crate) fn set_desktop_icons_hidden(hidden: bool) -> PlatformResult<()> {
     Ok(())
 }
 
-/// 广播 `WM_SETTINGCHANGE("ShellState")`，资源管理器收到后重读 HideIcons。
+/// 广播 `WM_SETTINGCHANGE("ShellState")`，让资源管理器重读 HideIcons。
 fn notify_shell() {
     let param = HSTRING::from("ShellState");
-    // 安全性：SendMessageTimeoutW 只读参数；广播可能慢，超时 1 秒并跳过挂起的窗口
+    // 广播给所有顶层窗口，个别窗口卡死会拖住发送方，所以用超时发送并跳过无响应窗口
     unsafe {
         SendMessageTimeoutW(
             HWND_BROADCAST,

@@ -1,34 +1,16 @@
-//! 搜索匹配与结果排序，严格按 `docs/DESIGN.md` 4.5 的六条规则：
+//! 名称搜索：规范化子串、英文单词首字母、拼音全拼与首字母匹配。
 //!
-//! 1. 名称先规范化（转小写、去空格和标点），做子串匹配；
-//! 2. 英文名称额外生成各单词的首字母缩写；
-//! 3. 中文只用每个字的**首选**读音生成全拼与首字母两份索引；
-//! 4. 多音字只对白名单里的字追加额外读音；
-//! 5. 读音生成索引后去重；
-//! 6. 查询词按与名称相同的规则规范化。
-//!
-//! 只取首选读音是关键：取全部读音会让 `tq` 命中"重庆银行"、`ws` 命中"微信"
-//! （对抗审查 A4 的发现，见 14.1 F2）。本模块的测试把这些反例钉死。
-//!
-//! 取读音用 pinyin 0.10 的 `char::to_pinyin()`（首选）与 `char::to_pinyin_multi()`
-//! （全部读音，仅白名单校对时用）。`plain()` 去声调，注意 ü 保持原字符，
-//! 这里统一转成 `v`，与键盘输入习惯一致（如"率"的读音 lü，用户打 lv）。
+//! 默认只用汉字首选读音，否则 `tq` 会误中「重庆银行」、`ws` 会误中「微信」；
+//! 只有白名单里的多音字才追加读音。拼音去声调后把 `ü` 转成 `v`，方便直接打字。
 
 use std::collections::BTreeSet;
 
 use pinyin::ToPinyin;
 
-/// 拼音变体的组合上限。极端名称（一长串多音字）的组合数是读音数的指数，
-/// 到上限就停止展开：宁可长名字的某些拼音组合搜不到，也不把内存吃爆。
+/// 多音字全展开是指数增长，超上限宁可少几种组合也不能撑爆内存。
 const MAX_VARIANTS: usize = 4096;
 
-/// 多音字白名单（4.5 第 4 条）：字与要**追加**的额外读音。
-///
-/// - 读音已去声调（`plain()` 风格），ü 写作 `v`。
-/// - 首选读音来自 pinyin 词典（`char::to_pinyin()`），不在这里重复；表里只列额外的。
-/// - 去声调后同形的多音字（担 dān/dàn、空 kōng/kòng、干 gān/gàn 等）追加列表为空：
-///   它们留在表里是为了记录"这些字是多音字、读音已核对"，去重后不会产生额外索引，
-///   也就不会误命中。
+/// 多音字额外追加的读音（去声调、ü 写 v）；留空的字只是标记已核对过。
 pub const HETERONYM_WHITELIST: &[(char, &[&str])] = &[
     ('重', &["chong"]),      // 重量 zhòng / 重复 chóng
     ('行', &["hang"]),       // 行走 xíng / 银行 háng
@@ -75,8 +57,7 @@ pub const HETERONYM_WHITELIST: &[(char, &[&str])] = &[
     ('识', &["zhi"]),        // 认识 shí / 标识 zhì
 ];
 
-/// 名称规范化（4.5 第 1 条）：转小写，去掉空格和标点；ü 转成 v。
-/// 查询词也用这一个函数（4.5 第 6 条）。
+/// 名称和查询词共用：只留字母数字并转小写，`ü` 转成 `v`。
 pub fn normalize(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
@@ -85,11 +66,7 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
-/// 一个字符用于拼音索引的读音集合。
-///
-/// 汉字取首选读音（4.5 第 3 条），白名单字追加额外读音（4.5 第 4 条）；
-/// 非汉字（英文字母、数字）用字符本身，这样中英混合名（如"QQ邮箱"）
-/// 的全拼是 `qqyouxiang`、首字母是 `qqyx`，两种查询都能命中。
+// 非汉字用字符本身，中英混合名（如 QQ邮箱）的全拼和首字母才能直接拼出来。
 fn readings_of(ch: char) -> Vec<String> {
     match ch.to_pinyin() {
         Some(primary) => {
@@ -107,9 +84,7 @@ fn readings_of(ch: char) -> Vec<String> {
     }
 }
 
-/// 在已有前缀后面拼接每个读音，生成新的前缀集合，到 [`MAX_VARIANTS`] 为止。
 fn extend_combinations(prefixes: Vec<String>, suffixes: &[String]) -> Vec<String> {
-    // 已到上限就不再延伸，保留已有组合
     if prefixes.len() >= MAX_VARIANTS {
         return prefixes;
     }
@@ -128,7 +103,6 @@ fn extend_combinations(prefixes: Vec<String>, suffixes: &[String]) -> Vec<String
     next
 }
 
-/// 由读音生成全拼与首字母两份索引并去重（4.5 第 5 条）。
 fn build_pinyin_indexes(normalized: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut full: Vec<String> = vec![String::new()];
     let mut initials: Vec<String> = vec![String::new()];
@@ -144,12 +118,9 @@ fn build_pinyin_indexes(normalized: &str) -> (BTreeSet<String>, BTreeSet<String>
             .collect();
         initials = extend_combinations(initials, &first_letters);
     }
-    // 用集合去重：多音字的不同读音拼出相同的串只留一份
     (full.into_iter().collect(), initials.into_iter().collect())
 }
 
-/// 英文名称的各单词首字母缩写（4.5 第 2 条）。按空白与标点切词，
-/// 只收录以 ASCII 字母开头的词；名称里没有英文词时返回空。
 fn build_abbreviations(name: &str) -> Vec<String> {
     let mut abbreviation = String::new();
     for word in name.split(|c: char| !c.is_alphanumeric()) {
@@ -166,7 +137,6 @@ fn build_abbreviations(name: &str) -> Vec<String> {
     }
 }
 
-/// 一个名称的全部搜索索引。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameIndex {
     normalized: String,
@@ -188,11 +158,10 @@ impl NameIndex {
         }
     }
 
-    /// 查询是否命中：规范化后的查询对四份索引分别做子串匹配，任一命中即命中。
     pub fn matches(&self, query: &str) -> bool {
         let query = normalize(query);
         if query.is_empty() {
-            // 空查询（例如只输入了标点）不算命中，避免整个列表都变成结果
+            // 只输入标点规范化后是空串，不能拿空串去匹配出整个列表
             return false;
         }
         self.normalized.contains(&query)
@@ -223,10 +192,8 @@ mod tests {
         assert_eq!(normalize("7-Zip (官方版)!"), "7zip官方版");
         assert_eq!(normalize("  WEI XIN  "), "weixin");
         assert_eq!(normalize("拼音.pinyin!"), "拼音pinyin");
-        // ü 一律转 v
         assert_eq!(normalize("LÜ"), "lv");
         assert_eq!(normalize("ü"), "v");
-        // 只剩标点时结果是空串
         assert_eq!(normalize("!!! ..."), "");
         assert_eq!(normalize(""), "");
     }
@@ -245,11 +212,9 @@ mod tests {
         );
         assert!(index.matches("7z"), "7z 应命中 7-Zip（走规范化子串）");
 
-        // 没有英文词就没有缩写
         let index = NameIndex::new("微信");
         assert!(index.abbreviations.is_empty());
 
-        // 中英混合：只取英文词的首字母
         let index = NameIndex::new("微信 WeChat");
         assert_eq!(index.abbreviations, &["w".to_owned()]);
     }
@@ -276,7 +241,6 @@ mod tests {
 
     #[test]
     fn heteronym_whitelist_adds_extra_readings() {
-        // 重：首选与白名单读音都应出现在索引里（zhong 或 chong 的首选 + 另一个）
         let index = NameIndex::new("重复");
         let has = |s: &str| index.pinyin_full.iter().any(|f| f == s);
         assert!(
@@ -290,7 +254,6 @@ mod tests {
             index.pinyin_full
         );
 
-        // 率：lǜ 在 plain 里是 lü，应转成 v
         let index = NameIndex::new("效率");
         assert!(
             index.pinyin_full.iter().any(|f| f.contains("lv")),
@@ -303,7 +266,6 @@ mod tests {
             index.pinyin_full
         );
 
-        // 去声调同形的字（担）不产生多余读音
         let index = NameIndex::new("负担");
         let dans: Vec<&String> = index
             .pinyin_full
@@ -315,7 +277,6 @@ mod tests {
 
     #[test]
     fn whitelist_covers_the_spec_list_with_valid_readings() {
-        // 方案 4.5 第 4 条列出的字，一个不能少
         const SPEC: [char; 43] = [
             '重', '行', '长', '乐', '藏', '朝', '还', '便', '差', '传', '调', '担', '弹', '当',
             '倒', '得', '都', '恶', '分', '干', '好', '会', '假', '降', '教', '解', '尽', '看',
@@ -328,7 +289,6 @@ mod tests {
             assert!(listed.contains(&expected), "白名单缺字：{expected}");
         }
 
-        // 读音格式：小写 ASCII 字母（ü 已写作 v）
         for (ch, readings) in HETERONYM_WHITELIST {
             let mut seen = std::collections::HashSet::new();
             for reading in readings.iter() {
@@ -342,25 +302,21 @@ mod tests {
         }
     }
 
-    /// 规格里点名的误命中反例（14.1 F2）：取全部读音才会犯的错，这里必须不命中。
+    // 防回归：汉字若取全部读音，`tq`、`ws`、`bdd` 这类拼音就会误命中。
     #[test]
     fn wrong_heteronym_readings_do_not_match() {
-        // tq：'重'只有 zhong/chong，没有 tong 读音
         let index = NameIndex::new("重庆银行");
         assert!(!index.matches("tq"), "tq 不应命中重庆银行");
 
-        // ws：'微信'全拼 weixin、首字母 wx，都没有 ws
         let index = NameIndex::new("微信");
         assert!(!index.matches("ws"), "ws 不应命中微信");
 
-        // bdd：'拼多多'全拼 pinduoduo、首字母 pdd，都没有 bdd
         let index = NameIndex::new("拼多多");
         assert!(!index.matches("bdd"), "bdd 不应命中拼多多");
     }
 
     #[test]
     fn heteronym_queries_find_names_via_extra_readings() {
-        // 银行的'行'取 hang（白名单或首选），cq / zsyh 应命中
         let index = NameIndex::new("重庆银行");
         assert!(index.matches("cq"), "cq 应命中重庆银行");
         let index = NameIndex::new("招商银行");
@@ -370,7 +326,6 @@ mod tests {
             "zsyh 应命中招商银行（hang 在索引里）"
         );
 
-        // 了解的'了'：liao 一定在索引里（首选或白名单之一）
         let index = NameIndex::new("了解");
         assert!(
             index.pinyin_full.iter().any(|f| f.contains("liao")),
@@ -390,7 +345,6 @@ mod tests {
             NameIndex::new("QQ邮箱").pinyin_initials
         );
         assert!(NameIndex::new("QQ邮箱").matches("qqyouxiang"));
-        // 查询词也规范化：大小写、空格、标点
         assert!(NameIndex::new("Visual Studio Code").matches("VSC"));
         assert!(NameIndex::new("Visual Studio Code").matches(" V, S; C "));
     }
@@ -405,7 +359,6 @@ mod tests {
 
     #[test]
     fn combinations_are_capped() {
-        // 40 个'重'字：朴素展开是 2^40 个组合，必须被上限截断
         let name = "重".repeat(40);
         let index = NameIndex::new(&name);
         assert!(
@@ -414,7 +367,6 @@ mod tests {
             index.pinyin_full.len()
         );
         assert!(index.pinyin_initials.len() <= MAX_VARIANTS);
-        // 截断后至少首选组合还在
         assert!(index
             .pinyin_full
             .iter()
@@ -423,7 +375,6 @@ mod tests {
 
     #[test]
     fn index_dedupes_pinyin_variants() {
-        // 哔哩哔哩：即使'哩'有多个读音，去重后索引也很小
         let index = NameIndex::new("哔哩哔哩");
         assert!(
             index.pinyin_full.len() <= 16,
@@ -431,7 +382,6 @@ mod tests {
             index.pinyin_full
         );
         assert!(index.matches("bilibili"));
-        // 首字母串以"哔= b、哩= l"开头
         assert!(
             index.pinyin_initials.iter().all(|i| i.starts_with("bl")),
             "首字母索引 {:?}",

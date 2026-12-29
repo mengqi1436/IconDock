@@ -1,8 +1,5 @@
-//! `icondock-platform` 的集成测试：只跑没有副作用的东西。
-//!
-//! 不测任何会改系统状态或弹窗的操作（启动、系统工具、隐藏桌面图标、开机自启、
-//! 取前台与窗口外观），那些由主代理做串行的运行验证。单实例的监听窗口是
-//! message-only 的，不可见，可以在测试里创建。
+//! 平台层集成测试，只跑不改系统状态、不弹窗的只读或无副作用操作
+//! （不测真实启动程序、关机、隐藏桌面图标、改开机自启、抢前台等）。
 
 use std::path::Path;
 
@@ -14,14 +11,12 @@ fn platform() -> RealPlatform {
     RealPlatform
 }
 
-/// 契约自检：只读方法的全部规定都要满足。
 #[test]
 fn contract_violations_is_empty() {
     let violations = contract_violations(&platform());
     assert!(violations.is_empty(), "违反契约：{violations:?}");
 }
 
-/// 扫描：应用库非空、名称非空，AppsFolder 来源单独统计。
 #[test]
 fn scan_library_returns_entries() {
     let scanned = platform().scan_library().expect("扫描应用库不应失败");
@@ -38,11 +33,9 @@ fn scan_library_returns_entries() {
             )
         })
         .count();
-    // 不打印名称与路径，只报计数
     println!("AppsFolder 打包应用条目数：{appx}");
 }
 
-/// 解析不存在的快捷方式路径返回 NotFound。
 #[test]
 fn shortcut_target_missing_file_is_not_found() {
     let missing = std::env::temp_dir().join("icondock-test-nonexistent.lnk");
@@ -55,7 +48,6 @@ fn shortcut_target_missing_file_is_not_found() {
     );
 }
 
-/// 对记事本取 32 与 64 的图标，宽高与像素长度正确。
 #[test]
 fn icon_notepad_two_sizes() {
     let target = Target::File {
@@ -77,7 +69,7 @@ fn icon_notepad_two_sizes() {
     }
 }
 
-/// 启动不存在的文件返回错误（带 FLAG_NO_UI，系统不会弹错误对话框）。
+/// 启动不存在的文件只返回错误，不弹系统对话框（代码里带 `SEE_MASK_FLAG_NO_UI`）。
 #[test]
 fn launch_missing_file_fails() {
     let request = icondock_core::platform::LaunchRequest {
@@ -98,7 +90,6 @@ fn launch_missing_file_fails() {
     );
 }
 
-/// 给不支持的目标（商店应用、网址）提权要返回 Unsupported。
 #[test]
 fn launch_run_as_admin_unsupported_types() {
     let appx = icondock_core::platform::LaunchRequest {
@@ -127,7 +118,6 @@ fn launch_run_as_admin_unsupported_types() {
 fn compare_names_is_total_order_and_pinyin() {
     let p = platform();
 
-    // 全序 + 反对称：两两互比，方向必须相反，相等时两边都 Equal
     let names = ["", "a", "A", "微信", "Visual Studio Code", "7-Zip", "钉钉"];
     for a in names {
         for b in names {
@@ -148,7 +138,6 @@ fn compare_names_is_total_order_and_pinyin() {
         }
     }
 
-    // 大小写不敏感
     assert_eq!(p.compare_names("abc", "ABC"), std::cmp::Ordering::Equal);
     assert_eq!(
         p.compare_names("WeChat", "wechat"),
@@ -167,15 +156,13 @@ fn compare_names_is_total_order_and_pinyin() {
         );
     }
 
-    // 排序自检：直接排序后应保持顺序
     let mut sorted = pinyin;
     sorted.sort_by(|a, b| p.compare_names(a, b));
     assert_eq!(sorted, pinyin);
 }
 
-/// 名称比较是全序的属性测试：自反、反对称、传递。语料覆盖空串、ASCII、中文、混合、
-/// 大小写变体，用固定种子（DefaultHasher 派生递增计数）确定性生成，结果可复现。
-/// 传递性同时约束主路径（CompareStringEx）与兜底路径（逐字节比较）的整体一致。
+/// 随机拼一批名字验证全序性质（自反、反对称、传递）。随机源用固定递增值喂 DefaultHasher，
+/// 每次跑出来的样本都一样；传递性同时防止 `CompareStringEx` 和兜底逐字节比较混用时自相矛盾。
 #[test]
 fn compare_names_total_order_property() {
     use std::cmp::Ordering;
@@ -184,7 +171,6 @@ fn compare_names_total_order_property() {
 
     let p = platform();
 
-    // 确定性伪随机：每轮把递增计数喂给 DefaultHasher，种子固定序列固定
     let mut hasher = DefaultHasher::new();
     let mut counter = 0u64;
     let mut next = move || {
@@ -231,7 +217,6 @@ fn compare_names_total_order_property() {
         names.push(name);
     }
 
-    // 自反：cmp(a, a) == Equal
     for a in &names {
         assert_eq!(
             p.compare_names(a, a),
@@ -240,7 +225,6 @@ fn compare_names_total_order_property() {
         );
     }
 
-    // 反对称：全部有序对，方向必须互逆
     for a in &names {
         for b in &names {
             assert_eq!(
@@ -251,7 +235,6 @@ fn compare_names_total_order_property() {
         }
     }
 
-    // 传递：抽 20000 个三元组，a<=b 且 b<=c 则 a<=c
     for _ in 0..20_000 {
         let a = &names[(next() as usize) % names.len()];
         let b = &names[(next() as usize) % names.len()];
@@ -267,7 +250,6 @@ fn compare_names_total_order_property() {
     }
 }
 
-/// 版本号不小于 19045（本机基线），语言非空，数据目录落在正确的环境变量根下。
 #[test]
 fn system_info_and_data_dirs() {
     let p = platform();
@@ -301,7 +283,6 @@ fn system_info_and_data_dirs() {
     assert_ne!(dirs.local, dirs.logs);
 }
 
-/// 显示器：至少一块，恰好一块主屏。
 #[test]
 fn monitors_have_exactly_one_primary() {
     let monitors = platform().monitors().expect("显示器枚举不应失败");
@@ -314,12 +295,9 @@ fn monitors_have_exactly_one_primary() {
     println!("显示器数：{}", monitors.len());
 }
 
-/// 单实例：第一次调用拿到互斥体；已有实例时第二次调用必须返回 `None`，
-/// 并且显示请求要真的送到第一个实例的监听窗口。只创建内核对象和一个不可见的
-/// message-only 窗口，没有副作用。本机若已有 IconDock 在运行，跳过全部断言：
-/// 判据是监听窗口是否存在（不碰互斥体，低完整性测试进程打不开中完整性实例的互斥体）。
-/// 注意常驻工具的机器上几乎总有实例在跑，这条测试在那里不设防，单实例的运行验证
-/// 由门控放行后的真实启动覆盖。
+/// 单实例测试：没有别的 IconDock 在跑时才完整断言（第二次拿不到互斥体、且能把显示请求发给第一个实例）。
+/// 如果机器上已经开着 IconDock（比如中完整性的正式版），直接跳过：低完整性测试进程打不开它的互斥体，
+/// 硬测也没法判。
 #[test]
 fn second_instance_signals_the_first_one() {
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -330,10 +308,7 @@ fn second_instance_signals_the_first_one() {
         PM_REMOVE,
     };
 
-    // 已有实例在运行时，断言无从做起，跳过。判据是 message-only 的监听窗口存在；
-    // 检查要在自己创建监听窗口之前做，否则查到的是自己的。用户双击启动的那份可能
-    // 已提到中完整性，而本测试进程的工作区副本是低完整性，连它的互斥体都打不开，
-    // 所以这里只认窗口，不试着碰互斥体
+    // 必须在创建自己的监听窗口之前查已有实例，否则会查到自己；只查窗口不碰互斥体，避开完整性级别拦截
     let existing = unsafe {
         FindWindowExW(
             Some(HWND_MESSAGE),
@@ -364,10 +339,9 @@ fn second_instance_signals_the_first_one() {
     let second = icondock_platform::acquire_single_instance().expect("第二次调用不应失败");
     assert!(second.is_none(), "已有实例时第二次获取必须返回 None");
 
-    // 消息是投递进队列的，要在创建窗口的线程上泵一下消息才会送达
+    // 消息是投递到队列的，必须在创建窗口的本线程泵消息循环才会触发回调
     let deadline = Instant::now() + Duration::from_secs(3);
     while !fired.load(AtomicOrdering::SeqCst) && Instant::now() < deadline {
-        // 安全性：只取出并派发本线程消息队列里的消息
         unsafe {
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {

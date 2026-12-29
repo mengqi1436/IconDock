@@ -1,14 +1,8 @@
-﻿# IconDock 的运行验证：启动程序，依次验证唤出、隐藏、全屏暂停、单实例，并采样隐藏态资源。
-#
-# 整个过程会在屏幕上弹出面板和一个测试窗口，并注入几次按键、移动一次鼠标，
-# 所以开头有门控：键鼠空闲、前台不是全屏程序、前台进程不是管理员权限，三项连续满足才放行。
-# 用户在用电脑时只等待、不做任何事。超时打印 BLOCKED 并以退出码 3 结束。
-#
-# 用法：powershell -File scripts\run-check.ps1 [-Exe target\release\IconDock.exe] [-TimeoutMinutes 10]
-#       加 -SelfCheck 只打印一次门控条件的状态，不启动程序、不注入输入
-# 退出码：0 全部通过；1 有失败项；3 门控超时
-#
-# 这个文件必须保持带 UTF-8 BOM：Windows PowerShell 5.1 把不带 BOM 的文件按系统代码页读。
+﻿# 真机运行验证：启动程序检查唤出、隐藏、全屏暂停和单实例，并测隐藏时的内存与 CPU。
+# 过程会弹窗口并模拟按键鼠标，所以先等「45 秒没人碰键鼠、前台不是全屏、前台不是管理员程序」才动手；
+# 超时打印 BLOCKED 并以退出码 3 结束。退出码：0 全过，1 有失败，3 等待超时。
+# 用法：powershell -File scripts\run-check.ps1 [-Exe 路径] [-TimeoutMinutes 10]；加 -SelfCheck 只查看门控状态不动手。
+# 注意：本文件必须带 UTF-8 BOM，否则 PowerShell 5.1 读中文会乱码报错。
 param(
     [string]$Exe = 'target\release\IconDock.exe',
     [int]$TimeoutMinutes = 10,
@@ -19,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-# 与 IconDock 通信要用的 Win32 调用。编译器只支持 C# 5 的语法
+# 下面是调 Win32 用的内嵌 C# 代码，只能用 C# 5 语法（系统自带编译器的限制）
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -62,7 +56,7 @@ public static class RunCheckNative
     const uint KEYEVENTF_KEYUP = 0x0002;
     const uint VK_CONTROL = 0x11, VK_MENU = 0x12, VK_SPACE = 0x20, VK_ESCAPE = 0x1B;
 
-    /// 让本进程按显示器感知 DPI，之后拿到的坐标都是物理像素。要在创建任何窗口之前调用
+    /// 让坐标按真实物理像素算，必须在创建任何窗口之前调用
     public static void EnableDpiAwareness()
     {
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
@@ -77,7 +71,6 @@ public static class RunCheckNative
         return GetTickCount() - info.dwTime;
     }
 
-    /// 前台窗口的矩形是否铺满它所在的显示器，以及它有没有标题栏或可调边框
     static void ForegroundShape(out bool fullscreen, out bool chrome, out uint pid)
     {
         IntPtr hwnd = GetForegroundWindow();
@@ -97,7 +90,6 @@ public static class RunCheckNative
         GetWindowThreadProcessId(hwnd, out pid);
     }
 
-    /// 前台是不是全屏程序。规则与 IconDock 自己的前两条一致
     public static bool ForegroundIsFullscreen()
     {
         bool fullscreen, chrome;
@@ -106,7 +98,7 @@ public static class RunCheckNative
         return fullscreen && !chrome;
     }
 
-    /// 前台进程是不是以管理员权限运行的。普通权限进程注入的输入会被系统丢弃，所以要避开
+    /// 前台是不是管理员权限的程序：普通权限模拟的按键会被系统直接丢掉，必须避开
     public static bool ForegroundIsElevated()
     {
         bool fullscreen, chrome;
@@ -175,7 +167,7 @@ public static class RunCheckNative
         Up(VK_CONTROL);
     }
 
-    /// 把窗口设为前台。直接设置失败时轻点一下 Alt 解锁前台限制再试一次
+    /// 抢前台失败时，模拟轻点一下 Alt 解开 Windows 的前台限制再重试
     public static bool ForceForeground(IntPtr hwnd)
     {
         if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd) return true;
@@ -191,8 +183,6 @@ public static class RunCheckNative
 '@
 
 [RunCheckNative]::EnableDpiAwareness()
-
-# ---- 门控 ----
 
 function Get-GateState {
     $idle = [RunCheckNative]::IdleMilliseconds()
@@ -240,18 +230,16 @@ while ($true) {
 }
 Write-Output ("[门控] 放行（键鼠空闲 {0} 毫秒）" -f [RunCheckNative]::IdleMilliseconds())
 
-# ---- 工具 ----
-
 $script:results = New-Object System.Collections.ArrayList
 $script:logMark = 0
 
 function Read-AppLog {
     if (-not (Test-Path $appLog)) { return '' }
-    # IconDock 的日志用 UTF-8 写；文件被别的进程写着，读取失败就当这一刻还没有新内容
+    # 程序正在往日志里写，读取被占用失败时就当成暂时没有新内容
     try { return [IO.File]::ReadAllText($appLog, [Text.Encoding]::UTF8) } catch { return '' }
 }
 
-# 等某条日志出现。只看上一次确认之后的新内容，找到后把确认点推到它的后面
+# 只看上次确认之后的新日志，找到一条就把起点往后挪，免得把上一轮的旧日志当成这次的结果
 function Wait-Log([string]$pattern, [int]$timeoutMs) {
     $until = (Get-Date).AddMilliseconds($timeoutMs)
     do {
@@ -293,7 +281,7 @@ function Show-TestForm($form) {
     return $taken
 }
 
-# IconDock 的面板是它自己的可见顶层窗口里最大的那个。返回宽高，没有可见面板返回 $null
+# 面板是这个进程最大的可见窗口（它还有隐藏窗口，不能随手拿第一个）；没显示就返回 $null
 function Get-PanelSize($app) {
     $windows = [RunCheckNative]::VisibleWindowsOf([uint32]$app.Id)
     $largest = $null
@@ -303,8 +291,6 @@ function Get-PanelSize($app) {
     if ($null -eq $largest -or $largest[2] -lt 100) { return $null }
     return $largest
 }
-
-# ---- 开始 ----
 
 $runningMark = Join-Path $env:LOCALAPPDATA 'IconDock\logs\running.mark'
 $geometryFile = Join-Path $env:APPDATA 'IconDock\panel-geometry.json'
@@ -330,7 +316,7 @@ try {
     Record '成为唯一实例' (Wait-Log '已成为唯一实例' 5000) ''
     $hotkeyFailed = (Read-AppLog).Contains('未注册')
 
-    # ---- 隐藏态资源：静置后取三个 30 秒窗口，方法是验证 G2 的 ----
+    # 隐藏后先静置再分三个 30 秒窗口测 CPU 和内存
     Start-Sleep -Seconds 5
     $app.Refresh()
     $first = @{ WorkingSet = $app.WorkingSet64; Private = $app.PrivateMemorySize64; Cpu = $app.TotalProcessorTime.TotalSeconds }
@@ -349,7 +335,6 @@ try {
     # 单核 0.5% 相当于 30 秒里 CPU 时间增加不超过 0.15 秒
     Record '隐藏态稳态 CPU 单核 0.5% 以内' (@($cpuDeltas | Where-Object { $_ -gt 0.15 }).Count -eq 0) ("三个 30 秒窗口的 CPU 时间增量（秒）：$cpuText")
 
-    # ---- 热键唤出、取前台、Esc 隐藏 ----
     [RunCheckNative]::PressHotkey()
     $shown = Wait-Log '唤出（热键）' 4000
     $foreground = ([RunCheckNative]::ForegroundPid() -eq $app.Id)
@@ -361,7 +346,6 @@ try {
     [RunCheckNative]::TapKey(0x1B)
     Record '按 Esc 隐藏' ((Wait-Log '隐藏（Esc）' 3000) -and ($null -eq (Get-PanelSize $app))) ''
 
-    # ---- 顶边热区：鼠标到主屏顶边中央停留 ----
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $origin = New-Object RunCheckNative+POINT
     [void][RunCheckNative]::GetCursorPos([ref]$origin)
@@ -370,14 +354,12 @@ try {
     [void][RunCheckNative]::SetCursorPos($origin.X, $origin.Y)
     Record '顶边热区停留唤出' ($shown -and ($null -ne (Get-PanelSize $app))) ''
 
-    # ---- 失焦隐藏：弹一个别的小窗口抢走前台 ----
     $small = New-TestForm ($screen.X + 20) ($screen.Y + $screen.Height - 140) 260 90
     $taken = Show-TestForm $small
     Record '面板失焦后隐藏' ((Wait-Log '隐藏（失焦）' 4000) -and ($null -eq (Get-PanelSize $app))) ("测试窗口拿到前台：$taken")
     $small.Close()
     [System.Windows.Forms.Application]::DoEvents()
 
-    # ---- 单实例：再启动一次，第二个应当直接退出并让第一个显示面板 ----
     $second = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) -WindowStyle Hidden -PassThru -RedirectStandardError $secondLog -RedirectStandardOutput (Join-Path $workDir 'second-stdout.log')
     $secondExited = $second.WaitForExit(8000)
     $markKept = (Test-Path $runningMark)
@@ -392,7 +374,6 @@ try {
         [System.Windows.Forms.Application]::DoEvents()
     }
 
-    # ---- 全屏暂停：弹一个铺满主屏的窗口 ----
     $full = New-TestForm $screen.X $screen.Y $screen.Width $screen.Height
     $taken = Show-TestForm $full
     $paused = Wait-Log '前台全屏：隐藏热区、暂停热键' 5000
@@ -407,14 +388,12 @@ try {
     Record '全屏结束后恢复热区' (Wait-Log '全屏结束：热区已恢复' 5000) ''
 }
 finally {
-    # 托盘菜单有「退出」，但这里为了保留运行现场统一直接结束进程。运行中标记因此会遗留，下面按原样还原
+    # 测试里直接结束进程以免卡住，遗留的运行标记在下面就按备份还原回去
     if ($app -and -not $app.HasExited) { $app.Kill(); [void]$app.WaitForExit(5000) }
     if ($null -eq $savedMark) { Remove-Item $runningMark -ErrorAction SilentlyContinue } else { [IO.File]::WriteAllBytes($runningMark, $savedMark) }
     if ($null -eq $savedGeometry) { Remove-Item $geometryFile -ErrorAction SilentlyContinue } else { [IO.File]::WriteAllBytes($geometryFile, $savedGeometry) }
     Get-Process -Name 'IconDock' -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $app.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
-
-# ---- 汇总 ----
 
 Write-Output ''
 Write-Output '==== IconDock 运行验证汇总 ===='

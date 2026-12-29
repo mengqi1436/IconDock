@@ -1,66 +1,49 @@
-// IconDock 面板的公共类型、主题与几个共用的小组件。
-// 结构体只能由 .slint 导出给 Rust（W1 验证结论），全部集中在这里，
-// 供 app.slint / add_window.slint / props_window.slint 引用。
-// 注意：export struct 必须先声明后引用，各文件 import 后即可使用。
+// 公共类型、主题配色与共用小组件。要导出给 Rust 用的 struct 集中放在这里（Slint 只导出 .slint 里声明的 struct）。
 
-// 主题：dark 是唯一的亮暗开关（分段控件选中块等个别组件还依赖它），15 个颜色
-// token 由 Rust 按（配色家族, 亮暗）从 core 的常量表写入，换色只改表
-// （icondock-core model.rs）：原创四套各有亮暗两组，在 THEME_TABLE；参考站来的
-// 八套各只有本色一组，在 SITE_TABLE，由原站的五个色值派生。
-// 下面的默认值是蓝家族深色，只兜"写入前"的空档；正常启动 attach 一进来就会写入。
-// 色值取自苹果官网的设计规范：只有一种强调色，其余是白、羊皮纸灰与近黑；
-// 靠表面的明暗和留白分层，不用阴影与渐变。颜色字面量是 #RRGGBBAA，透明度在最后两位。
+// 主题配色：dark 是亮暗总开关，15 个颜色 token 由 Rust 按配色家族和亮暗写入。
+// 原创四套各有亮暗两组（core 的 THEME_TABLE），参考站八套只有原站本色一组（SITE_TABLE），不随亮暗变。
+// 下面的默认值只是 Rust 写入前的兜底；颜色格式 #RRGGBBAA，最后两位是透明度。
 export global Theme {
     in-out property <bool> dark: true;
 
-    // 面板底：深色下按 80% 不透明铺在系统 Mica 上，相当于官网吸顶条的毛玻璃；
-    // 浅色下用实底，白卡片浮在羊皮纸灰上层次才干净（官网 body 与卡片的层次）
+    // 面板底色：深色下 80% 不透明叠在系统 Mica 上，浅色下用实底
     in property <color> panel-bg: #272729cc;
     // 独立窗口（添加、属性）与对话框的实底：比面板亮一级，盖在面板上才分得出层
     in property <color> window-bg: #323234;
-    // 盖在面板上的菜单：比独立窗口再亮一级，深色下才和半透明的面板底分得开
+    // 右键菜单底色：比面板和独立窗口再亮一级，免得和半透明面板底糊在一起
     in property <color> menu-bg: #3a3a3c;
-    // 浮起一层的控件底（芯片、搜索框、键帽、次按钮）。深色下不写死一个灰，而是叠一层 8% 的白，
-    // 这样它在半透明的面板上和更亮的窗口实底上都是"比所在底面亮一级"；浅色下是纯白
+    // 浮起一层的控件底（芯片、搜索框、键帽、次按钮）：深色下叠 8% 白而不写死灰，
+    // 这样在半透明面板和实底窗口上都比所在底面亮一级；浅色下是纯白
     in property <color> button: #ffffff14;
-    // 选中态的底：比所在表面深/亮一级的中性填充。选中靠这层填充加主色文字表达，不画描边
+    // 选中态底色：靠这层填充加亮文字表达选中，不画描边
     in property <color> selected-bg: #ffffff2e;
-    // 没有图标时的占位底：比底面深一级的中性灰，失效条目的格子与图标占位用它
+    // 无图标时的占位底与未选中控件的深一级底色
     in property <color> tile: #ffffff14;
-    // 悬停：叠在素底之上再亮一级
     in property <color> hover: #ffffff1f;
-    // 强调色：只用在主按钮、开关打开态、勾选框、文字链接与聚焦边框
     in property <color> accent: #2997ff;
-    // 主按钮底：配 on-primary 白字
     in property <color> primary-bg: #0066cc;
+    // 压在强调色或主按钮色上面的前景色（勾号、开关圆点、主按钮文字），保证深浅对比看得清
     in property <color> on-primary: #ffffff;
-    // 主要文字
     in property <color> text: #f5f5f7;
-    // 次要文字
     in property <color> text-dim: #a1a1a6;
-    // 细线：分隔线与描边
     in property <color> border: #ffffff1f;
-    // 危险动作（删除分页等）：红字，跨配色家族不变
+    // 危险动作的红字，不随配色家族变
     in property <color> danger: #ff453a;
-    // 失效角标的底
+    // 失效角标的底色
     in property <color> warning: #ff9f0a;
 
-    // 圆角三档（固定值，不由 Rust 写入）：sm 给弹窗内部的紧凑控件（分段控件槽、表单字段、
-    // 菜单行悬停块、色卡、添加窗口的图标格），md 给贴着触发点浮起的外壳（右键菜单、设置气泡），
-    // lg 给有标题条的卡片式容器（确认框、重命名框、添加与属性窗口）
+    // 圆角三档：sm 给弹窗内紧凑控件，md 给右键菜单和设置气泡外壳，lg 给带标题条的窗口/确认框
     out property <length> radius-sm: 8px;
     out property <length> radius-md: 12px;
     out property <length> radius-lg: 18px;
-    // 间距四档：跨组件共用的内边距、条目间距与行内间距，各处只引用、不另写字面量
+    // 间距档位：各处只引用这里的常量，不另写间距数值
     out property <length> space-4: 4px;
     out property <length> space-8: 8px;
     out property <length> space-12: 12px;
     out property <length> space-24: 24px;
 }
 
-// 配色家族的色卡数据（照 BairesDev AI Colors 的卡：一排色点加名字）。每张卡的五个色点
-// 由 Rust 给：从参考站来的八套就是原站的五个色值，原创四套按（家族, 当前亮暗变体）
-// 从 core 常量表取，切亮暗时整批重建
+// 配色色卡的数据：五个色点由 Rust 填（参考站八套填原站五色，原创四套按当前亮暗取），切亮暗时整批重建
 export struct FamilySwatch {
     c0: color,
     c1: color,
@@ -70,8 +53,7 @@ export struct FamilySwatch {
     label: string,
 }
 
-// 按钮：胶囊形。主按钮蓝底白字；次按钮白浮起底、主色文字、细线边；危险按钮同次按钮但用红字红边。
-// 按下时整体变淡：苹果规范的按下态是缩小一点，Slint 没有缩放，改用变淡，不占布局
+// 胶囊按钮：按下时变淡而不是缩小——Slint 没有整体缩放属性，变淡不会挤动布局
 export component ThemedButton inherits Rectangle {
     in property <string> label;
     in property <bool> danger;
@@ -80,8 +62,7 @@ export component ThemedButton inherits Rectangle {
     callback clicked();
 
     height: 36px;
-    // 宽度随文字：至少 88，文字长时左右各留 16。在布局里不参与剩余空间分配，
-    // 多余的宽度留给旁边的输入框
+    // 宽度随文字、左右各留 16，但不参与剩余宽度分配，多余宽度留给旁边的输入框
     horizontal-stretch: 0;
     min-width: Math.max(88px, label.preferred-width + 32px);
     border-radius: 9999px;
@@ -105,8 +86,7 @@ export component ThemedButton inherits Rectangle {
     }
 }
 
-// 选项芯片：胶囊形的可选项，宽高随文字。未选中是透明的、次要文字；选中换成亮一级的
-// 中性填充加主要文字，靠填充与文字表达选中，不画描边（官网配置器的选项芯片）
+// 选项芯片：胶囊形，宽高随文字；选中靠浅底色加亮文字区分，不画描边
 export component OptionChip inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
@@ -131,9 +111,7 @@ export component OptionChip inherits Rectangle {
     }
 }
 
-// 勾选框：勾上时底色是强调色，勾号用强调色块上的前景色（on-primary，深色强调配白、
-// 浅色强调配深）。勾号用路径画，不靠字体里的字形——
-// 字形在不同渲染环境下可能缺字，路径在任何环境都画得出来
+// 勾选框：勾号用 Path 画而不用字体里的字形，避免缺字或某些渲染环境下画不出来
 export component CheckBox inherits Rectangle {
     in property <bool> checked;
 
@@ -159,7 +137,6 @@ export component CheckBox inherits Rectangle {
     }
 }
 
-// 滑块开关：设置页用。开时轨道是强调色、圆点靠右；关时轨道是细线灰、圆点靠左
 export component SlideSwitch inherits Rectangle {
     in-out property <bool> checked;
     callback toggled(bool);
@@ -180,14 +157,13 @@ export component SlideSwitch inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.checked ? parent.width - self.width - 2px : 2px;
         border-radius: 9px;
-        // 开着时圆点落在强调色的轨道上，跟着 on-primary 走，浅色的强调色才压得住深色圆点
+        // 圆点色跟着 on-primary 走，浅色的强调色轨道才压得住圆点
         background: root.checked ? Theme.on-primary : #ffffff;
         animate x { duration: 150ms; }
     }
 }
 
-// 分段控件：一条槽里并排几段，选中的一段落在浮起的白块上（苹果系统设置的分区导航）。
-// 撑满父容器的宽、各段等分；选项多于三段或文字长时不用它
+// 分段控件：一条槽里等分几段，选中段浮起。适合顶部页面导航这类段数少、文字短的场景
 export component SegmentedControl inherits Rectangle {
     in-out property <int> current;
     in property <[string]> options;
@@ -203,7 +179,6 @@ export component SegmentedControl inherits Rectangle {
         spacing: 2px;
         for option[i] in root.options: Rectangle {
             height: 28px;
-            // 等分：槽宽减去两侧内边距与段间距离
             width: (root.width - 4px - (root.options.length - 1) * 2px) / root.options.length;
             border-radius: 6px;
             background: i == root.current
@@ -225,24 +200,22 @@ export component SegmentedControl inherits Rectangle {
     }
 }
 
-// 单行输入框。界面库自带的输入框颜色取自它自己的一套配色，跟随的是系统的深浅色而不是本主题，
-// 放进深色面板里会是一块浅色，所以自己画。结构照它的通用底层：文字比框宽时跟着光标滚动，
-// 输入法预编辑期间不显示占位文字，右键有编辑菜单。
-// 这层右键菜单还是库自带的，外观跟着系统走（深色主题下是白底）：换成自绘的要在输入框上另放一层
-// 接右键，再处理菜单往哪边展开、嵌在对话框里被裁的问题，这些只有真机上才验证得了，留到那时再做
+// 自绘外框的单行输入框：Slint 自带输入框的颜色跟系统深浅色走、不跟本主题，放进深色面板会突兀。
+// 文字比框宽时随光标横向滚动，输入法打字未上屏（preedit）时不显示占位文字。
+// 右键菜单仍用库自带的 ContextMenuArea，外观跟系统走；自绘右键菜单还要另处理展开方向和嵌套裁剪。
 export component TextInputField inherits Rectangle {
     in-out property <string> text <=> field.text;
     in property <string> placeholder;
     in property <bool> enabled <=> field.enabled;
     in property <length> font-size: 14px;
     out property <bool> has-focus <=> field.has-focus;
-    // 胶囊（搜索框）还是小圆角（表单字段）
+    // true 画成胶囊形（搜索框），false 用小圆角（表单字段）
     in property <bool> pill: false;
     callback edited(string);
     callback accepted(string);
 
     height: 36px;
-    // 宽不足 1 像素时文本输入元素拿不到焦点
+    // Slint 的 TextInput 宽不足 1px 时拿不到键盘焦点，这里兜底 1px
     min-width: 1px;
     border-radius: root.pill ? 9999px : Theme.radius-sm;
     border-width: 1px;
@@ -296,7 +269,7 @@ export component TextInputField inherits Rectangle {
         }
 
         field := TextInput {
-            // 文字比框宽时向左挪的量，由光标位置推动
+            // 文字比框宽时向左挪的量，跟着光标位置算
             property <length> scroll-x;
             x: 12px + scroll-x;
             width: Math.max(parent.width - 24px - self.text-cursor-width, self.preferred-width);
@@ -318,14 +291,12 @@ export component TextInputField inherits Rectangle {
     }
 }
 
-// 表单字段的说明文字
 export component FieldLabel inherits Text {
     font-size: 12px;
     color: Theme.text-dim;
     height: 16px;
 }
 
-// 加号
 export component PlusIcon inherits Path {
     width: 12px;
     height: 12px;
@@ -338,7 +309,6 @@ export component PlusIcon inherits Path {
     commands: "M 6 0 L 6 12 M 0 6 L 12 6";
 }
 
-// 叉号
 export component CloseIcon inherits Path {
     width: 10px;
     height: 10px;
@@ -351,7 +321,6 @@ export component CloseIcon inherits Path {
     commands: "M 0 0 L 10 10 M 10 0 L 0 10";
 }
 
-// 放大镜：一个圆环加一截斜柄
 export component SearchIcon inherits Rectangle {
     width: 16px;
     height: 16px;
@@ -377,7 +346,6 @@ export component SearchIcon inherits Rectangle {
     }
 }
 
-// 三横线：设置入口
 export component MenuIcon inherits Rectangle {
     width: 16px;
     height: 13px;
@@ -390,10 +358,8 @@ export component MenuIcon inherits Rectangle {
     }
 }
 
-// ---- 动作类系统工具的矢量图标 ----
-// 这些工具没有可取图标的 shell 对象（锁定、睡眠、关机、重启、休眠、注销）。
-// 图形数据取自 Remix Icon 开源系列（iconfont 有同款收录）的 line 线性版，
-// 24×24 视窗统一风格；未知 kind 的 commands 为空串，不画任何图形。
+// 动作类系统工具的矢量图标：锁定、睡眠、关机等工具没有 shell 图标文件可取，
+// 用 Remix Icon 的 24×24 线性路径画；不认识的 kind 给空路径，什么都不画
 export component SystemToolIcon inherits Rectangle {
     in property <string> kind;
     background: transparent;
@@ -402,7 +368,6 @@ export component SystemToolIcon inherits Rectangle {
         height: parent.height;
         viewbox-width: 24;
         viewbox-height: 24;
-        // 统一操作蓝：同一系列线性图形配同一颜色，避免杂色显得混乱
         fill: Theme.accent;
         commands: 
             root.kind == "lock" ? "M19 10H20C20.5523 10 21 10.4477 21 11V21C21 21.5523 20.5523 22 20 22H4C3.44772 22 3 21.5523 3 21V11C3 10.4477 3.44772 10 4 10H5V9C5 5.13401 8.13401 2 12 2C15.866 2 19 5.13401 19 9V10ZM5 12V20H19V12H5ZM11 14H13V18H11V14ZM17 10V9C17 6.23858 14.7614 4 12 4C9.23858 4 7 6.23858 7 9V10H17Z"
@@ -415,17 +380,15 @@ export component SystemToolIcon inherits Rectangle {
     }
 }
 
-// 设置页系统工具组的一项：key 与 SystemTool::as_key 一致
-// 标签栏里的一项。系统工具分页固定为第一项（id 为空、is-system 为 true）。
+// 标签栏里的一页：系统工具分页固定排第一（id 为空、is-system 为 true）
 export struct UiTab {
     id: string,
     name: string,
     is-system: bool,
 }
 
-// 网格里的一个条目。icon 未就绪时 has-icon 为 false，界面显示占位底；
-// tool 非空时是动作类系统工具（锁定、睡眠等），没有可取的系统图标，界面画矢量图标。
-// invalid 是失效目标（灰态加角标）；dimmed 是"可见但不可点"（休眠未开启）。
+// 网格条目：has-icon 为假时画占位；tool 非空时是动作类系统工具，画矢量图标；
+// invalid 是目标失效（灰态加叹号角标），dimmed 是可见但暂不可点（如休眠未开启）
 export struct UiEntry {
     entry-id: string,
     name: string,
@@ -436,12 +399,12 @@ export struct UiEntry {
     dimmed: bool,
 }
 
-// 网格按行分组：一行若干条目（W2/G2 探针结论，两层 for 展开）。
+// 网格按行分组的数据：界面用外层遍历行、内层遍历格子的两层 for 展开
 export struct UiRow {
     cells: [UiEntry],
 }
 
-// 搜索覆盖层里的一个结果。index 是 Rust 侧命中列表的下标。
+// 搜索结果项：index 是 Rust 侧命中列表的下标
 export struct SearchHit {
     index: int,
     name: string,
@@ -451,14 +414,13 @@ export struct SearchHit {
     invalid: bool,
 }
 
-// 添加窗口列表里的一项。index 是 Rust 侧筛选后列表的下标。
+// 添加窗口列表项：index 是 Rust 侧筛选后列表的下标
 export struct AddItem {
     index: int,
     name: string,
     icon: image,
     has-icon: bool,
     tool: string,
-    // 类型名（应用 / 文件夹 / 文件 / 网址）
     type-name: string,
     selected: bool,
     in-tabs: bool,
@@ -469,8 +431,7 @@ export struct AddRow {
     cells: [AddItem],
 }
 
-// 右键菜单里的一项。line 为真时是分隔线，其余字段不用。
-// action 是动作编号，点击时原样交给菜单的 picked 回调
+// 右键菜单项：line 为真时整行只画分隔线，其余字段不用；action 是点击时传给回调的动作编号
 export struct MenuEntry {
     title: string,
     action: int,
@@ -479,8 +440,7 @@ export struct MenuEntry {
     line: bool,
 }
 
-// 菜单里的一行：悬停时浮起一层，禁用的项变淡，勾选项在左侧画勾。
-// 每行都留出勾位，文字才对得齐
+// 菜单行：每行都留出左侧勾位，不管这行有没有勾，文字左边都对得齐
 component MenuRow inherits Rectangle {
     in property <MenuEntry> entry;
     callback picked(int);
@@ -508,8 +468,7 @@ component MenuRow inherits Rectangle {
             padding-left: Theme.space-8;
             padding-right: Theme.space-12;
             spacing: Theme.space-4;
-            // 勾号位 16 宽，各行的文字才对得齐；勾号照 CheckBox 用路径画，
-            // 不靠字体字形——字形可能缺字，路径在任何环境都画得出来
+            // 勾号同样用 Path 画，不用字体字形，避免缺字画不出
             Rectangle {
                 width: 16px;
                 Path {
@@ -542,21 +501,18 @@ component MenuRow inherits Rectangle {
     }
 }
 
-// 右键菜单：一张圆角小卡片，每行一项。界面库自带的菜单外观跟随系统风格而不是本主题，
-// 深色面板上会是一块白，所以自己画。默认点一项就触发 picked 并收起，点卡片以外也收起；
-// action >= keep-open-from 的项触发后不自动收起（系统工具勾选项连续勾选）。
-// 键盘导航没有：库里自带的菜单同样没有。
-// 弹出层不能重复创建，所以每个菜单位置各建一个实例，由调用方设置 x、y
+// 自绘右键菜单：Slint 自带菜单跟系统风格走（深色面板上会是白底），所以自己画。
+// 动作编号 < keep-open-from 的项点完触发 picked 并收起菜单；>= keep-open-from 的保留菜单，
+// 方便系统工具勾选这类要连续点几项的场景。每个菜单位置各用一个实例，由调用处设 x、y 后弹出。
 export component ContextMenu inherits PopupWindow {
     close-policy: PopupClosePolicy.close-on-click-outside;
     in property <[MenuEntry]> entries;
     in property <int> keep-open-from: 2147483647;
     callback picked(int);
 
-    // 尺寸要写在弹出层自己身上：显示时它被当成一个独立窗口的根来实例化，
-    // 写在里面的卡片上不会被当成弹出层的尺寸。
-    // 高取各行的首选高度之和；宽给死：行宽是被布局拉出来的，不算进首选宽度，
-    // 按最长的一项（十个字的标题）留足
+    // width/height 必须写在 PopupWindow 自己身上：弹出时它被当成独立窗口的根，
+    // 只写在里面的卡片上不会被当成窗口尺寸。高度取各行首选高度之和；
+    // 宽度写死是因为行的宽被布局拉开、反映不出文字的首选宽，按十个字左右的标题留足
     width: 196px;
     height: rows.preferred-height;
 
@@ -573,9 +529,9 @@ export component ContextMenu inherits PopupWindow {
             for e in root.entries: MenuRow {
                 entry: e;
                 picked(action) => {
-                    // 先触发 picked 再按 keep-open-from 决定收不收：反过来先 close 会让弹窗条目
-                    // 销毁，后一句 root.picked 从行上溯不到根而被静默跳过（实测 y<keep-open-from 全丢动作）。
-                    // 会重建 entries 的工具勾选走 keep-open 分支，后面没有 close()，两边互不踩坏。
+                    // 必须先调 picked 再 close：反过来先 close 会销毁菜单行，
+                    // 之后 root.picked 从行往上找不到根组件，会被 Slint 静默跳过、动作全丢。
+                    // 会重建 entries 的工具勾选走 keep-open 分支，后面没有 close()，互不干扰。
                     root.picked(action);
                     if (action < root.keep-open-from) {
                         root.close();
@@ -586,39 +542,29 @@ export component ContextMenu inherits PopupWindow {
     }
 }
 
-// 常显滚动条：只报数不接事件（滚轮与拖动仍归 Flickable）。用户的问题是"静止时
-// 看不出下面还有内容"，所以不做悬停淡入，内容超出一屏就一直画着。三个输入都是
-// 使用它的 Flickable 的同名量，content-y 是 Flickable 的内容偏移（向下滚为负）。
-// 轨道是贯通视口高的一条 2px 淡线，滑块宽 6、圆角 3、Theme.text-dim 打 55% 不透明度。
-// 没有轨道的话静止画面里只有一段孤立的滑块，看着像装饰条而不是滚动条。
-// 放置注意：组件只定宽不定高（高通常等于视口高），放进手算坐标的容器要在实例上
-// 显式给 width/height，否则被父容器拉伸盖掉；"列表让位给覆盖层"的场景在外面包
-// 一层带 visible 的容器，别把 visible 写在实例上——那会覆盖组件内
-// "不足一屏整根不画"的条件。
+// 常显滚动条：只负责画，不接鼠标（滚轮和拖动仍由旁边的 Flickable 处理）。
+// 内容超出一屏就一直画着，让人一眼看出下面还有内容，不做悬停才出现。
+// 注意：放在手算坐标容器里要在实例上显式给 width/height；要随覆盖层隐藏时，
+// 把 visible 写在外层包的容器上，写在 ScrollBar 实例上会覆盖组件内"不足一屏不画"的条件。
 export component ScrollBar inherits Rectangle {
     in property <length> viewport-height;
     in property <length> content-height;
     in property <length> content-y;
 
     width: 6px;
-    // 内容不超过视口时整根不画（使用处把 Flickable 的 content-height 抬到视口高
-    // 时恰好落在这条之外：相等不算"超出"）
     visible: root.content-height > root.viewport-height;
 
-    // 滑块的高与纵向位置是组件自己的状态：高按视口与内容的比例缩放、最短 24，
-    // 位置 = 滚动比例 ×（视口高 - 滑块高），夹在 0 到底部之间。滑块与两段轨道都读
-    // 这两个属性，谁也不去读另一个元素的几何。分母都兜了 max：绑定求值不挑时机，
-    // 除零不许发生
+    // 滑块高度与位置只由输入比例算，不互读其他元素的几何；分母用 max 兜住，
+    // 因为绑定求值时机不固定，必须保证任何时刻都不会除零
     private property <length> thumb-h: Math.min(root.viewport-height,
         Math.max(24px, root.viewport-height / Math.max(root.content-height, 1px) * root.viewport-height));
     private property <length> thumb-y: Math.max(0px, Math.min(root.viewport-height - root.thumb-h,
         -root.content-y / Math.max(root.content-height - root.viewport-height, 1px)
             * (root.viewport-height - root.thumb-h)));
 
-    // 轨道：居中的 2px 淡线，贯通整个视口高。分滑块上方与下方两段画：滑块自己是
-    // 半透明的，整根画在它下面会透出来，滑块的颜色就变了。
-    // y 必须写：只给尺寸的元素会被摆在父元素正中，上方那段的高度会随滚动变化，
-    // 不写 y 它就滑进滑块底下（2026-12-28 实测）
+    // 轨道分滑块上下两段画：滑块是半透明的，整根画在它底下会透色。
+    // 每段都必须显式写 y：不写 y 的元素会被 Slint 摆在父容器正中，
+    // 上方轨道高度随滚动变化就会跑偏、滑进滑块底下
     track-above := Rectangle {
         x: 2px;
         y: 0px;

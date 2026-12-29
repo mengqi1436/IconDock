@@ -1,11 +1,7 @@
-//! 崩溃记录与"上次异常退出"检测（方案 4.12）。
+//! 崩溃日志与"上次异常退出"检测。
 //!
-//! panic 钩子把位置、线程、内容与 Backtrace 写到 `<logs>/panic-<时间>.log` 后以
-//! 101 结束进程。"运行中"标记文件在启动时创建、正常退出时删除；panic 路径
-//! `process::exit` 不走 Drop，标记遗留下来，下次启动检测到就知道上次是异常退出。
-//!
-//! 未处理 SEH 异常的捕获与 minidump 要直接调 Windows API，不在本模块，
-//! 留给后续里程碑（见任务汇报）。
+//! panic 时把位置和调用栈写进日志目录并以 101 退出。`process::exit` 不会执行 Drop，
+//! 启动时建的运行中标记因此留了下来，下次启动看到它就知道上次是异常退出。
 
 use std::backtrace::Backtrace;
 use std::fs;
@@ -13,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 安装 panic 钩子。程序启动后要尽早调用。
+/// 安装 panic 钩子，程序启动后尽早调用。
 pub fn install_panic_hook(logs_dir: PathBuf) {
     std::panic::set_hook(Box::new(move |info| {
         let location = info
@@ -35,23 +31,23 @@ pub fn install_panic_hook(logs_dir: PathBuf) {
         let report = format!(
             "位置：{location}\n线程：{thread_name}\n内容：{payload}\n\nBacktrace:\n{backtrace}\n"
         );
-        // 钩子里只做"尽力而为"的落盘：写不进去也不能再 panic
+        // panic 钩子里绝不能再 panic，日志写不进去也只能忽略
         let _ = fs::create_dir_all(&logs_dir);
         let stamp = utc_now_string();
         let _ = fs::write(logs_dir.join(format!("panic-{stamp}.log")), report);
 
-        // 101 是 Rust 的 panic 退出码。直接结束进程，让"运行中"标记留在原地
+        // 用 101（Rust 的 panic 退出码）直接结束进程：不走 Drop，把标记留下给下次启动看
         std::process::exit(101);
     }));
 }
 
-/// "运行中"标记：持有期间文件在日志目录里；正常放下（Drop）时删除。
+/// 运行中标记：存在期间文件在，正常释放（Drop）时删掉。
 pub struct RunMarker {
     path: PathBuf,
 }
 
 impl RunMarker {
-    /// 创建标记文件。发现上次遗留的标记时写一条日志（托盘提示由后续里程碑做）。
+    /// 创建标记文件；发现上次遗留的标记时记一条异常退出日志。
     pub fn create(logs_dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(logs_dir)?;
         let path = logs_dir.join("running.mark");
@@ -66,8 +62,7 @@ impl RunMarker {
     }
 }
 
-/// 启动时打开运行中标记。它只服务于"上次异常退出"的检测，写不进去就照常运行，
-/// 只是少了这项检测。为一个辅助功能拒绝启动的话，用户看到的是双击之后什么都没发生。
+/// 打开运行中标记；写不进去只损失异常退出检测，照常运行——为这点事拒绝启动，用户双击后只会看到毫无反应。
 pub fn open_run_marker(logs_dir: &Path) -> Option<RunMarker> {
     match RunMarker::create(logs_dir) {
         Ok(marker) => Some(marker),
@@ -80,12 +75,11 @@ pub fn open_run_marker(logs_dir: &Path) -> Option<RunMarker> {
 
 impl Drop for RunMarker {
     fn drop(&mut self) {
-        // 删不掉也无妨：下次启动只会多一条"异常退出"的日志
+        // 删不掉就算了，最多下次启动多记一条异常退出日志
         let _ = fs::remove_file(&self.path);
     }
 }
 
-/// 现在的 UTC 时间，`YYYYMMDD-HHMMSS` 形式，用于 panic 日志文件名。
 pub fn utc_now_string() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -94,7 +88,7 @@ pub fn utc_now_string() -> String {
     format_utc_seconds(secs)
 }
 
-/// 把 Unix 秒换成 `YYYYMMDD-HHMMSS`。不引第三方时间库，用 civil-from-days 算法。
+/// Unix 秒转 `YYYYMMDD-HHMMSS` 格式的 UTC 字符串（免引第三方时间库）。
 pub fn format_utc_seconds(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rest = secs % 86_400;
@@ -107,7 +101,7 @@ pub fn format_utc_seconds(secs: u64) -> String {
     )
 }
 
-/// 天数（自 1970-01-01）转公历日期。Howard Hinnant 的算法，不做表驱动。
+/// 自 1970-01-01 起的天数转公历日期（Howard Hinnant 的 civil-from-days 算法）。
 fn civil_from_days(days: i64) -> (i64, u64, u64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -128,10 +122,8 @@ pub(crate) mod test_support {
     use std::fs;
     use std::path::PathBuf;
 
-    /// 测试专用的可写目录。`std::env::temp_dir()` 依赖 `TMP`/`TEMP` 环境变量，
-    /// 在 Git Bash 发起的进程里它们是 POSIX 风格的 `/tmp`，会被解析到盘根的
-    /// `<盘>:\tmp`——本机的那个目录不可写。所以先真刀真枪探测，不行就退到
-    /// 测试可执行文件所在的 target 目录（一定可写）。
+    /// 找一个保证可写的测试目录：Git Bash 里 `TMP`/`TEMP` 可能是 `/tmp` 这种 POSIX 路径，
+    /// 会被 Windows 解析到盘根 `\tmp` 导致不可写，所以先真写文件探测，失败就退回测试 exe 所在的 target 目录。
     pub(crate) fn writable_test_dir(name: &str) -> PathBuf {
         let leaf = format!("icondock-app-test-{}-{name}", std::process::id());
         let from_temp = std::env::temp_dir().join(&leaf);
@@ -186,7 +178,6 @@ mod tests {
     fn leftover_marker_from_a_previous_crash_is_replaced_quietly() {
         let dir = writable_test_dir("leftover");
         let path = dir.join("running.mark");
-        // 模拟上次异常退出留下的标记
         fs::create_dir_all(&dir).unwrap();
         fs::write(&path, "424242").unwrap();
 
@@ -197,11 +188,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 日志目录用不了时启动不能停：拿到的是空标记，而不是把错误往上抛
     #[test]
     fn 日志目录写不进去时不中止启动() {
         let dir = tempfile::tempdir().expect("建临时目录");
-        // 拿一个文件的位置当"目录"，建目录必然失败，不需要特殊的权限设置
+        // 拿已有文件当目录路径，建目录必然失败
         let blocker = dir.path().join("blocker");
         fs::write(&blocker, b"").expect("造一个占位的文件");
         assert!(

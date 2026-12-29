@@ -41,7 +41,7 @@ fn 重命名条目后立即按新名命中搜索且应用库与添加窗口同�
             "重命名后旧名字不应再命中原条目"
         );
 
-        // 添加窗口行里的 cell.index 是筛选后位置，经 add_shown 必须映射回同一目标
+        // cell.index 是筛选后的格子序号，必须经 add_shown 映射回应用库下标
         let mut found_cell = None;
         for row in 0..st.add_rows_model.row_count() {
             let row = st.add_rows_model.row_data(row).unwrap();
@@ -60,7 +60,7 @@ fn 重命名条目后立即按新名命中搜索且应用库与添加窗口同�
         );
         assert_eq!(st.library[lib_index].name, "重命名新词XYZ");
 
-        // 重命名后把同一目标（默认 display）再加进另一分页，不分裂目标、改名仍全局一致
+        // 同一目标（默认 display）再加进另一分页，不应在库里分裂成两条
         let t2 = layout_ops::create_tab(&mut st.layout, &mut st.ids);
         layout_ops::add_target_to_tab(
             &mut st.layout,
@@ -98,7 +98,6 @@ fn 菜单动作分派属性与上下文隔离及工具勾选顺序不变量() {
     let entry_id = layout.tabs[0].entries[0].clone();
     let (_app, _windows, _platform) = build_panel(dir.path(), &layout, &Settings::default(), &[]);
 
-    // Rust 模型与 tab_menu_model 生成的编号也互不串派
     super::dispatch(|st| {
         st.sync_tab_menu_model(true);
         assert_eq!(st.tab_menu_model.row_count(), 18);
@@ -134,7 +133,6 @@ fn 菜单动作分派属性与上下文隔离及工具勾选顺序不变量() {
             let before_layout = st.layout.clone();
             match next() % 3 {
                 0 => {
-                    // 工具勾选项：不看 menu_ctx，只切目标工具，其它工具勾选与相对顺序不变
                     let idx = (next() % 15) as i32;
                     let act = action::TOOL_TOGGLE_FIRST + idx;
                     let tool = SystemTool::ALL[idx as usize];
@@ -154,7 +152,6 @@ fn 菜单动作分派属性与上下文隔离及工具勾选顺序不变量() {
                     assert_eq!(st.layout, before_layout, "工具勾选不改布局文件数据");
                 }
                 1 => {
-                    // 空白菜单动作不看 menu_ctx：即使停在 Entry/Tab 上下文也不串到条目或标签动作
                     match [
                         action::BLANK_ADD,
                         action::BLANK_SORT_BY_NAME,
@@ -179,7 +176,6 @@ fn 菜单动作分派属性与上下文隔离及工具勾选顺序不变量() {
                     }
                 }
                 _ => {
-                    // 三个菜单都不认领的编号：任何上下文下都无副作用
                     let unknown =
                         [0, 15, 16, 17, 18, 19, 20, 25, 29, 30, 46, 47, 99][(next() % 13) as usize];
                     assert_eq!(blank_menu_action(unknown), None);

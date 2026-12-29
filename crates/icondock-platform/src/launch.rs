@@ -1,8 +1,6 @@
 //! 启动目标与执行系统工具。
-//!
-//! 启动写法来自 A1 探针（`probe-launch`）的实测：快捷方式按 `.lnk` 文件本身交给
-//! `ShellExecuteExW`，由系统解析，MSI 广告快捷方式也能启动；商店应用的 `lpFile`
-//! 是 `shell:AppsFolder\包族名!应用ID`。
+//! 快捷方式直接把 `.lnk` 交给 `ShellExecuteExW` 解析（这样 MSI 广告快捷方式也能正常启动）；
+//! 商店应用用 `shell:AppsFolder\包族名!应用ID` 启动。
 
 use std::path::{Path, PathBuf};
 
@@ -15,22 +13,18 @@ use crate::util::win32_error_message;
 use icondock_core::model::Target;
 use icondock_core::platform::{LaunchRequest, PlatformError, PlatformResult};
 
-/// 启动一个目标。
-///
-/// 参数与工作目录只对快捷方式与文件两类生效（`lpParameters` / `lpDirectory`），
-/// 其余类型忽略这两个字段。提权用 `runas` 动词，同样只支持快捷方式与文件。
+/// 启动一个目标。参数与工作目录只对快捷方式和文件生效；只有这两类支持管理员提权。
 pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
     let is_lnk = matches!(request.target, Target::Lnk { .. });
     let is_file = matches!(request.target, Target::File { .. });
 
     if request.run_as_admin && !(is_lnk || is_file) {
-        // 商店应用与网址没有可提权的可执行目标，方案 4.7 明确不显示该菜单项
         return Err(PlatformError::Unsupported(
             "这类目标不支持以管理员身份运行".to_owned(),
         ));
     }
 
-    // 系统工具走 run_system_tool，那里有特权与错误处理
+    // 系统工具统一走 run_system_tool
     if matches!(request.target, Target::System { .. }) {
         return Err(PlatformError::Unsupported(
             "系统工具请用执行系统工具的接口".to_owned(),
@@ -44,10 +38,10 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
     );
 
     com::with_com(|| {
-        // HSTRING 要在 ShellExecuteExW 调用期间存活，先绑定再组装
+        // 传给系统的是裸指针，这些 HSTRING 在 ShellExecuteExW 返回前必须一直活着
         let file_h = HSTRING::from(&file);
         let verb_h = if request.run_as_admin {
-            // runas：UAC 由系统弹出，普通权限的常驻进程绕不过去，这是方案 4.8 的规则
+            // runas 动词触发系统 UAC 弹窗，普通权限进程自己没法绕过去
             Some(HSTRING::from("runas"))
         } else {
             None
@@ -55,10 +49,9 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
         let params_h = params.as_ref().map(HSTRING::from);
         let dir_h = working_dir.as_ref().map(|d| HSTRING::from(d.as_os_str()));
 
-        // 安全性：SHELLEXECUTEINFOW 的指针字段全部指向上面仍存活的 HSTRING
         let mut sei = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            // FLAG_NO_UI：失败时不弹系统错误对话框，错误转成结果返回给界面层
+            // 失败时不弹系统错误对话框，把错误交回界面层处理
             fMask: SEE_MASK_FLAG_NO_UI,
             lpVerb: match &verb_h {
                 Some(v) => PCWSTR(v.as_ptr()),
@@ -76,10 +69,9 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
-        // 安全性：sei 的内存布局正确，系统只读它的字段
         if unsafe { ShellExecuteExW(&mut sei) }.is_err() {
-            // 失败后立刻取 GetLastError；1223（已取消）不区分原因——目标不存在
-            // 与用户拒绝 UAC 返回同一个码，提示里写"无法启动"即可（方案 4.3）
+            // 失败后马上读 GetLastError。1223（已取消）同时表示"用户拒绝了 UAC"和"目标不存在"，
+            // 单靠这个码区分不了两者
             let code = unsafe { windows::Win32::Foundation::GetLastError() };
             return Err(PlatformError::System(format!(
                 "无法启动 {}：{}",
@@ -91,11 +83,9 @@ pub(crate) fn launch(request: &LaunchRequest) -> PlatformResult<()> {
     })
 }
 
-/// 决定这次启动交给 `ShellExecuteExW` 的文件、参数与工作目录。
-///
-/// `.lnk` 文件还在时按 `.lnk` 本身启动，由系统解析（MSI 广告快捷方式也能用）；
-/// `.lnk` 被删后，若保存过真实目标且它仍存在，就回退到那个绝对路径，
-/// 参数与工作目录以用户显示设置为先、快捷方式快照为兜底。
+/// 算出传给 `ShellExecuteExW` 的文件、参数和工作目录。
+/// `.lnk` 还在就直接启动 `.lnk`；`.lnk` 被删了就回退到缓存的真实目标路径，
+/// 参数与工作目录优先用用户设置，没有再退回快捷方式里存的值。
 fn launch_source(
     target: &Target,
     args: Option<&str>,
@@ -111,7 +101,7 @@ fn launch_source(
             if let Some(saved) = resolved {
                 if Path::new(&saved.path).exists() {
                     let params = own_args.or_else(|| saved.args.clone());
-                    // 快捷方式没写工作目录时按目标所在目录启动，避免继承 IconDock 自己的当前目录
+                    // 没指定工作目录就退到目标 exe 所在目录，否则程序会继承 IconDock 自己的工作目录
                     let dir = own_dir
                         .or_else(|| saved.working_dir.as_ref().map(PathBuf::from))
                         .or_else(|| Path::new(&saved.path).parent().map(Path::to_path_buf));
@@ -133,13 +123,10 @@ fn launch_source(
     }
 }
 
-/// 执行一项系统工具。具体动作在 [`crate::power`] 与本文件的两小类里：
-/// 有 shell 解析名的走 `ShellExecuteExW`，电源与桌面会话动作走专用 API。
 pub(crate) fn run_system_tool(tool: icondock_core::model::SystemTool) -> PlatformResult<()> {
     use icondock_core::model::SystemTool as Tool;
 
     match tool {
-        // shell 类：与普通启动同一个调用路径，只是固定解析名
         Tool::ThisPc
         | Tool::RecycleBin
         | Tool::Settings
@@ -151,7 +138,6 @@ pub(crate) fn run_system_tool(tool: icondock_core::model::SystemTool) -> Platfor
             let parsing = shell_parsing_name(tool);
             shell_execute(parsing, None)
         }
-        // 桌面会话与电源动作走专用 API，见 power 模块
         Tool::Lock => crate::power::lock_workstation(),
         Tool::Sleep => crate::power::suspend(false),
         Tool::Hibernate => crate::power::suspend(true),
@@ -164,7 +150,6 @@ pub(crate) fn run_system_tool(tool: icondock_core::model::SystemTool) -> Platfor
     }
 }
 
-/// shell 类系统工具的解析名。来自方案 4.6 的表与 W3/A4 探针的解析验证。
 fn shell_parsing_name(tool: icondock_core::model::SystemTool) -> &'static str {
     use icondock_core::model::SystemTool as Tool;
     match tool {
@@ -180,11 +165,9 @@ fn shell_parsing_name(tool: icondock_core::model::SystemTool) -> &'static str {
     }
 }
 
-/// 用 `ShellExecuteExW` 启动一个解析名。带 `FLAG_NO_UI`，失败转成结果错误。
 fn shell_execute(file: &str, params: Option<&str>) -> PlatformResult<()> {
     let file_h = HSTRING::from(file);
     let params_h = params.map(HSTRING::from);
-    // 安全性：指针字段指向上面仍存活的 HSTRING
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI,
@@ -196,7 +179,6 @@ fn shell_execute(file: &str, params: Option<&str>) -> PlatformResult<()> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // 安全性：sei 的内存布局正确，系统只读它的字段
     if unsafe { ShellExecuteExW(&mut sei) }.is_err() {
         let code = unsafe { windows::Win32::Foundation::GetLastError() };
         return Err(PlatformError::System(format!(
@@ -207,7 +189,6 @@ fn shell_execute(file: &str, params: Option<&str>) -> PlatformResult<()> {
     Ok(())
 }
 
-/// 当前进程的可执行文件完整路径（开机自启要写进注册表）。
 pub(crate) fn current_exe_path() -> PlatformResult<PathBuf> {
     std::env::current_exe().map_err(|e| PlatformError::System(format!("无法获取程序自身路径：{e}")))
 }

@@ -1,7 +1,6 @@
-//! 数据模型：布局（`docs/DESIGN.md` 6.2）、设置（4.11）与目标相关的通用方法。
+//! 数据模型：布局、设置、目标和配色表。
 //!
-//! 序列化形状以设计文档 6.2 节的 JSON 示例为准。已发布的字段形状不能改动，
-//! 否则老版本程序读不了新配置。
+//! 已发布的 JSON 字段形状不能随便改，否则老版本程序读不了用户已有的配置文件。
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -9,10 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// 条目指向的目标。四类可以启动的目标加系统工具，见方案 4.3 与 4.6。
-///
-/// 同一个目标可以被多个条目引用，所以重命名、自定义图标、是否提权这些显示设置
-/// 存在目标上，在所有分页一致。
+/// 一个可被加入分页的目标。显示设置存在目标上而不是分页条目上，所以多个分页引用同一目标时改名、换图标会一起生效。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Target {
@@ -20,8 +16,7 @@ pub enum Target {
     Lnk {
         path: String,
         display: Display,
-        /// 快捷方式解析出的真实目标绝对路径快照（含参数与工作目录）。
-        /// `.lnk` 还在时启动仍按 `.lnk` 走；`.lnk` 被删后才用它回退。
+        /// 提前存下的真实目标快照（含参数、工作目录）；平时启动仍走 `.lnk`，快捷方式被删后才用它兜底。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolved: Option<ResolvedShortcut>,
     },
@@ -37,8 +32,7 @@ pub enum Target {
     System { tool: SystemTool },
 }
 
-/// 快捷方式解析出的真实目标快照。`args` / `working_dir` 是快捷方式自带的启动参数与
-/// 起始位置，回退启动时作为 `Display` 覆盖的兜底。
+/// 快捷方式解析出的目标路径，以及快捷方式自带的参数和起始目录（`Display` 没填时的兜底）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ResolvedShortcut {
     pub path: String,
@@ -48,9 +42,7 @@ pub struct ResolvedShortcut {
     pub working_dir: Option<String>,
 }
 
-/// 目标的相等与哈希只看身份与显示设置，不看 `resolved` 快照：旧布局里没有快照的
-/// 快捷方式与刚扫描出来带快照的同一条目必须视为同一目标，否则会在应用库里重复、
-/// 失效表与图标缓存全部落空。
+/// 相等和哈希故意忽略 `resolved`：旧布局没存快照、刚扫描到的有快照，两者是同一目标；若当成两个会导致列表重复、图标缓存和失效表对不上。
 impl PartialEq for Target {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -143,7 +135,7 @@ impl Hash for Target {
     }
 }
 
-/// 对目标的显示设置。值为 `None` 的字段表示"用目标本身的默认值"。
+/// 用户的显示覆盖；字段为 `None` 表示用目标自己的默认值。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub struct Display {
     pub name: Option<String>,
@@ -154,7 +146,7 @@ pub struct Display {
     pub working_dir: Option<String>,
 }
 
-/// 系统工具分页里的十五项，见方案 4.6。
+/// 系统工具分页里的十五项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemTool {
@@ -176,7 +168,6 @@ pub enum SystemTool {
 }
 
 impl SystemTool {
-    /// 全部十五项，顺序与方案 4.6 的表格一致。
     pub const ALL: [SystemTool; 15] = [
         SystemTool::ThisPc,
         SystemTool::RecycleBin,
@@ -195,8 +186,7 @@ impl SystemTool {
         SystemTool::EmptyRecycleBin,
     ];
 
-    /// 是否默认勾选。方案 4.6 表里没标"可选"的九项默认启用，其余六项默认关。
-    /// 用排除法：将来新增的工具默认启用。
+    /// 默认勾选常用的九项；用排除法写，以后新增的工具默认启用。
     pub fn is_default_enabled(self) -> bool {
         !matches!(
             self,
@@ -209,8 +199,7 @@ impl SystemTool {
         )
     }
 
-    /// 执行前要不要程序自己弹确认框。关机、重启、注销要确认；
-    /// 清空回收站用的是系统自己的确认框，不算在内。
+    /// 执行前要不要程序自己弹确认框。关机、重启、注销必须由程序确认；清空回收站用 Windows 自带的确认框，这里不重复弹。
     pub fn needs_confirmation(self) -> bool {
         matches!(
             self,
@@ -218,8 +207,7 @@ impl SystemTool {
         )
     }
 
-    /// 是不是纯动作类工具：没有对应的 shell 对象，取不到系统图标，
-    /// 界面对这几类画矢量图标。与平台层图标提取返回空的那一组一致。
+    /// 纯动作工具在系统里没有对应图标对象，界面要画矢量图标；这份清单必须和平台层取不到图标的范围一致。
     pub fn is_action_only(self) -> bool {
         matches!(
             self,
@@ -232,7 +220,6 @@ impl SystemTool {
         )
     }
 
-    /// 界面上显示的中文名。
     pub fn display_name(self) -> &'static str {
         match self {
             SystemTool::ThisPc => "此电脑",
@@ -253,7 +240,7 @@ impl SystemTool {
         }
     }
 
-    /// 稳定的字符串键，与 serde 的 `snake_case` 名一致。导入匹配时用。
+    /// 与 serde 的 `snake_case` 名一致的稳定键。
     pub fn as_key(self) -> &'static str {
         match self {
             SystemTool::ThisPc => "this_pc",
@@ -276,7 +263,7 @@ impl SystemTool {
 }
 
 impl Target {
-    /// 该目标的显示设置。系统工具没有显示设置，返回 `None`。
+    /// 系统工具没有显示设置，返回 `None`。
     pub fn display(&self) -> Option<&Display> {
         match self {
             Target::Lnk { display, .. }
@@ -288,7 +275,6 @@ impl Target {
         }
     }
 
-    /// 可变的显示设置。系统工具没有显示设置，返回 `None`。
     pub fn display_mut(&mut self) -> Option<&mut Display> {
         match self {
             Target::Lnk { display, .. }
@@ -300,11 +286,7 @@ impl Target {
         }
     }
 
-    /// 不考虑用户显示覆盖时，目标自带的名称。
-    ///
-    /// 快捷方式与文件取路径末段（快捷方式再去掉 `.lnk`），商店应用取 `!` 后的应用段，
-    /// 网址取 URL 本身，系统工具取中文名。这些只是兜底，真实显示名以扫描名和
-    /// [`Target::display_name`] 为准。
+    /// 兜底默认名（用户没改名、也没扫描名时用）：路径末段、商店应用 `!` 后的名字、URL 或系统工具中文名。
     pub fn default_display_name(&self) -> String {
         match self {
             Target::Lnk { path, .. } => Path::new(path)
@@ -326,7 +308,7 @@ impl Target {
         }
     }
 
-    /// 最终显示名：用户的显示覆盖优先，其次扫描名，最后用目标自带的默认名。
+    /// 显示优先级：覆盖名 > 扫描名 > 默认名。
     pub fn display_name<'a>(&'a self, scanned: Option<&'a str>) -> String {
         if let Some(overridden) = self.display().and_then(|d| d.name.as_deref()) {
             return overridden.to_owned();
@@ -337,9 +319,7 @@ impl Target {
         }
     }
 
-    /// 目标的标识键。导入布局时靠它匹配当前机器的应用库：键相同就视为同一目标。
-    ///
-    /// Windows 路径不区分大小写，两种斜杠等价，所以路径先统一小写和分隔符再进键。
+    /// 判断「是不是同一个目标」的键。Windows 路径不分大小写、两种斜杠等价，所以先统一小写和分隔符。
     pub fn identity_key(&self) -> String {
         match self {
             Target::Lnk { path, .. } => format!("lnk\0{}", normalize_path(path)),
@@ -352,15 +332,12 @@ impl Target {
     }
 }
 
-/// Windows 路径的比较用键：小写，正斜杠统一成反斜杠。
 pub(crate) fn normalize_path(path: &str) -> String {
     path.trim().to_lowercase().replace('/', "\\")
 }
 
-/// 当前数据格式的最新版本。两个 JSON 文件共用一个版本号。
 pub const LATEST_SCHEMA_VERSION: u32 = 1;
 
-/// 一个分页。`entries` 只存条目 ID，条目本体在 [`Layout::entries`]。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: String,
@@ -368,13 +345,11 @@ pub struct Tab {
     pub entries: Vec<String>,
 }
 
-/// 一个条目：分页里指向某个目标的引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub target: String,
 }
 
-/// 面板的展示状态，存在布局文件里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Panel {
     pub tab_bar: TabBarPos,
@@ -390,7 +365,6 @@ impl Default for Panel {
     }
 }
 
-/// 标签栏的位置，见方案 4.2。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TabBarPos {
@@ -399,7 +373,6 @@ pub enum TabBarPos {
     Left,
 }
 
-/// 布局数据：分页、条目、目标与面板状态，对应 `layout.json`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
     pub schema_version: u32,
@@ -437,7 +410,7 @@ impl Layout {
         self.tabs.iter_mut().find(|tab| tab.id == tab_id)
     }
 
-    /// 所有分页里引用到的条目 ID。不在里面的条目是无人引用的孤儿。
+    /// 所有分页引用到的条目 ID，没进这个集合的就是孤儿条目。
     pub fn referenced_entry_ids(&self) -> HashSet<&str> {
         self.tabs
             .iter()
@@ -445,7 +418,6 @@ impl Layout {
             .collect()
     }
 
-    /// 被分页里的条目指向的目标 ID。悬空的条目（指向的目标不存在）不参与。
     pub fn referenced_target_ids(&self) -> HashSet<&str> {
         let referenced_entries = self.referenced_entry_ids();
         self.entries
@@ -455,18 +427,15 @@ impl Layout {
             .collect()
     }
 
-    /// 该目标有没有被任何分页里的条目引用。
     pub fn is_target_in_tabs(&self, target_id: &str) -> bool {
         self.referenced_target_ids().contains(target_id)
     }
 
-    /// 该目标是不是在应用库里被手动隐藏了。
     pub fn is_target_hidden(&self, target_id: &str) -> bool {
         self.hidden_targets.iter().any(|id| id == target_id)
     }
 }
 
-/// 全局热键的组合。`key` 是主键名，例如 `Space`、`A`、`F2`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hotkey {
     pub ctrl: bool,
@@ -489,7 +458,6 @@ impl Default for Hotkey {
 }
 
 impl Hotkey {
-    /// 给用户看的写法，例如 `Ctrl+Alt+Space`。
     pub fn to_display(&self) -> String {
         let mut parts: Vec<&str> = Vec::new();
         if self.ctrl {
@@ -509,7 +477,6 @@ impl Hotkey {
     }
 }
 
-/// 界面语言。默认跟随系统。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -519,7 +486,6 @@ pub enum Language {
     En,
 }
 
-/// 主题。默认跟随系统深浅色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
@@ -529,8 +495,7 @@ pub enum Theme {
     Dark,
 }
 
-/// 面板背景材质。`FollowSystem` 表示按系统版本自动选择（Win11 22621 及以上用
-/// Mica，其余不用系统背景），见方案 5。
+/// `FollowSystem` 只在 Windows 11 22621 及以上用 Mica，其余系统退回纯色背景（老系统没有 Mica）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Background {
@@ -541,7 +506,6 @@ pub enum Background {
     Solid,
 }
 
-/// 屏幕边缘热区的位置，见方案 4.1。默认顶边中央。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HotzonePosition {
@@ -554,15 +518,13 @@ pub enum HotzonePosition {
     TopRight,
     BottomLeft,
     BottomRight,
-    /// 关闭热区，只留热键与托盘
     Off,
 }
 
-/// 图标大小的固定四档（逻辑像素）。设置气泡只允许在这四档里选（2026-12-25 拍板）。
+/// 图标大小的固定四档（逻辑像素）。
 pub const ICON_SIZE_STEPS: [u32; 4] = [32, 48, 64, 96];
 
-/// 把任意输入收敛到最近的档位。设置里的 `icon_size` 是自由 `u32`，历史文件里
-/// 改坏过的值、界面外传入的值都由这里兜底落回合法档；取整时平手归较小的档。
+/// 手改配置文件可能写入任意整数，这里把它收敛到最近的合法档，距离相同时取较小的档。
 pub fn nearest_icon_size(value: i32) -> u32 {
     let value = value.max(0);
     ICON_SIZE_STEPS
@@ -572,10 +534,8 @@ pub fn nearest_icon_size(value: i32) -> u32 {
         .unwrap_or(64)
 }
 
-/// 配色家族（2026-12-25 拍板：单选全局方案）。settings 只存所选家族。
-/// 前四套是原创家族，各有亮暗两组，用哪组由 `theme` 三值（跟随系统/浅色/深色）决定；
-/// 后八套照搬 BairesDev AI Colors，各只有本色一组（见 [`SITE_TABLE`]）。
-/// 顺序即设置页色卡的顺序
+/// 配色家族，顺序就是设置页色卡顺序。前四套原创色分亮暗两组随主题切换；
+/// 后八套来自 BairesDev AI Colors，固定只有一套颜色（见 [`SITE_TABLE`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorFamily {
@@ -595,7 +555,6 @@ pub enum ColorFamily {
 }
 
 impl ColorFamily {
-    /// 全部家族，设置气泡色卡的顺序。
     pub const ALL: [ColorFamily; 12] = [
         ColorFamily::Blue,
         ColorFamily::Purple,
@@ -611,7 +570,6 @@ impl ColorFamily {
         ColorFamily::Lavender,
     ];
 
-    /// 家族显示名（色卡标签）。
     pub fn display_name(self) -> &'static str {
         match self {
             ColorFamily::Blue => "苹果蓝",
@@ -630,8 +588,7 @@ impl ColorFamily {
     }
 }
 
-/// 一套主题的全部 15 个颜色 token，`#RRGGBB`（不透明）或 `#RRGGBBAA` 字符串。
-/// 色值只在 [`THEME_TABLE`] 与 [`SITE_TABLE`] 里，换色值不碰界面文件
+/// 15 个颜色 token（`#RRGGBB` 或 `#RRGGBBAA`），色值只放在 [`THEME_TABLE`] 和 [`SITE_TABLE`] 两张表里。
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
     pub panel_bg: &'static str,
@@ -651,14 +608,8 @@ pub struct ThemeTokens {
     pub warning: &'static str,
 }
 
-/// 原创四家族 × 亮暗 = 8 组色值。
-///
-/// 前四家族是 2026-12-25 拍板的主题规格。蓝家族就是旧版苹果系的色值原样：老用户升级后
-/// 外观零变化。其余家族照规格换 accent/primary-bg 与中性色；语义色策略：danger 全家族
-/// 保持苹果红（红=危险的跨家族不变式），warning 仅强调色是橙/红的家族换苹果黄
-/// （避让同相的 accent）。
-///
-/// 原站精选的八套不在这张表里，见 [`SITE_TABLE`]
+/// 原创四家族各自的亮暗两组色值。蓝色保留旧版苹果蓝原值，老用户升级外观不变；
+/// danger 全用红，强调色本身是橙/红的家族 warning 改用黄，免得和强调色撞色。
 const THEME_TABLE: [((ColorFamily, bool), ThemeTokens); 8] = [
     (
         (ColorFamily::Blue, false),
@@ -822,8 +773,6 @@ const THEME_TABLE: [((ColorFamily, bool), ThemeTokens); 8] = [
     ),
 ];
 
-/// 按（配色家族, 亮暗）取一组 token。原创四套查 [`THEME_TABLE`]；原站八套查
-/// [`SITE_TABLE`]，只有本色一组，不看 `dark`。查不到（不可能的组合）时回蓝家族兜底。
 pub fn theme_tokens(family: ColorFamily, dark: bool) -> ThemeTokens {
     if let Some((_, site)) = site_palette(family) {
         return site_tokens(family, site);
@@ -841,21 +790,18 @@ pub fn theme_tokens(family: ColorFamily, dark: bool) -> ThemeTokens {
         })
 }
 
-/// 参考站（BairesDev AI Colors）的一套配色。原站每套只给五个裸色值、不分亮暗，
-/// 照原样保存（顺序同原站，色卡照此显示），再标出其中当强调色的那一个
+/// 参考站的一套五色配色（不分亮暗）。
 struct SitePalette {
     colors: [&'static str; 5],
-    /// 当强调色的那个色在 `colors` 里的下标：五个里压在底色上看得清的那个
+    /// 五个色里在底色上看得最清的那个，当强调色。
     accent: usize,
-    /// 强调色块上的字与记号（主按钮文字、勾选框勾号、开关圆点）：强调色偏亮时用深色
+    /// 压在强调色块上的文字和勾号颜色：强调色偏亮时用深色，否则用白色。
     on_primary: &'static str,
-    /// 本色的底是暗的。原站的八套只有本色一组，界面的亮暗细节由它定，不跟主题三值
     dark: bool,
 }
 
-/// 原站精选的八套，底色都是原站的第一个色，顺序同 [`ColorFamily::ALL`] 的后八项。
-/// 2026-12-27 用户要求完全照原站的色值：此前把每套稀释成"苹果灰白掺一点色调"的亮暗两组，
-/// 切换配色看不出变化（底色都是近白或近黑，只有强调色在变）
+/// 原站八套：底色逐字取 `colors[0]`，顺序同 [`ColorFamily::ALL`] 后八项。
+/// 色值必须原样照搬不许调成近白近灰，否则切配色时底色看着没变化。
 static SITE_TABLE: [(ColorFamily, SitePalette); 8] = [
     (
         ColorFamily::Sweden,
@@ -935,14 +881,12 @@ fn site_palette(family: ColorFamily) -> Option<&'static (ColorFamily, SitePalett
     SITE_TABLE.iter().find(|(found, _)| *found == family)
 }
 
-/// 原站给某套配色的五个色值（顺序同原站），设置页的色卡照它显示。
-/// 原创四套不是从原站来的，返回 `None`
+/// 原站五色的原始顺序（色卡直接用它），原创四套返回 `None`。
 pub fn source_colors(family: ColorFamily) -> Option<[&'static str; 5]> {
     site_palette(family).map(|(_, site)| site.colors)
 }
 
-/// 某套配色实际以亮还是暗的面貌出现：主题三值只对各有亮暗两组的原创四套生效，
-/// 原站八套固定是本色
+/// 主题深浅只对原创四套生效；原站八套用固定的 `site.dark`。
 pub fn resolves_dark(family: ColorFamily, theme_dark: bool) -> bool {
     match site_palette(family) {
         Some((_, site)) => site.dark,
@@ -950,12 +894,10 @@ pub fn resolves_dark(family: ColorFamily, theme_dark: bool) -> bool {
     }
 }
 
-/// 原站的一套落成 15 个 token：三个底色与强调色逐字取原站色值。原站不给文字色
-/// （它自己的预览也用近黑近白），文字、叠加层与语义色按本色亮暗取全局的中性两套
+/// 原站只给底色和强调色，文字、叠加层和语义色按亮暗配全局那套中性色。
 const fn site_tokens(family: ColorFamily, site: &SitePalette) -> ThemeTokens {
     let background = site.colors[0];
     let accent = site.colors[site.accent];
-    // warning 仅强调色是橙/红的家族换苹果黄（避让同相的 accent），与原创四套同一策略
     let warm = matches!(
         family,
         ColorFamily::Autumn | ColorFamily::Cyberpunk | ColorFamily::HackerNews
@@ -1011,47 +953,35 @@ const fn site_tokens(family: ColorFamily, site: &SitePalette) -> ThemeTokens {
     }
 }
 
-/// 设置数据，对应 `settings.json`。默认值全部来自方案 4.11、4.6 与任务拍板项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub schema_version: u32,
     pub language: Language,
     pub theme: Theme,
-    /// 配色家族：蓝/紫/绿/橙。用亮变体还是暗变体由 `theme` 决定。
-    /// 必须带 default：旧 settings.json 没有这个字段，缺了它 serde 直接拒绝会把
-    /// 整个文件回默认（storage.rs 对缺字段的处理），加了 default 才是无损兼容
+    // 新增字段必须带 serde 默认值：缺一个字段就会导致整个 settings.json 解析失败、被备份重置
     #[serde(default)]
     pub color_family: ColorFamily,
-    /// 图标档位，逻辑像素
     pub icon_size: u32,
     pub tab_bar: TabBarPos,
     pub background: Background,
     pub hotzone: HotzonePosition,
-    /// 鼠标在热区停留多少毫秒触发
     pub hotzone_dwell_ms: u64,
     pub hotkey: Hotkey,
-    /// 前台是全屏程序时热键是否照常响应
     pub hotkey_in_fullscreen: bool,
-    /// 热区是否只放在主屏
     pub hotzone_primary_only: bool,
-    /// 全屏例外名单：这些前台进程即使全屏也不暂停热区与热键
     pub fullscreen_exclusions: Vec<String>,
     pub autostart: bool,
-    /// 是否在通知区域显示托盘图标。必须带默认值而且默认是开：0.1.1 及更早的
-    /// settings.json 没有这个字段，那时托盘图标总是显示的
+    // 0.1.1 及更早的配置没有这个字段且当时托盘总是显示的，缺字段时必须按 true 处理
     #[serde(default = "tray_icon_by_default")]
     pub tray_icon: bool,
     pub auto_update: bool,
-    /// 退出时是否恢复桌面图标（开关本身是"隐藏桌面图标"）
     pub hide_desktop_icons: bool,
-    /// 应用库的过滤规则（卸载、帮助、许可证等关键词）是否启用
     pub library_filter_enabled: bool,
-    /// 系统工具分页里勾选的工具
     #[serde(deserialize_with = "deserialize_enabled_tools")]
     pub enabled_tools: Vec<SystemTool>,
 }
 
-/// 手改的 settings.json 可能带重复工具：按首次出现顺序去重，保住「列表即显示顺序且无重复」不变量。
+/// 用户手改配置可能写重复工具，读入时按首次出现的顺序去重。
 fn deserialize_enabled_tools<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<SystemTool>, D::Error> {
@@ -1090,31 +1020,24 @@ impl Default for Settings {
     }
 }
 
-/// `Settings::tray_icon` 在文件里缺这个字段时的取值。
 fn tray_icon_by_default() -> bool {
     true
 }
 
 impl Settings {
-    /// 把设置里的面板项同步进布局的 `panel`。这两个文件各存一份同样的信息，
-    /// 以设置为准，保存布局前由应用层调用此方法保持一致。
+    /// `tab_bar` 和 `icon_size` 在设置和布局里各存了一份，保存布局前以设置为准同步过去。
     pub fn sync_panel(&self, panel: &mut Panel) {
         panel.tab_bar = self.tab_bar;
         panel.icon_size = self.icon_size;
     }
 
-    /// 某项系统工具是否勾选。
     pub fn is_tool_enabled(&self, tool: SystemTool) -> bool {
         self.enabled_tools.contains(&tool)
     }
 
-    /// 勾选或取消一项系统工具。`enabled_tools` 向量本身就是系统工具分页里
-    /// 从左到右、从上到下的显示顺序：新勾选的工具追加到末尾，取消勾选移除后
-    /// 其余工具的相对顺序不动。
-    /// 0.1.1 及更早保存的列表是枚举顺序的子集，原样显示即为兼容。
+    /// `enabled_tools` 就是分页的显示顺序：新勾选的放末尾，取消后其余顺序不变。
     pub fn set_tool_enabled(&mut self, tool: SystemTool, enabled: bool) {
         if enabled {
-            // 已启用时不动，避免重复项
             if !self.enabled_tools.contains(&tool) {
                 self.enabled_tools.push(tool);
             }
@@ -1123,11 +1046,7 @@ impl Settings {
         }
     }
 
-    /// 拖动排序：把一项已勾选的工具移到 `to_index`。语义与
-    /// [`icondock_core::layout_ops::move_entry`](crate::layout_ops::move_entry) 完全相同：
-    /// 先把该项从向量里移除，再 `insert(min(to_index, 移除后的长度))`，越界贴着末尾。
-    /// 工具没勾选时什么都不做返回 `false`；顺序没变（落回原位）也返回 `false`，
-    /// 变了返回 `true`（调用方只在 `true` 时保存设置）。
+    /// 移动已勾选工具的位置，越界贴末尾。只有顺序真的变了才返回 `true`，调用方据此决定要不要保存设置。
     pub fn move_tool(&mut self, tool: SystemTool, to_index: usize) -> bool {
         if !self.enabled_tools.contains(&tool) {
             return false;
@@ -1141,12 +1060,7 @@ impl Settings {
     }
 }
 
-/// 短 ID 生成器，产生 `t-1a2b`、`e-0034`、`tab-9f00` 这样的 ID。
-///
-/// - 短：4 位十六进制，加上前缀一共 6 个字符，JSON 里不占地方。
-/// - 同一次操作内不冲突：计数器递增，生成后还能用 `is_taken` 查重，撞了就继续找。
-/// - 稳定：前缀固定、形状固定；种子取进程启动时刻，跨运行基本不与旧数据重复，
-///   万一撞上由 `is_taken` 兜底。不追求加密随机。
+/// 生成 `t-1a2b` 这类短 ID：4 位十六进制加前缀；种子加递增计数器，撞号靠 `is_taken` 跳过。
 #[derive(Debug, Clone)]
 pub struct IdGenerator {
     seed: u16,
@@ -1154,7 +1068,6 @@ pub struct IdGenerator {
 }
 
 impl IdGenerator {
-    /// 用当前时刻做种子的生成器。
     pub fn new() -> Self {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1163,16 +1076,13 @@ impl IdGenerator {
         Self::with_seed(nanos as u16)
     }
 
-    /// 指定种子的生成器，测试里用它得到确定结果。
     pub fn with_seed(seed: u16) -> Self {
         Self { seed, counter: 0 }
     }
 
-    /// 生成下一个 ID。`is_taken` 返回 true 表示这个 ID 已经被占用，继续找下一个。
     pub fn next_id(&mut self, prefix: &str, is_taken: impl Fn(&str) -> bool) -> String {
         loop {
             self.counter = self.counter.wrapping_add(1);
-            // 低 16 位构成 4 位十六进制；计数器是 32 位，走完整个 16 位空间才会绕圈
             let value = u32::from(self.seed).wrapping_add(self.counter) as u16;
             let id = format!("{prefix}-{value:04x}");
             if !is_taken(&id) {
@@ -1192,7 +1102,7 @@ impl Default for IdGenerator {
 mod tests {
     use super::*;
 
-    /// 设计文档 6.2 的 JSON 示例，原样照抄，形状不能变。
+    // 已发布的 JSON 样例：字段形状一旦变了老配置就读不回来
     const SAMPLE: &str = r#"{
       "schema_version": 1,
       "tabs": [
@@ -1229,7 +1139,6 @@ mod tests {
         assert_eq!(layout.tabs[0].entries, vec!["e-001", "e-002"]);
         assert_eq!(layout.entries["e-001"].target, "t-9c1d");
         assert_eq!(layout.targets.len(), 4);
-        // display 两种写法（显式 null 与 {}）都应得到全默认
         assert_eq!(
             layout.targets["t-4b2e"],
             Target::Appx {
@@ -1252,7 +1161,6 @@ mod tests {
             }
         );
 
-        // 往返：序列化后再读回应当相等
         let json = serde_json::to_string(&layout).expect("序列化不应失败");
         let again: Layout = serde_json::from_str(&json).expect("往返应当能解析");
         assert_eq!(again, layout);
@@ -1280,14 +1188,12 @@ mod tests {
                 target: "t-1".to_owned(),
             },
         );
-        // 悬空条目：不在任何分页里
         layout.entries.insert(
             "e-orphan".to_owned(),
             Entry {
                 target: "t-2".to_owned(),
             },
         );
-        // 分页里的悬空条目：指向不存在的目标
         layout.tabs.push(Tab {
             id: "tab-1".to_owned(),
             name: "a".to_owned(),
@@ -1346,7 +1252,6 @@ mod tests {
         assert!(settings.auto_update, "自动更新默认开");
         assert!(!settings.hide_desktop_icons, "隐藏桌面图标默认关");
         assert!(settings.library_filter_enabled, "过滤规则默认开");
-        // 默认启用九项：4.6 里没标"可选"的
         let enabled: Vec<SystemTool> = SystemTool::ALL
             .iter()
             .copied()
@@ -1361,7 +1266,6 @@ mod tests {
         assert_eq!(enabled, expected);
     }
 
-    /// 默认勾选的九项按序逗号拼接，便于把顺序断言写成一行字符串
     const BASE9_KEYS: &str = concat!(
         "this_pc,recycle_bin,settings,control_panel,task_manager,",
         "lock,sleep,shutdown,reboot"
@@ -1382,17 +1286,14 @@ mod tests {
         assert!(!settings.is_tool_enabled(SystemTool::Logoff));
         settings.set_tool_enabled(SystemTool::Logoff, true);
         assert!(settings.is_tool_enabled(SystemTool::Logoff));
-        // 新勾选的工具追加到末尾：enabled_tools 就是分页里的显示顺序
         assert_eq!(tool_keys(&settings), format!("{BASE9_KEYS},logoff"));
 
-        // 再启用一项 ALL 里排在更前面的工具：仍然追加到末尾
         settings.set_tool_enabled(SystemTool::Hibernate, true);
         assert_eq!(
             tool_keys(&settings),
             format!("{BASE9_KEYS},logoff,hibernate")
         );
 
-        // 重复启用不产生重复项
         settings.set_tool_enabled(SystemTool::Logoff, true);
         assert_eq!(
             settings
@@ -1403,14 +1304,12 @@ mod tests {
             1
         );
 
-        // 取消勾选：其余工具的相对顺序不动；取消本来就没启用的也不出错
         settings.set_tool_enabled(SystemTool::Logoff, false);
         settings.set_tool_enabled(SystemTool::Hibernate, false);
         assert_eq!(tool_keys(&settings), BASE9_KEYS);
         settings.set_tool_enabled(SystemTool::Run, false);
         assert!(!settings.is_tool_enabled(SystemTool::Run));
 
-        // 取消中间一项再勾回来：追加到末尾；再勾最前面的项仍追加到末尾
         let mut reenable = Settings::default();
         reenable.set_tool_enabled(SystemTool::TaskManager, false);
         assert!(!reenable.is_tool_enabled(SystemTool::TaskManager));
@@ -1449,7 +1348,6 @@ mod tests {
             SystemTool::Shutdown,
             SystemTool::Reboot,
         ];
-        // (名称, 初始顺序, 移动工具, 目标下标, 期望返回值, 期望顺序)
         let cases = [
             (
                 "向前移",
@@ -1498,7 +1396,6 @@ mod tests {
             assert_eq!(tool_keys(&settings), expected, "{name} 顺序");
         }
 
-        // 只有一项时怎么移都不变
         let mut settings = with_order(&[SystemTool::ThisPc]);
         assert!(!settings.move_tool(SystemTool::ThisPc, 0));
         assert!(!settings.move_tool(SystemTool::ThisPc, 5));
@@ -1508,7 +1405,6 @@ mod tests {
     #[test]
     fn settings_round_trip_keeps_tool_order() {
         let mut settings = Settings::default();
-        // 拖出一个与枚举顺序不同的顺序：reboot 挪到最前、task_manager 挪到末尾
         assert!(settings.move_tool(SystemTool::Reboot, 0));
         assert!(settings.move_tool(SystemTool::TaskManager, 99));
         let json = serde_json::to_string(&settings).expect("序列化不应失败");
@@ -1530,11 +1426,9 @@ mod tests {
         let canonical = lnk(r"C:\Users\Me\App.lnk").identity_key();
         assert_eq!(lnk(r"c:/users/me/app.lnk").identity_key(), canonical);
         assert_eq!(lnk(r"  C:\Users\Me\App.lnk ").identity_key(), canonical);
-        // 键里要有规范化之后的路径本身，所以路径不同的两个快捷方式不是同一个目标
         assert_eq!(canonical, "lnk\0c:\\users\\me\\app.lnk");
         assert_ne!(lnk(r"C:\Users\Me\Other.lnk").identity_key(), canonical);
 
-        // 路径相同但类型不同，不是同一个目标；文件与文件夹的键同样带着规范化的路径
         let file = Target::File {
             path: r"C:\Users\Me\App.lnk".to_owned(),
             display: Display::default(),
@@ -1738,7 +1632,6 @@ mod tests {
         };
         assert_eq!(appx_a.identity_key(), appx_b.identity_key());
 
-        // 不同类别的键不能撞
         let keys: HashSet<String> = [
             a.identity_key(),
             appx_a.identity_key(),
@@ -1767,7 +1660,6 @@ mod tests {
         assert_eq!(keys.len(), 6);
     }
 
-    /// 固定种子的 xorshift64*（种子非 0），属性测试不引依赖用。
     struct XorShift(u64);
 
     impl XorShift {
@@ -1789,7 +1681,6 @@ mod tests {
                 .map(|_| (b'a' + (rng.next() % 26) as u8) as char)
                 .collect()
         };
-        // 随机路径：盘符 + 2~4 个随机小写段，末段带索引保证不同路径归一后仍不同
         let make_path = |rng: &mut XorShift, index: usize| -> String {
             let mut path = String::from("c:");
             let segment_count = 2 + rng.next() % 3;
@@ -1811,7 +1702,6 @@ mod tests {
         for index in 0..200 {
             let path = make_path(&mut rng, index);
             let canonical = lnk(&path).identity_key();
-            // 同一路径的拼写变体：大写、正斜杠、首尾空白、三者组合，键必须相同
             assert_eq!(
                 lnk(&path.to_uppercase()).identity_key(),
                 canonical,
@@ -1829,14 +1719,12 @@ mod tests {
             );
             let combined = format!("\t{}", path.replace('\\', "/").to_uppercase());
             assert_eq!(lnk(&combined).identity_key(), canonical, "{path}");
-            // 不同路径（末段索引不同，归一后不同）的键必须不同
             assert!(
                 keys.insert(canonical.clone()),
                 "第 {index} 条路径的键与其他路径重复：{canonical}"
             );
         }
 
-        // 同一字符串走六种类型：键两两不同
         let same = "c:\\Tools\\App";
         let six = HashSet::from([
             lnk(same).identity_key(),
@@ -1876,11 +1764,9 @@ mod tests {
         assert_eq!(first, "t-1235");
         assert_eq!(second, "t-1236");
 
-        // 不同前缀互不影响
         let entry = gen.next_id("e", |_| false);
         assert_eq!(entry, "e-1237");
 
-        // 大量生成不重复
         let mut seen = HashSet::new();
         for _ in 0..1000 {
             let id = gen.next_id("x", |id| seen.contains(id));
@@ -1903,7 +1789,6 @@ mod tests {
     #[test]
     fn icon_size_steps_are_the_agreed_four() {
         assert_eq!(ICON_SIZE_STEPS, [32, 48, 64, 96]);
-        // 默认档在档位表里
         assert!(ICON_SIZE_STEPS.contains(&Settings::default().icon_size));
     }
 
@@ -1912,19 +1797,16 @@ mod tests {
         for step in ICON_SIZE_STEPS {
             assert_eq!(nearest_icon_size(step as i32), step, "合法档原样返回");
         }
-        // 靠哪档归哪档，平手归小档（40 距 32 与 48 相等；80 距 64 与 96 相等）
         assert_eq!(nearest_icon_size(40), 32);
         assert_eq!(nearest_icon_size(60), 64);
         assert_eq!(nearest_icon_size(80), 64, "平手归先出现的较小档");
         assert_eq!(nearest_icon_size(90), 96);
-        // 越界贴边，非法回最小档
         assert_eq!(nearest_icon_size(0), 32);
         assert_eq!(nearest_icon_size(-64), 32);
         assert_eq!(nearest_icon_size(10_000), 96);
     }
 
-    /// 按规格独立计算最近档（不调用被测函数）：输入先钳到非负，再取距离最小的档，
-    /// 平手归先出现的较小档（严格小于才更新）。
+    // 独立写一份最近档算法做对照，不能调用被测函数自己验自己
     fn expected_nearest(value: i32) -> u32 {
         let v = value.max(0) as u32;
         let mut best = ICON_SIZE_STEPS[0];
@@ -1938,7 +1820,6 @@ mod tests {
 
     #[test]
     fn nearest_icon_size_property_always_lands_on_the_closest_step() {
-        // 边界值：档位两侧、零点、i32 两端
         let mut cases: Vec<i32> = vec![
             i32::MIN,
             i32::MIN + 1,
@@ -1964,7 +1845,6 @@ mod tests {
             10_000,
             i32::MAX,
         ];
-        // 固定种子的 10000 个随机值：手写 xorshift64*，不引依赖（种子非 0）
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move || {
             state ^= state >> 12;
@@ -1993,8 +1873,7 @@ mod tests {
 
     #[test]
     fn color_family_defaults_to_blue_when_the_field_is_missing() {
-        // 旧 settings.json 没有 color_family 字段：serde 的 default 让它落蓝家族，
-        // 而不是整文件解析失败触发 .bak 备份加回默认（storage.rs 的缺字段处理）
+        // 老配置缺 color_family 时靠 default 落蓝家族，而不是整份配置解析失败被重置
         let mut value = serde_json::to_value(Settings::default()).expect("序列化不应失败");
         value
             .as_object_mut()
@@ -2002,7 +1881,6 @@ mod tests {
             .remove("color_family");
         let settings: Settings = serde_json::from_value(value).expect("缺 color_family 也能解析");
         assert_eq!(settings.color_family, ColorFamily::Blue);
-        // snake_case 往返
         assert_eq!(
             serde_json::to_string(&ColorFamily::Purple).unwrap(),
             "\"purple\""
@@ -2011,8 +1889,7 @@ mod tests {
 
     #[test]
     fn tray_icon_is_shown_by_default_and_when_the_field_is_missing() {
-        // 0.1.1 及更早的 settings.json 没有 tray_icon 字段：缺了它按"显示"处理，
-        // 老用户升级后托盘图标不会凭空消失，其余设置也不受影响
+        // 老配置没有 tray_icon 字段时按显示处理，升级后托盘图标不能凭空消失
         let defaults = Settings::default();
         assert!(defaults.tray_icon, "默认显示托盘图标");
         let mut value = serde_json::to_value(&defaults).expect("序列化不应失败");
@@ -2023,7 +1900,6 @@ mod tests {
         let settings: Settings = serde_json::from_value(value).expect("缺 tray_icon 也能解析");
         assert!(settings.tray_icon, "缺字段时应当按显示处理");
         assert_eq!(settings, defaults, "缺字段时其余设置不变");
-        // 关掉之后能原样存取
         let mut hidden = defaults;
         hidden.tray_icon = false;
         let text = serde_json::to_string(&hidden).expect("序列化不应失败");
@@ -2034,9 +1910,7 @@ mod tests {
 
     #[test]
     fn theme_tables_cover_every_family_exactly_once() {
-        // 直接看表本身：theme_tokens 查不到键会静默回蓝家族，从它取值的测试
-        // 探不出"表漏一套"。原创四套在 THEME_TABLE 里各要亮暗两组（用 "家族-亮暗"
-        // 字符串做键，ColorFamily 自身没有 Hash），原站八套在 SITE_TABLE 里各只占一项
+        // theme_tokens 查不到会悄悄回蓝家族，所以这里直接查两张原表，才能抓到漏配的家族
         let mut seen = HashSet::<String>::new();
         for (key, _) in THEME_TABLE.iter() {
             let label = format!("{:?}-{}", key.0, key.1);
@@ -2099,7 +1973,7 @@ mod tests {
 
     #[test]
     fn blue_family_keeps_the_previous_builtin_colors() {
-        // 蓝家族 = 旧版内置色值原样，这是"老用户升级外观零变化"的锚点
+        // 蓝家族是旧版默认外观的锚点，色值一个都不能变
         let light = theme_tokens(ColorFamily::Blue, false);
         assert_eq!(light.panel_bg, "#f5f5f7");
         assert_eq!(light.window_bg, "#ffffff");
@@ -2116,7 +1990,6 @@ mod tests {
 
     #[test]
     fn semantic_colors_follow_the_agreed_strategy() {
-        // 语义色按这套配色实际的亮暗取值：主题三值只管得了原创四套
         fn expect(
             family: ColorFamily,
             dark: bool,
@@ -2129,7 +2002,6 @@ mod tests {
                 light
             }
         }
-        // danger 跨家族恒为苹果红（红=危险的不变式）
         for family in ColorFamily::ALL {
             for dark in [false, true] {
                 assert_eq!(
@@ -2139,7 +2011,6 @@ mod tests {
                 );
             }
         }
-        // warning 仅强调色是橙/红的家族换苹果黄（避让同相的 accent），其余保持苹果橙
         for (families, light, night) in [
             (
                 vec![
@@ -2178,7 +2049,6 @@ mod tests {
         }
     }
 
-    /// WCAG 相对亮度。
     fn relative_luminance(hex: &str) -> f64 {
         let body = &hex[1..7];
         let channel = |i: usize| {
@@ -2206,14 +2076,9 @@ mod tests {
 
     #[test]
     fn every_family_is_readable_in_both_variants() {
-        // 文字、次要文字、强调色压在窗口底上都要看得清，主按钮上的字也要看得清。
-        // 门槛取 3.9：全部家族里最低的是紫丁香亮变体的强调色 #af52de（苹果系统紫，3.96），
-        // 它是 2026-12-25 定下并已发布的值，不为了过测试改动它。主文字 7.0。
-        // 唯一例外是青碧，见循环里
+        // 对比度下限 3.9 对齐已发布的苹果系统紫（3.96），不为凑整数改已发布颜色；主文字要 7.0
         for family in ColorFamily::ALL {
-            // 青碧是原站的色值：五个色里最深的 #408d86 压在浅青底上也只有 3.38。不为过线
-            // 改原站的色；强调色只画开关、按钮底、勾选框与图标这类实心色块，
-            // WCAG 对非文字用途的线是 3.0
+            // 青碧原站最深色对比度只有 3.38，但强调色只画开关和实心色块（WCAG 非文字线 3.0），不为过测试改原站色
             let accent_floor = if family == ColorFamily::Turquoise {
                 3.3
             } else {
@@ -2247,8 +2112,7 @@ mod tests {
         }
     }
 
-    /// 参考站（BairesDev AI Colors）给精选八套的五个色值，照原站顺序。它是下面几条测试的
-    /// 钉子：表里的色值必须逐字等于这里，防止哪次"调一下"又把原站的色稀释掉
+    /// 钉死原站五色原值：防止有人手滑调色把原站色冲淡。
     const SITE_COLORS: [(ColorFamily, [&str; 5]); 8] = [
         (
             ColorFamily::Sweden,
@@ -2286,8 +2150,7 @@ mod tests {
 
     #[test]
     fn site_families_show_the_site_colors_verbatim() {
-        // 参考站每套只有一个样子（一个底色加四个色），不分亮暗。底色逐字用原站的第一个色，
-        // 强调色逐字用原站五个色之一；主题三值不为它们另造一个变体，亮暗两项是同一组
+        // 原站八套不分亮暗：底色和强调色逐字取原站色，传 true/false 得到同一组 token
         for (family, colors) in SITE_COLORS {
             let light = theme_tokens(family, false);
             let dark = theme_tokens(family, true);
@@ -2336,7 +2199,6 @@ mod tests {
             assert!(!resolves_dark(family, false), "{family:?}");
             assert!(resolves_dark(family, true), "{family:?}");
         }
-        // 原站八套固定是本色：北欧蓝、海军粉、青碧、秋赭是亮底，其余四套是暗底
         for family in [
             ColorFamily::Sweden,
             ColorFamily::NavyBlush,

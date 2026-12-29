@@ -1,18 +1,16 @@
-//! 面板位置与尺寸的换算与记忆。全部是纯函数，不碰窗口，方便单元测试。
+//! 面板位置与尺寸的换算与记忆（纯函数，不碰窗口）。
 //!
-//! 记忆方式是"所在显示器加相对坐标"（方案 4.1）：锚定显示器物理矩形，
-//! 记面板左上角相对显示器宽高的比例。显示器移除或分辨率变化导致面板放不下时回到居中。
+//! 记忆方式是"所在显示器矩形 + 左上角相对比例"：换显示器、改分辨率或面板放不下时回到居中。
 
 use std::path::{Path, PathBuf};
 
 use icondock_core::platform::{Monitor, Point, Rect};
 
-/// 首次显示的默认逻辑尺寸（方案 4.1：居中 720×520）
+/// 首次显示的默认尺寸（逻辑像素）
 pub const DEFAULT_LOGICAL_SIZE: LogicalSize = LogicalSize::new(720.0, 520.0);
-/// 可拖动缩放的最小逻辑尺寸（方案 4.1：480×360）
+/// 缩放允许的最小尺寸（逻辑像素）
 pub const MIN_LOGICAL_SIZE: LogicalSize = LogicalSize::new(480.0, 360.0);
 
-/// 面板的逻辑尺寸。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogicalSize {
     pub width: f64,
@@ -25,20 +23,18 @@ impl LogicalSize {
     }
 }
 
-/// 一份面板几何记忆。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelGeometry {
-    /// 记忆锚定的显示器物理矩形。对不上号（换了显示器或改了分辨率布局）时整条作废。
+    /// 记忆锚定的显示器物理矩形；换了显示器或改了布局对不上时作废
     pub monitor_bounds: Rect,
-    /// 面板左上角相对显示器宽高的比例，0.0 到 1.0。
+    /// 左上角相对显示器宽、高的比例（0.0 到 1.0）
     pub rel_x: f64,
     pub rel_y: f64,
-    /// 面板逻辑尺寸。
     pub width: f64,
     pub height: f64,
 }
 
-/// 把逻辑尺寸压到不小于最小尺寸；非法值（NaN 等）回退到默认尺寸。
+/// 尺寸压到不小于最小值；NaN、无穷等非法值回退到默认尺寸。
 pub fn clamp_logical_size(size: LogicalSize) -> LogicalSize {
     let width = if size.width.is_finite() {
         size.width.max(MIN_LOGICAL_SIZE.width)
@@ -53,7 +49,7 @@ pub fn clamp_logical_size(size: LogicalSize) -> LogicalSize {
     LogicalSize { width, height }
 }
 
-/// 计算面板在该显示器上的左上角物理位置：有可用的记忆就用记忆，否则居中。
+/// 面板左上角物理位置：有放得下的有效记忆用记忆，否则居中。
 pub fn placement(
     monitor: &Monitor,
     remembered: Option<&PanelGeometry>,
@@ -85,14 +81,14 @@ pub fn placement(
         }
     }
 
-    // 居中。面板比屏幕还大时（极端的分辨率变化）贴着显示器左上角
+    // 居中兜底；面板比屏幕还大时贴左上角（max(0)），避免往屏幕外偏出负坐标
     Point {
         x: monitor.bounds.x + (monitor.bounds.width - phys_w).max(0) / 2,
         y: monitor.bounds.y + (monitor.bounds.height - phys_h).max(0) / 2,
     }
 }
 
-/// 从当前的物理位置与尺寸反推一份记忆。`scale` 是面板窗口当时的缩放系数。
+/// 根据当前物理位置和尺寸生成一份记忆；`scale` 是窗口当时的缩放系数。
 pub fn remember(monitor: &Monitor, position: Point, size: (i32, i32), scale: f64) -> PanelGeometry {
     let scale = effective_scale(scale);
     let rel_x = if monitor.bounds.width > 0 {
@@ -114,7 +110,7 @@ pub fn remember(monitor: &Monitor, position: Point, size: (i32, i32), scale: f64
     }
 }
 
-/// 找覆盖 `point` 的显示器；鼠标位置拿不到或在所有显示器之外时回主屏。
+/// 找包含 `point` 的显示器；鼠标位置拿不到或不在任何显示器内时回主屏。
 pub fn monitor_for_point(monitors: &[Monitor], point: Option<Point>) -> Option<&Monitor> {
     if monitors.is_empty() {
         return None;
@@ -131,7 +127,7 @@ pub fn monitor_for_point(monitors: &[Monitor], point: Option<Point>) -> Option<&
     monitors.iter().find(|monitor| monitor.is_primary)
 }
 
-/// 显示器/窗口的缩放系数兜底：非法值按 100% 处理。
+/// 缩放系数兜底：零、负数、NaN、无穷一律按 1.0（100%）处理。
 pub(crate) fn effective_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 {
         scale
@@ -140,13 +136,11 @@ pub(crate) fn effective_scale(scale: f64) -> f64 {
     }
 }
 
-/// 逻辑尺寸乘缩放，四舍五入成物理像素。落位（[`placement`]）与
-/// `panel::show` 下发窗口尺寸共用这一条换算，两边不会差出一个 round。
+/// 逻辑像素四舍五入转物理像素。落位和 `panel::show` 设尺寸共用这条换算，两边不会差一个舍入。
 pub(crate) fn physical_pixels(logical: f64, scale: f64) -> f64 {
     (logical * scale).round()
 }
 
-/// `inner` 是否完整落在 `bounds` 里（允许贴边）。
 fn fits_in(inner: &Rect, bounds: &Rect) -> bool {
     inner.x >= bounds.x
         && inner.y >= bounds.y
@@ -161,18 +155,14 @@ fn rect_contains(rect: &Rect, point: Point) -> bool {
         && point.y < rect.y + rect.height
 }
 
-/// 几何记忆的存取抽象。集成时若决定并入 `settings.json`，换一个实现即可。
 pub trait GeometryStore {
     /// 没有记忆或记忆损坏时返回 `None`。
     fn load(&self) -> Option<PanelGeometry>;
     fn save(&self, geometry: &PanelGeometry);
 }
 
-/// 写到 `<config>/panel-geometry.json` 的实现。
-///
-/// 这里是有意的手写编解码：容错语义要精确控制（缺字段、坏数字一律当作没有记忆，
-/// 方案 4.12 的"解析失败恢复默认"），格式也只有自产自销这一家。换 serde_json
-/// 试过一轮：等价对齐后行数反而更多、容错比手写更严（见 slice-5 报告的任务 4），所以不换。
+/// 写到 `<config>/panel-geometry.json`。手写编解码是为了严格控制容错：
+/// 缺字段、坏数字一律当作没有记忆，格式也只有自己读写这一种。
 #[derive(Debug, Clone)]
 pub struct JsonGeometryStore {
     path: PathBuf,
@@ -185,7 +175,6 @@ impl JsonGeometryStore {
         }
     }
 
-    /// 测试用：指定文件路径。
     #[cfg(test)]
     fn with_path(path: PathBuf) -> Self {
         Self { path }
@@ -199,7 +188,7 @@ impl GeometryStore for JsonGeometryStore {
     }
 
     fn save(&self, geometry: &PanelGeometry) {
-        // 先写临时文件再改名（方案 4.12）：写一半断电不会损坏正式文件
+        // 先写临时文件再改名：避免写一半中断把正式配置文件写坏
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -315,8 +304,6 @@ mod tests {
 
     #[test]
     fn effective_scale_falls_back_to_one_on_invalid_values() {
-        // 正常值原样返回，零、负数、NaN、正负无穷一律按 100% 处理。
-        // panel_shown 的窗口缩放读数也走这条兜底（f32 转 f64 后判断，结果一致）
         assert_eq!(effective_scale(1.5), 1.5);
         assert_eq!(effective_scale(0.0), 1.0);
         assert_eq!(effective_scale(-1.25), 1.0);
@@ -338,7 +325,6 @@ mod tests {
         let wide = monitor(0, 0, 2560, 1440, 1.0, true);
         let left = monitor(-1920, 0, 1920, 1080, 1.0, false);
         let scaled = monitor(0, 0, 2880, 1620, 1.5, true);
-        // (名称, 显示器, 记忆位置, 期望坐标, 是否额外断言负 x)
         let cases = [
             ("首次居中", primary, None, Point { x: 600, y: 280 }, false),
             (
@@ -397,11 +383,9 @@ mod tests {
         let mon = primary_1080p();
         let dragged = Point { x: 300, y: 90 };
         let memory = remember(&mon, dragged, (1440, 900), 2.0);
-        // 物理尺寸 1440x900 在 2.0 缩放下是 720x450 逻辑，不小于最小值
         assert_eq!(memory.width, 720.0);
         assert_eq!(memory.height, 450.0);
         assert_eq!(memory.monitor_bounds, mon.bounds);
-        // 放回去应该回到拖动后的位置
         let position = placement(
             &mon,
             Some(&memory),
@@ -424,26 +408,23 @@ mod tests {
         let right = monitor(0, 0, 1920, 1080, 1.0, true);
         let monitors = [left, right];
 
-        // 副屏内的点
         assert_eq!(
             monitor_for_point(&monitors, Some(Point { x: -1000, y: 500 })).map(|m| m.bounds),
             Some(left.bounds)
         );
-        // 屏幕缝隙（所有显示器之外）回主屏
+        // 点落在所有显示器之外的缝隙里时回主屏
         assert_eq!(
             monitor_for_point(&monitors, Some(Point { x: 5000, y: 500 })).map(|m| m.bounds),
             Some(right.bounds)
         );
-        // 鼠标位置拿不到也回主屏
         assert_eq!(
             monitor_for_point(&monitors, None).map(|m| m.bounds),
             Some(right.bounds)
         );
-        // 没有任何显示器时返回 None
         assert!(monitor_for_point(&[], None).is_none());
     }
 
-    /// 旧手写实现的典型产物（format! 写整数不带小数点）必须读出同样的值
+    /// 兼容整数不带小数点的旧版 JSON 格式
     #[test]
     fn legacy_format_sample_still_decodes_the_same() {
         let text = r#"{"version":1,"monitor_x":0,"monitor_y":0,"monitor_w":1920,"monitor_h":1080,"rel_x":0.25,"rel_y":0.125,"width":720,"height":520}"#;
@@ -509,7 +490,6 @@ mod tests {
 
     #[test]
     fn store_saves_and_loads_across_instances() {
-        // temp_dir 在部分环境不可写，用带探测回退的测试目录
         let dir = crate::crash::test_support::writable_test_dir("geometry");
         let path = dir.join("panel-geometry.json");
         let _ = std::fs::remove_dir_all(&dir);
@@ -529,11 +509,9 @@ mod tests {
             height: 700.0,
         };
         store.save(&memory);
-        // 另起一个实例（新对象）读同一份文件
         let reopened = JsonGeometryStore::with_path(path.clone());
         assert_eq!(reopened.load().as_ref(), Some(&memory));
 
-        // 写坏文件后当作没有记忆，而不是报错
         std::fs::write(&path, "{{{{").unwrap();
         assert!(reopened.load().is_none());
 

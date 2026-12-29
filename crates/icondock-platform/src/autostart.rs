@@ -1,8 +1,5 @@
-//! 开机自启：读写当前用户 `Run` 键下的注册表值。
-//!
-//! 实现对应方案 4.11：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下名为
-//! `IconDock` 的 `REG_SZ`，值是带引号的 exe 完整路径。读取只看值是否存在，
-//! 不比较路径——用户手动改过路径不影响"是否自启"的判断。
+//! 开机自启：读写当前用户注册表 `Run` 键下的 `IconDock` 值（带引号的 exe 路径）。
+//! 判断有没有开自启只看这个值在不在，不比路径。
 
 use crate::launch::current_exe_path;
 use crate::registry;
@@ -35,17 +32,15 @@ pub(crate) fn set_autostart_enabled(enabled: bool) -> PlatformResult<()> {
         registry::close_key(hkey);
         result
     } else {
-        // 值本来就不在时不必申请写权限。以写权限打开自启动键这个动作本身就会被一些
-        // 安全软件拦截或报警（本机实测返回"拒绝访问"），从没开过自启的用户不该看到失败
+        // 本来就没开自启时直接返回：用写权限打开自启动键会被一些安全软件拦截报毒
         if !autostart_enabled()? {
             return Ok(());
         }
         let hkey = registry::open_key(RUN_KEY, windows::Win32::System::Registry::KEY_SET_VALUE)?;
         let name = windows::core::HSTRING::from(VALUE_NAME);
-        // 安全性：RegDeleteValueW 只读参数
         let err = unsafe { windows::Win32::System::Registry::RegDeleteValueW(hkey, &name) };
         registry::close_key(hkey);
-        // 值本来就不存在时也视为取消成功（幂等，方便状态不一致时自愈）
+        // 值本来就不在也算取消成功，免得状态对不上时卡死
         if err == windows::Win32::Foundation::ERROR_SUCCESS
             || err == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND
         {

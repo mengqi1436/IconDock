@@ -1,7 +1,4 @@
-//! [`Platform`] 的内存假实现。
-//!
-//! 不碰文件系统、注册表和窗口，全部状态都在内存里。核心逻辑的单元测试用它安排场景，
-//! 界面层在真实平台层完成之前也靠它并行开发。
+//! [`Platform`] 的内存假实现：不碰文件系统、注册表和窗口，状态全放在内存里供测试安排场景。
 //!
 //! ```
 //! use icondock_core::platform::Platform;
@@ -22,21 +19,16 @@ use crate::platform::{
     RgbaIcon, ScannedTarget, ShortcutInfo,
 };
 
-/// 假实现背后的全部状态。测试直接改它来安排场景，读它来核对调用。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeState {
     pub library: Vec<ScannedTarget>,
-    /// 快捷方式的路径到它解析出的目标。值为 `None` 表示目标为空的快捷方式。
-    /// 不在表里的路径视为文件不存在。
+    /// `None` 表示快捷方式目标为空；表里没有的路径算文件不存在。
     pub shortcut_targets: HashMap<PathBuf, Option<PathBuf>>,
-    /// 快捷方式的完整解析结果（带参数与工作目录）。不在表里时回退 `shortcut_targets`。
+    /// 没配这项时回退用 `shortcut_targets` 拼结果。
     pub shortcut_infos: HashMap<PathBuf, Option<ShortcutInfo>>,
-    /// 按目标配好的图标。没配的目标取不到图标。
     pub icons: HashMap<Target, RgbaIcon>,
     pub fullscreen: bool,
-    /// 前台进程的可执行文件名，与 `fullscreen` 无关，可以分别安排
     pub foreground_process: Option<String>,
-    /// 前台窗口是不是本进程的（面板弹出的菜单、对话框算，别的程序不算）
     pub foreground_ours: bool,
     pub monitors: Vec<Monitor>,
     pub cursor: Option<Point>,
@@ -45,18 +37,12 @@ pub struct FakeState {
     pub hibernate: bool,
     pub os_build: u32,
     pub language: String,
-    /// system_prefers_light 返回的值，测试按需设置
     pub prefers_light: bool,
     pub dirs: Option<DataDirs>,
-    /// 按先后顺序记下的启动请求
     pub launches: Vec<LaunchRequest>,
-    /// 按先后顺序记下的系统工具调用
     pub tools: Vec<SystemTool>,
-    /// "打开文件"对话框将返回的文件，`None` 相当于用户取消
     pub picked_file: Option<PathBuf>,
-    /// "选择文件夹"对话框将返回的文件夹，`None` 相当于用户取消
     pub picked_folder: Option<PathBuf>,
-    /// "打开文件"对话框每次收到过的过滤器，按先后顺序
     pub file_filters: Vec<String>,
 }
 
@@ -70,7 +56,6 @@ impl Default for FakeState {
             fullscreen: false,
             foreground_process: Some("explorer.exe".to_owned()),
             foreground_ours: false,
-            // 一块 1920x1080、缩放 100% 的主屏
             monitors: vec![Monitor {
                 bounds: Rect {
                     x: 0,
@@ -85,7 +70,7 @@ impl Default for FakeState {
             desktop_icons_hidden: false,
             autostart: false,
             hibernate: true,
-            // Windows 11 24H2 的内部版本号，支持系统 Mica 背景
+            // Windows 11 24H2，够新所以默认支持 Mica 背景
             os_build: 26100,
             language: "zh-CN".to_owned(),
             prefers_light: true,
@@ -99,7 +84,6 @@ impl Default for FakeState {
     }
 }
 
-/// [`Platform`] 的内存假实现。
 #[derive(Debug, Default)]
 pub struct FakePlatform {
     state: Mutex<FakeState>,
@@ -112,7 +96,6 @@ impl FakePlatform {
         }
     }
 
-    /// 拿到可改的状态。测试里用来安排场景。
     pub fn with_state<R>(&self, change: impl FnOnce(&mut FakeState) -> R) -> R {
         change(&mut lock(&self.state))
     }
@@ -133,7 +116,6 @@ impl FakePlatform {
         self.with_state(|state| state.hibernate = available);
     }
 
-    /// 之前有没有执行过某项系统工具。
     pub fn ran_tool(&self, tool: SystemTool) -> bool {
         lock(&self.state).tools.contains(&tool)
     }
@@ -274,7 +256,7 @@ impl Platform for FakePlatform {
     }
 
     fn compare_names(&self, a: &str, b: &str) -> Ordering {
-        // 不做拼音，只按小写后的码点序列比较。不能再拿原文分胜负，否则就不满足"不区分大小写"
+        // 假实现不查拼音只按小写码点比；不能再看原文，否则又变成区分大小写
         a.to_lowercase().cmp(&b.to_lowercase())
     }
 }
@@ -300,7 +282,6 @@ mod tests {
 
     #[test]
     fn contract_check_catches_a_broken_implementation() {
-        // 检查器自己也要能发现问题，否则"通过"没有意义
         let platform = FakePlatform::new(FakeState {
             monitors: Vec::new(),
             ..Default::default()
@@ -417,7 +398,6 @@ mod tests {
         );
         assert!(platform.with_state(|state| state.launches.is_empty()));
 
-        // 快捷方式可以提权，并且请求被记下来
         let request = LaunchRequest {
             target: lnk("C:\\a.lnk"),
             run_as_admin: true,
@@ -447,10 +427,8 @@ mod tests {
 
     #[test]
     fn foreground_ownership_follows_the_arranged_scene() {
-        // 默认前台是别的程序
         let platform = FakePlatform::new(FakeState::default());
         assert!(!platform.foreground_is_ours());
-        // 安排成"前台是面板弹出的菜单"
         let platform = FakePlatform::new(FakeState {
             foreground_ours: true,
             ..Default::default()
@@ -461,7 +439,6 @@ mod tests {
     #[test]
     fn pickers_return_the_arranged_choice_or_cancel() {
         let platform = FakePlatform::new(FakeState::default());
-        // 没安排选择结果，相当于用户取消了
         assert_eq!(platform.pick_file("程序|*.exe"), Ok(None));
         assert_eq!(platform.pick_folder(), Ok(None));
 
@@ -475,7 +452,6 @@ mod tests {
             Ok(Some(PathBuf::from("C:\\Tools\\App.exe")))
         );
         assert_eq!(platform.pick_folder(), Ok(Some(PathBuf::from("D:\\Games"))));
-        // 过滤器原样传到了对话框
         assert_eq!(
             platform.with_state(|state| state.file_filters.clone()),
             ["程序|*.exe;*.lnk"]
@@ -502,7 +478,6 @@ mod tests {
             Some("explorer.exe".to_owned())
         );
 
-        // 全屏与否和前台是谁是两件事：排了全屏，进程名不变
         platform.set_fullscreen(true);
         assert_eq!(
             platform.foreground_process_name(),

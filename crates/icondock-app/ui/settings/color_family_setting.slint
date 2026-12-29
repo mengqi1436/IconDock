@@ -1,10 +1,7 @@
-// 外观页的"配色"设置行：家族色卡，一排五个色点加名字（照 BairesDev AI Colors 的卡）。
-// 由 appearance.slint 组合。十二张卡排四行三列，行高远超共用的 SettingRow，所以这行自己排版
 import { Theme, FamilySwatch } from "../common.slint";
 
-// 家族色卡：一条色点带（五个色点）加家族名。
-// 交互手法从 OptionChip 派生，选中表达同一签名：中性填充加文字分色，不画描边。
-// 尺寸由实例给（网格里手算坐标，放在 Rectangle 里的子元素要显式给宽高，组件内声明会被拉伸盖掉）
+// 一张家族色卡：一排五个色点加家族名。
+// 宽高在实例上显式写：手算坐标网格里的子元素不写宽高会被父容器拉伸，组件内部声明的尺寸不算数。
 component FamilyCard inherits Rectangle {
     in property <FamilySwatch> swatch;
     in property <bool> selected;
@@ -22,9 +19,8 @@ component FamilyCard inherits Rectangle {
         padding: Theme.space-8;
         spacing: Theme.space-4;
         alignment: center;
-        // 色点带：底用比气泡深一级的中性灰（Theme.tile），近白的色点才看得出是个点；
-        // 外面一条既有卡片语言的细边。点 6、间距 8，五个点共 62，带宽 78 两侧各留 8：
-        // 近白的点紧挨着带边会与卡片底色连成一片，内边距不能省
+        // 色点带用比卡片深一级的底色，近白的色点才看得出来；左右内边距不能省，
+        // 否则近白的点会挨着卡片底色连成一片
         Rectangle {
             height: 16px;
             border-radius: 4px;
@@ -54,9 +50,7 @@ component FamilyCard inherits Rectangle {
     }
 }
 
-// 配色：十二张家族色卡排四行三列。参考站来的八套卡上就是原站的五个色值；原创四套
-// 的色点跟当前亮暗变体走。卡 96×56，列间 8、行间 4。
-// 标签"配色"在上，网格在下。三列宽 96 加两个列间 8 正好铺满 304 的内容宽
+// 配色页内容：色卡按三列网格手算坐标排列。参考站的八套显示原站五色，原创四套随亮暗变体取色
 export component ColorFamilySetting inherits VerticalLayout {
     in property <[FamilySwatch]> families;
     in-out property <int> color-family;
@@ -69,7 +63,6 @@ export component ColorFamilySetting inherits VerticalLayout {
         font-size: 14px;
         color: Theme.text;
     }
-    // 行列坐标手算，不走嵌套布局容器
     Rectangle {
         height: Math.ceil(root.families.length / 3) * 60px - 4px;
         for family[i] in root.families: FamilyCard {

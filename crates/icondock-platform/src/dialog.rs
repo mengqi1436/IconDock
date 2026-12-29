@@ -1,8 +1,5 @@
-//! 系统的"打开文件"与"选择文件夹"对话框。
-//!
-//! 两个入口都是模态的：必须在界面线程上调用，期间这个线程由对话框自己的消息循环接管。
-//! 对话框的所有者取当前前台窗口，从面板上弹出来时就是面板，所以关掉对话框后前台
-//! 回到面板，不会顺带触发面板的失焦隐藏。
+//! 系统"打开文件"与"选择文件夹"对话框（模态，必须在界面线程调用）。
+//! 属主取当前前台窗口（一般就是面板），这样关掉对话框后焦点回到面板，不会触发面板失焦隐藏。
 
 use std::path::PathBuf;
 
@@ -24,7 +21,6 @@ use crate::util::pwstr_to_string;
 /// 用户点"取消"时 `Show` 返回的错误码，也就是 `HRESULT_FROM_WIN32(ERROR_CANCELLED)`
 const HRESULT_CANCELLED: HRESULT = HRESULT((0x8007_0000u32 | ERROR_CANCELLED.0) as i32);
 
-/// 弹出"打开文件"对话框。`filter` 的写法见契约里 `Platform::pick_file`。
 pub(crate) fn pick_file(filter: &str) -> PlatformResult<Option<PathBuf>> {
     let pairs = parse_filter(filter);
     let names: Vec<Vec<u16>> = pairs.iter().map(|(name, _)| to_wide(name)).collect();
@@ -36,7 +32,6 @@ pub(crate) fn pick_file(filter: &str) -> PlatformResult<Option<PathBuf>> {
     )
 }
 
-/// 弹出"选择文件夹"对话框。
 pub(crate) fn pick_folder() -> PlatformResult<Option<PathBuf>> {
     show_dialog(
         &[],
@@ -46,9 +41,7 @@ pub(crate) fn pick_folder() -> PlatformResult<Option<PathBuf>> {
 }
 
 /// 把 `说明|*.exe;*.lnk|说明|*.*` 拆成（说明, 模式）对。
-///
-/// 段数不是偶数，或者有一段的说明或模式是空白，就返回空表，对话框不过滤。
-/// 过滤器是写死在代码里的，写错时宁可让用户看到全部文件，也不让功能整个不可用。
+/// 格式写错时返回空表（不过滤）：宁可让用户看到全部文件，也不让功能整个不可用。
 fn parse_filter(filter: &str) -> Vec<(String, String)> {
     let parts: Vec<&str> = filter.split('|').collect();
     if parts.len() < 2 || !parts.len().is_multiple_of(2) {
@@ -71,20 +64,17 @@ fn to_wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 带着给定的过滤器弹出对话框。两个切片等长，都为空时不过滤。
 fn show_dialog(
     names: &[Vec<u16>],
     specs: &[Vec<u16>],
     extra_options: FILEOPENDIALOGOPTIONS,
 ) -> PlatformResult<Option<PathBuf>> {
     with_com(|| {
-        // 安全性：COM 对象在已初始化 COM 的线程上创建并在同一线程使用；
-        // 过滤器的宽字符串在 show_dialog 返回前一直有效
         unsafe {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| PlatformError::System(format!("无法创建文件对话框：{e}")))?;
-            // 在默认选项上追加，保留系统默认的"不改变当前目录"
+            // 在系统默认选项上追加：保留默认的"不改变当前目录"
             let options = dialog.GetOptions().unwrap_or_default() | extra_options;
             dialog
                 .SetOptions(options)
@@ -119,7 +109,7 @@ fn show_dialog(
             let item: IShellItem = dialog
                 .GetResult()
                 .map_err(|e| PlatformError::System(format!("没有拿到选中的结果：{e}")))?;
-            // 安全性：返回的字符串由系统分配，转成 String 之后立即 CoTaskMemFree
+            // 返回的宽字符串是系统分配的，转完必须调 CoTaskMemFree 还给系统
             let name = item
                 .GetDisplayName(SIGDN_FILESYSPATH)
                 .map_err(|e| PlatformError::System(format!("无法读取选中项的路径：{e}")))?;
@@ -143,7 +133,6 @@ mod tests {
                 ("所有文件".to_owned(), "*.*".to_owned()),
             ]
         );
-        // 说明里的空格与竖线两侧的空白原样保留，显示出来就是用户看到的样子
         assert_eq!(
             parse_filter(" 图标文件 |*.ico;*.png"),
             [(" 图标文件 ".to_owned(), "*.ico;*.png".to_owned())]
@@ -166,7 +155,6 @@ mod tests {
 
     #[test]
     fn cancelled_code_matches_the_documented_value() {
-        // 0x800704C7 是 ERROR_CANCELLED(1223) 换算成的 HRESULT
         assert_eq!(HRESULT_CANCELLED, HRESULT(0x800704C7u32 as i32));
     }
 }

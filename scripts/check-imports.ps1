@@ -1,10 +1,6 @@
-﻿# 列出一个 PE 文件的导入表，发现以禁用前缀开头的 DLL 就以失败退出。
-# 不依赖 dumpbin 之类的工具，本机与 CI 用同一份。
-#
+﻿# 核对 exe 的导入表，发现依赖禁用前缀开头的 DLL 就报错退出（不依赖 dumpbin）。
 # 用法：powershell -File scripts\check-imports.ps1 target\release\IconDock.exe
-#
-# 这个文件必须保持带 UTF-8 BOM：Windows PowerShell 5.1 把不带 BOM 的文件按系统代码页读，
-# 中文字符串会被读坏，脚本无法解析。
+# 注意：本文件必须存成带 BOM 的 UTF-8，否则 PowerShell 5.1 会把中文按 GBK 读坏，脚本直接报错。
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     # IconDock 静态链接了 C 运行库，不该再依赖这些 DLL
@@ -56,7 +52,7 @@ if ($importRva -ne 0) {
         $names += [Text.Encoding]::ASCII.GetString($bytes, $start, $end - $start)
         $descriptor += 20
     }
-    # 自检：PE 头记着导入目录的大小，每个描述符 20 字节，末尾还有一个全零的
+    # 核对解析出的个数跟 PE 头里记的对不对得上，防止读错了位置还当成成功
     $expected = [int]($importSize / 20) - 1
     if ($names.Count -ne $expected) {
         throw "解析出 $($names.Count) 个导入，PE 头里记的是 $expected 个，脚本解析有误"

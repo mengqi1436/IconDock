@@ -17,7 +17,6 @@ pub(crate) fn open_key(
 ) -> PlatformResult<HKEY> {
     let sub = HSTRING::from(sub_key);
     let mut hkey = HKEY::default();
-    // 安全性：RegOpenKeyExW 只写 hkey 一个输出参数
     let err = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &sub, None, access, &mut hkey) };
     if err == ERROR_SUCCESS {
         Ok(hkey)
@@ -33,7 +32,6 @@ pub(crate) fn create_key(
 ) -> PlatformResult<HKEY> {
     let sub = HSTRING::from(sub_key);
     let mut hkey = HKEY::default();
-    // 安全性：RegCreateKeyExW 只写 hkey 与 disposition 两个输出参数
     let err = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
@@ -54,9 +52,7 @@ pub(crate) fn create_key(
     }
 }
 
-/// 关闭注册表键，忽略失败（键句柄泄漏对常驻进程影响极小，失败多为重复关闭）。
 pub(crate) fn close_key(hkey: HKEY) {
-    // 安全性：hkey 来自本模块内打开的键
     let _ = unsafe { RegCloseKey(hkey) };
 }
 
@@ -66,7 +62,6 @@ pub(crate) fn read_dword(hkey: HKEY, value: &str) -> Option<u32> {
     let mut value_type = REG_VALUE_TYPE::default();
     let mut buf = [0u8; 4];
     let mut len = buf.len() as u32;
-    // 安全性：RegQueryValueExW 只写传入的缓冲
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -90,7 +85,6 @@ pub(crate) fn read_string(hkey: HKEY, value: &str) -> Option<String> {
     let mut value_type = REG_VALUE_TYPE::default();
     let mut buf = [0u8; 2048];
     let mut len = buf.len() as u32;
-    // 安全性：RegQueryValueExW 只写传入的缓冲
     let err = unsafe {
         RegQueryValueExW(
             hkey,
@@ -118,7 +112,6 @@ pub(crate) fn read_string(hkey: HKEY, value: &str) -> Option<String> {
 pub(crate) fn write_dword(hkey: HKEY, value: &str, data: u32) -> PlatformResult<()> {
     let name = HSTRING::from(value);
     let bytes = data.to_le_bytes();
-    // 安全性：RegSetValueExW 只读传入的缓冲
     let err = unsafe { RegSetValueExW(hkey, &name, None, REG_DWORD, Some(&bytes)) };
     if err == ERROR_SUCCESS {
         Ok(())
@@ -131,9 +124,8 @@ pub(crate) fn write_dword(hkey: HKEY, value: &str, data: u32) -> PlatformResult<
 pub(crate) fn write_string(hkey: HKEY, value: &str, data: &str) -> PlatformResult<()> {
     let name = HSTRING::from(value);
     let mut bytes: Vec<u8> = data.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    // REG_SZ 要求以 \0 结尾
+    // REG_SZ 末尾必须自带 \0，注册表不会替你补
     bytes.extend_from_slice(&[0, 0]);
-    // 安全性：RegSetValueExW 只读传入的缓冲
     let err = unsafe { RegSetValueExW(hkey, &name, None, REG_SZ, Some(&bytes)) };
     if err == ERROR_SUCCESS {
         Ok(())

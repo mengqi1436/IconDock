@@ -1,6 +1,4 @@
-//! 全屏检测与前台进程名。规则来自方案 7.4 的前两条（排除列表由界面层对照）。
-//!
-//! 判断核心拆成 [`is_fullscreen`] 纯函数，不碰 Win32，可以直接做单元测试。
+//! 全屏检测与前台进程名查询。核心判断放在纯函数 [`is_fullscreen`] 里方便测试。
 
 use std::path::Path;
 
@@ -22,32 +20,27 @@ use icondock_core::platform::Rect;
 
 /// 前台窗口是不是全屏程序。查询失败按"不是全屏"处理。
 pub(crate) fn foreground_is_fullscreen() -> bool {
-    // 安全性：只读窗口信息，不修改任何状态
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
             return false;
         }
 
-        // 类名：任务栏是 Shell_TrayWnd，桌面是 Progman / GetShellWindow / GetDesktopWindow
         let mut class_buf = [0u16; 128];
         let n = GetClassNameW(hwnd, &mut class_buf);
         let class_name = utf16_buf_to_string(&class_buf[..n.max(0) as usize]);
         let is_shell = hwnd == GetShellWindow() || hwnd == GetDesktopWindow();
 
-        // 本进程自己的窗口（面板、热区）不算
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let own_window = pid == GetCurrentProcessId();
 
-        // 窗口矩形；取不到按"不是全屏"处理
         let mut raw = RECT::default();
         if GetWindowRect(hwnd, &mut raw).is_err() {
             return false;
         }
         let window_rect = to_rect(&raw);
 
-        // 所在显示器的矩形；取不到按"不是全屏"处理
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -58,7 +51,7 @@ pub(crate) fn foreground_is_fullscreen() -> bool {
         }
         let monitor_rect = to_rect(&mi.rcMonitor);
 
-        // 样式：带标题栏或可调边框的，即使铺满屏幕也不是全屏（区分"无边框最大化"）
+        // 带标题栏或可调边框的窗口即使铺满屏幕也只是最大化，不是真全屏
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
 
         is_fullscreen(
@@ -73,12 +66,9 @@ pub(crate) fn foreground_is_fullscreen() -> bool {
     }
 }
 
-/// 当前前台窗口是不是本进程的。没有前台窗口或查询失败都按"不是"处理。
-///
-/// 面板自己的右键菜单、文件对话框、添加窗口都是本进程的窗口：它们抢走前台时面板会
-/// 收到失焦事件，但用户并没有点去别处，界面层据此不隐藏面板（方案 7.2）。
+/// 前台窗口是不是本进程的。右键菜单、对话框等本进程窗口抢走前台时也会触发面板失焦，
+/// 界面层靠这个区分"用户点去了别处"和"只是弹了自己的窗口"，避免误隐藏面板。
 pub(crate) fn foreground_is_ours() -> bool {
-    // 安全性：只读窗口归属
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
@@ -90,9 +80,8 @@ pub(crate) fn foreground_is_ours() -> bool {
     }
 }
 
-/// 前台窗口所属进程的可执行文件名（不含路径）。取不到返回 `None`。
+/// 前台窗口所属进程的可执行文件名（不含路径）。
 pub(crate) fn foreground_process_name() -> Option<String> {
-    // 安全性：只读窗口与进程信息；进程句柄在出口 CloseHandle
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
@@ -116,7 +105,6 @@ pub(crate) fn foreground_process_name() -> Option<String> {
         if result.is_err() {
             return None;
         }
-        // 只要文件名，不要完整路径
         let full = utf16_buf_to_string(&buf[..len as usize]);
         Path::new(&full)
             .file_name()
@@ -124,10 +112,7 @@ pub(crate) fn foreground_process_name() -> Option<String> {
     }
 }
 
-/// 方案 7.4 的前两条规则，纯函数，输入全是数据，方便单元测试：
-///
-/// 1. 桌面、任务栏、本进程自己的窗口不算全屏；
-/// 2. 窗口矩形等于所在显示器矩形时，带标题栏或可调边框的不算全屏。
+/// 全屏判定规则：排除桌面、任务栏和本进程窗口；窗口铺满所在显示器、且没有标题栏和可调边框才算全屏。
 pub(crate) fn is_fullscreen(
     is_shell_or_desktop: bool,
     class_name: &str,
@@ -246,7 +231,6 @@ mod tests {
 
     #[test]
     fn full_cover_with_caption_or_thickframe_is_not_fullscreen() {
-        // 无边框最大化窗口与真全屏矩形相同，靠样式区分（方案 7.4）
         assert!(!is_fullscreen(
             false,
             "Chrome_WidgetWin_1",

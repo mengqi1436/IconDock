@@ -1,14 +1,10 @@
-//! 全局热键：组合从设置读取，支持运行时换绑（方案 4.1，2026-12-25 拍板）。
+//! 全局热键：组合从设置读取，支持运行时换绑。
 //!
-//! global-hotkey 的 manager 要在跑着消息泵的线程上创建，所以装在主线程。
-//! 事件回调里不碰 Slint 组件（`slint::Weak` 不是 `Send`），只往
-//! [`ShowRequest`] 原子槽里置一次请求，由主线程的事件定时器消费。
+//! global-hotkey 的 manager 必须在跑消息泵的主线程创建。热键事件回调里不能碰
+//! Slint 组件，只往 [`ShowRequest`] 里放请求，交回主线程处理。
 //!
-//! 换绑通道是 [`HotkeyHandle::rebind`]：先注销旧键再注册新键，注册失败时
-//! 回退原键（第一轮拍板：回退旧热键 + 界面红字提示）。设置气泡的录制交互在
-//! 界面层（panel_ui），这里提供纯判定函数 [`capture`]：把 Slint 按键事件的
-//! text 与修饰位归一成录制结果，可单测。录制态由 [`HotkeyHandle::set_recording`]
-//! 标记，事件回调据此吞掉当前热键，不唤出面板。
+//! 换绑走 [`HotkeyHandle::rebind`]：先注销旧键再注册新键，失败回退旧键。
+//! [`capture`] 把 Slint 按键事件转成录制结果；录制期间由 set_recording 标记吞掉当前热键，不唤出面板。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -20,9 +16,8 @@ use icondock_core::model::{self, Hotkey as HotkeySetting};
 
 use crate::app::{ShowRequest, ShowSource};
 
-/// Slint 的按键 text 里代表修饰键自身的字符（i-slint-common 的 key_codes 表）。
-/// 录制时只按到修饰键不算完成，继续等主键。Win 键（Meta）也在其中：
-/// 按下 Win 只进入等待，松开时还没有主键才提示不可用。
+/// Slint 用这些控制字符表示修饰键本身：录制时只按到它们说明还没按主键，继续等。
+/// 包含左右 Win 键；单按 Win 不完成录制，松开时由界面提示此键不可用。
 const MODIFIER_TEXTS: [&str; 8] = [
     "\u{0010}", // Shift
     "\u{0011}", // Control
@@ -34,23 +29,22 @@ const MODIFIER_TEXTS: [&str; 8] = [
     "\u{0018}", // Win（右）
 ];
 
-/// Esc 在 Slint 的按键 text 里的值（`Key.Escape`）。
+/// Slint 按键 text 里 Esc 的值（`Key.Escape`）。
 const ESCAPE_TEXT: &str = "\u{001b}";
 
-/// 左右 Win 键在 Slint 的按键 text 里的值（`Key.Meta` / `Key.MetaR`）。
+/// Slint 按键 text 里左右 Win 键的值（`Key.Meta` / `Key.MetaR`）。
 const META_TEXTS: [&str; 2] = ["\u{0017}", "\u{0018}"];
 
-/// 注册好的热键与换绑通道。manager 必须活到程序退出，放下时注销热键。
+/// 已注册的热键与换绑入口。manager 必须活到程序退出，释放时会注销热键。
 pub struct HotkeyHandle {
     manager: Option<GlobalHotKeyManager>,
-    /// 是否注册成功。被别的程序占用时为 false：热键唤出不可用，
-    /// 但热区与托盘不受影响（方案 4.1 要求"注册失败时热区不受影响"）。
+    /// 是否注册成功；false（比如组合被别的程序占用）时热键唤出不可用，但热区与托盘照常
     registered: bool,
-    /// 当前注册着的组合。回退的基准；None 表示没有注册成功过。
+    /// 当前生效的组合，换绑失败回退的基准；None 表示当前没注册上
     current: Option<HotKey>,
-    /// 与事件回调共享：录制期间按下热键不唤出面板（气泡在收新组合）。
+    /// 与事件回调共享：true 时按下当前热键不唤出面板
     recording: Arc<AtomicBool>,
-    /// 与事件回调共享：当前生效热键的 id，0 表示没有生效的热键。
+    /// 与事件回调共享：当前生效热键的 id，0 表示没有生效的热键
     active_id: Arc<AtomicU32>,
 }
 
@@ -59,18 +53,16 @@ impl HotkeyHandle {
         self.registered
     }
 
-    /// 进入或退出录制态。录制期间当前热键被事件回调吞掉，不唤出面板。
     pub fn set_recording(&self, on: bool) {
         self.recording.store(on, Ordering::SeqCst);
     }
 
-    /// 录制是否进行中（面板失焦隐藏的豁免条件之一）。
     pub fn is_recording(&self) -> bool {
         self.recording.load(Ordering::SeqCst)
     }
 
-    /// 换绑到新组合：注销旧键、注册新键；注册失败时回退原键。
-    /// 返回 Err 表示新键没绑上（旧键是否保住了看 `is_registered`）。
+    /// 换绑热键：注销旧键、注册新键，新键注册失败则尝试注册回旧键。
+    /// 返回 Err 只代表新键没绑成，旧键有没有恢复要看 `is_registered`。
     pub fn rebind(&mut self, cfg: &HotkeySetting) -> Result<(), String> {
         let Some(manager) = &self.manager else {
             return Err("热键服务不可用".to_owned());
@@ -78,7 +70,7 @@ impl HotkeyHandle {
         let Some(new) = to_global(cfg) else {
             return Err("此键无法使用".to_owned());
         };
-        // 组合没变就不折腾：注销再注册同一键在系统层不是原子操作
+        // 组合没变直接返回：注销再注册同一热键在系统里不是一步完成的，中间空档可能被别的程序抢走
         if self
             .current
             .is_some_and(|old| old.mods == new.mods && old.key == new.key)
@@ -88,9 +80,8 @@ impl HotkeyHandle {
         let old = self.current;
         if let Some(old) = old {
             if let Err(error) = manager.unregister(old) {
-                // 注销失败说明旧键多半还注册着：中止换绑并按"旧键仍在"收场。
-                // 继续注册的话，旧组合会在系统层残留到退出；失败回退路径还会
-                // 因 old 实际注册着而 register 失败，把状态带偏成"基准丢失"
+                // 旧键注销失败说明它多半还占着，必须中止换绑：硬注册新键会让旧组合残留到退出，
+                // 后续失败回退时又会因为旧键已存在而报错，把状态搞乱。
                 eprintln!("[热键] 注销旧组合失败：{error}；本次换绑中止，旧组合继续生效");
                 self.registered = true;
                 self.active_id.store(old.id(), Ordering::SeqCst);
@@ -111,7 +102,7 @@ impl HotkeyHandle {
                     "[热键] {} 注册失败（可能被其他程序占用）：{error}",
                     cfg.to_display()
                 );
-                // 回退原键；回退也失败时热键彻底不可用，热区与托盘照常
+                // 新键没绑上，尝试恢复旧键；旧键也恢复失败就只能靠托盘和热区唤出了
                 self.current = None;
                 self.registered = false;
                 if let Some(old) = old {
@@ -132,8 +123,8 @@ impl HotkeyHandle {
     }
 }
 
-/// 创建 manager 并注册设置里的组合，接好事件回调。进程里只调用一次
-/// （`set_event_handler` 是全局单次设置）。注册失败不致命：热区与托盘照常。
+/// 创建 manager 并注册设置里的组合。进程里只能调一次（`set_event_handler` 全局只能设一次）。
+/// 热键被占用导致注册失败不影响热区和托盘唤出。
 pub fn install(
     requests: Arc<ShowRequest>,
     paused: Arc<AtomicBool>,
@@ -156,7 +147,7 @@ pub fn install(
         };
     };
 
-    // 设置里的组合解析不出来（settings.json 被手改坏了之类）时按默认组合兜底
+    // 配置文件里的组合被改坏无法解析时，退回默认组合兜底
     let hotkey = to_global(initial).unwrap_or_else(|| {
         eprintln!(
             "[热键] 设置里的组合 {} 解析不了，按默认 {} 注册",
@@ -184,37 +175,33 @@ pub fn install(
         if event.state != HotKeyState::Pressed || event.id != handler_id.load(Ordering::SeqCst) {
             return;
         }
-        // 录制新组合期间按当前热键不唤出，避免打断录入（2026-12-25 拍板）
+        // 录制新组合期间按到当前热键只吞掉不唤出，免得打断录入
         if handler_recording.load(Ordering::SeqCst) {
             return;
         }
-        // 前台全屏时热键不响应（方案 4.1）。打一行日志：用户"热键没反应"的
-        // 报障多半是这条，日志能直接区分"没收到事件"与"全屏期间被吞"
+        // 前台全屏时吞掉热键；打一行日志是为了用户报"热键没反应"时能分清是没收到事件还是被全屏拦截
         if paused.load(Ordering::SeqCst) {
             eprintln!("[热键] 全屏暂停期间按下热键，不响应");
             return;
         }
-        // 发的是"切换"请求：面板隐藏着就显示，显示着就隐藏，由主线程按当下的可见性决定
+        // 只发切换请求不直接显隐：窗口是否可见只有主线程查得准，由主线程决定显示还是收起
         requests.request(ShowSource::Hotkey);
     }));
 
     HotkeyHandle {
         manager: Some(manager),
         registered,
-        // 没注册成功就没有"当前键"，后续换绑的回退基准为空
         current: if registered { Some(hotkey) } else { None },
         recording,
         active_id,
     }
 }
 
-/// 默认组合（Ctrl+Alt+Space），settings 里的组合解析失败时兜底。
 fn default_hotkey() -> HotKey {
     to_global(&HotkeySetting::default()).expect("内置默认组合必须可解析")
 }
 
-/// 设置里的热键组合 → global-hotkey 的 [`HotKey`]。主键名不在支持表里时为 None。
-/// 修饰键直接构造，不走字符串解析：两边的键名格式本来就不一致。
+/// 把设置里的热键组合转成 global-hotkey 类型；主键不在支持表里返回 None。
 pub fn to_global(cfg: &HotkeySetting) -> Option<HotKey> {
     let key = code_for_name(&cfg.key)?;
     let mut mods = Modifiers::empty();
@@ -228,7 +215,6 @@ pub fn to_global(cfg: &HotkeySetting) -> Option<HotKey> {
         mods |= Modifiers::SHIFT;
     }
     if cfg.win {
-        // Windows 上 Win 键就是 META
         mods |= Modifiers::META;
     }
     Some(HotKey::new(
@@ -237,7 +223,7 @@ pub fn to_global(cfg: &HotkeySetting) -> Option<HotKey> {
     ))
 }
 
-/// 录制中的按键判定结果（2026-12-25 第二轮拍板的规则）。
+/// 录制中一次按键的判定结果。
 #[derive(Debug)]
 pub enum CaptureOutcome {
     /// Esc：取消录制，旧绑定原样保留。
@@ -252,8 +238,8 @@ pub enum CaptureOutcome {
     Combination(HotkeySetting),
 }
 
-/// 把 Slint 按键事件归一成录制结果。规则：字母/数字/符号键必须至少带一个
-/// 修饰键（Ctrl/Alt/Shift/Win 任一），F1–F24 允许裸注册，其余键不可注册。
+/// 把 Slint 按键事件归一成录制结果：字母/数字/符号必须至少带一个修饰键（Ctrl/Alt/Shift/Win 任一），
+/// 只有 F1–F12 允许裸按（F13–F24 也要带修饰键），表外键不可注册。
 pub fn capture(text: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> CaptureOutcome {
     if text == ESCAPE_TEXT {
         return CaptureOutcome::Cancel;
@@ -265,7 +251,7 @@ pub fn capture(text: &str, ctrl: bool, alt: bool, shift: bool, win: bool) -> Cap
         return CaptureOutcome::Unusable;
     };
     let has_modifier = ctrl || alt || shift || win;
-    // F1–F12 是唯一的裸键例外（拍板口径）；F13–F24 归"其余符号键"，要带修饰键
+    // 只有 F1–F12 允许不带修饰键裸按
     let bare_allowed = name
         .strip_prefix('F')
         .and_then(|rest| rest.parse::<u32>().ok())
@@ -297,7 +283,7 @@ fn key_def(text: &str) -> Option<(String, Code)> {
     if chars.next().is_some() {
         return None;
     }
-    // F1–F24 落在 U+F704..=U+F71B 私有区（i-slint-common 的 key_codes 表）
+    // Slint 的 F1–F24 按键字符落在私有区 U+F704..=U+F71B（见 i-slint-common 的 key_codes 表）
     if ('\u{F704}'..='\u{F71B}').contains(&c) {
         let n = c as u32 - 0xF703;
         return Some((format!("F{n}"), fkey_code(n)?));
@@ -344,7 +330,6 @@ fn code_for_name(key: &str) -> Option<Code> {
     if key == "Space" {
         return Some(Code::Space);
     }
-    // F 键名 "F1".."F24"
     if let Some(rest) = key.strip_prefix('F') {
         if let Ok(n) = rest.parse::<u32>() {
             return fkey_code(n);
@@ -355,7 +340,7 @@ fn code_for_name(key: &str) -> Option<Code> {
     if chars.next().is_some() {
         return None;
     }
-    // 字母统一按大写存，也兼容小写的历史数据
+    // 统一按大写转，兼容旧配置里存的小写字母
     letter_code(c.to_ascii_uppercase())
         .or_else(|| digit_code(c))
         .or_else(|| punct_code(c))
@@ -483,7 +468,7 @@ mod tests {
         let hk = to_global(&HotkeySetting::default()).expect("默认组合必须可转");
         assert_eq!(hk.key, Code::Space);
         assert_eq!(hk.mods, Modifiers::CONTROL | Modifiers::ALT);
-        // 与旧实现相同的注册串解析结果一致（id 相同才能接上既有事件流）
+        // 转换结果的 id 必须和字符串解析出的一致，否则接不上 global-hotkey 的事件
         let parsed: HotKey = "ctrl+alt+space".parse().expect("解析不应失败");
         assert_eq!(hk.id(), parsed.id());
     }
@@ -501,7 +486,6 @@ mod tests {
         assert_eq!(hk.key, Code::F5);
         assert_eq!(hk.mods, Modifiers::SHIFT | Modifiers::META);
 
-        // 字母统一按大写存，小写的历史数据也能转
         assert_eq!(
             to_global(&HotkeySetting {
                 ctrl: true,
@@ -514,7 +498,6 @@ mod tests {
             .key,
             Code::KeyA
         );
-        // 表外主键解析失败
         assert!(to_global(&HotkeySetting {
             ctrl: true,
             alt: false,
@@ -523,7 +506,6 @@ mod tests {
             key: "音".to_owned(),
         })
         .is_none());
-        // 空表兜底
         assert!(to_global(&HotkeySetting {
             ctrl: true,
             alt: false,
@@ -561,12 +543,10 @@ mod tests {
 
     #[test]
     fn 录制规则按拍板执行() {
-        // Esc 取消
         assert!(matches!(
             capture(ESCAPE_TEXT, true, true, true, true),
             CaptureOutcome::Cancel
         ));
-        // 只按修饰键继续等
         for modifier in MODIFIER_TEXTS {
             assert!(
                 matches!(
@@ -576,7 +556,6 @@ mod tests {
                 "修饰键 {modifier:?} 应当继续等待"
             );
         }
-        // 字母与数字裸按要修饰键；F1–F12 可以裸注册
         assert!(matches!(
             capture("a", false, false, false, false),
             CaptureOutcome::NeedModifier
@@ -593,17 +572,17 @@ mod tests {
             capture("!", false, false, false, false),
             CaptureOutcome::NeedModifier
         ));
-        // F 键的 text 是 U+F704..=U+F71B 私有区字符；F12 及以内裸注册
+        // F12 对应私有区字符 U+F70F，允许裸按
         assert!(matches!(
             capture("\u{F70F}", false, false, false, false),
             CaptureOutcome::Combination(_)
         ));
-        // F13 起归"其余符号键"：裸按要修饰键（拍板口径 F1–F12）
+        // F13 对应 U+F710，裸按不带修饰键不行
         assert!(matches!(
             capture("\u{F710}", false, false, false, false),
             CaptureOutcome::NeedModifier
         ));
-        // 表外键：箭头（U+F700）、导航键（U+F729 Home）
+        // 表外键：方向键（U+F700）和 Home 导航键（U+F729）
         assert!(matches!(
             capture("\u{F700}", false, false, false, false),
             CaptureOutcome::Unusable
@@ -616,29 +595,25 @@ mod tests {
 
     #[test]
     fn 录到的组合保留修饰位并归一存储名() {
-        // Ctrl+Alt+Space
         let cfg = combination(" ", true, true, false, false);
         assert_eq!(
             (cfg.ctrl, cfg.alt, cfg.shift, cfg.win),
             (true, true, false, false)
         );
         assert_eq!(cfg.key, "Space");
-        // Shift+A：Slint 的 text 会给大写 A
+        // Shift+A 时 Slint 给的按键字符是大写 A
         let cfg = combination("A", false, false, true, false);
         assert_eq!(cfg.key, "A");
         assert!(cfg.shift);
-        // Shift+1 录成 "!"，shift 位照实记录
+        // Shift+1 时 Slint 给的是 "!"，shift 修饰位仍照实记录
         let cfg = combination("!", false, false, true, false);
         assert_eq!(cfg.key, "!");
         assert!(cfg.shift);
-        // Ctrl+Shift+F2 裸 F 键的组合
         let cfg = combination("\u{F705}", true, false, true, false);
         assert_eq!(cfg.key, "F2");
-        // Win 当修饰键可用（拍板：Win 属于允许的修饰键）
         let cfg = combination("X", false, false, false, true);
         assert_eq!(cfg.key, "X");
         assert!(cfg.win);
-        // 录成的组合必须能转回 global-hotkey
         for text in [" ", "A", "!", "\u{F705}", "X"] {
             let cfg = combination(text, true, false, false, false);
             assert!(to_global(&cfg).is_some(), "{} 应当可注册", cfg.to_display());

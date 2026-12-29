@@ -1,7 +1,4 @@
-//! 行为回归测试（`*_tests.rs`）共用的样板：最小样例布局、假平台的显示器与光标。
-//!
-//! 快照测试有自己的一套样例（见 `snapshots.rs`，条目名有中英文与长短之分，用来看
-//! 截断与对齐），这边只求把面板搭起来，两边的样例不混用。
+//! `*_tests.rs` 共用的最小夹具。看截断/对齐的快照样例在 `snapshots.rs`，两边不混用。
 
 use super::snapshots::SYSTEM_FILES;
 use icondock_core::fake::FakePlatform;
@@ -9,8 +6,7 @@ use icondock_core::layout_ops;
 use icondock_core::model::{Display, IdGenerator, Layout, Panel, TabBarPos, Target};
 use icondock_core::platform::{Monitor, Point, Rect};
 
-/// 12 个路径各不相同的真实系统程序。前 9 项就是快照样例的 [`SYSTEM_FILES`]，
-/// 不在这里再抄一遍；后 3 项补齐。路径不同，图标键才各不相同
+/// 12 个路径各不相同的系统程序，路径不同图标键才不会撞车
 const REAL_FILES: [&str; 12] = [
     SYSTEM_FILES[0],
     SYSTEM_FILES[1],
@@ -26,7 +22,6 @@ const REAL_FILES: [&str; 12] = [
     r"C:\Windows\System32\mspaint.exe",
 ];
 
-/// 样例布局：顶部标签栏、64 像素档，一个用户分页里放前 `n` 个真实系统程序
 pub(super) fn layout_with(n: usize) -> Layout {
     let mut layout = Layout::default();
     let mut ids = IdGenerator::new();
@@ -49,7 +44,7 @@ pub(super) fn layout_with(n: usize) -> Layout {
     layout
 }
 
-/// 给假平台一块 1920x1080 的主显示器与屏内光标：`panel::show` 靠它们选显示器落位
+/// `panel::show` 必须读到显示器与屏内光标才会落位，这里给假平台补一块主屏
 pub(super) fn give_monitor_and_cursor(platform: &FakePlatform) {
     platform.with_state(|st| {
         st.monitors = vec![Monitor {

@@ -1,13 +1,5 @@
-//! 图标名额满时排队、到达后补发的行为测试。
-//!
-//! 缺陷：`icon_or_request` 在名额满（`MAX_INFLIGHT` = 4）时直接丢弃请求，
-//! `icon_arrived` 腾出名额后只分发不补发，一次刷新只能推进 4 张图标。修复后
-//! 名额满的请求进队列，每个到达腾出的名额随即从队列补发；过期档位（键里的
-//! 尺寸不等于当前档位）的键出队即弃。
-//!
-//! 测试进程没有事件循环，`spawn_icon` 的后台回传到不了主线程，到达要手动调
-//! `icon_arrived`。测试代码不引用队列字段本身，修复前后都能编译，红绿只由
-//! 行为决定。
+//! 图标名额（`MAX_INFLIGHT`）占满时请求进队列，腾出名额后自动补发；过期档位的键出队即弃。
+//! 测试进程没有事件循环，后台提取的回传到不了主线程，必须手动调 `icon_arrived` 模拟到达。
 
 use icondock_core::model::Settings;
 use icondock_core::platform::RgbaIcon;
@@ -18,21 +10,15 @@ use super::snapshots::{build_panel, install_platform};
 use super::test_support::layout_with;
 use super::{dispatch, UiState};
 
-/// 搭一个 12 条目的面板，切到用户分页，把状态回到「一张图标都没有、队列是空的」
-/// 再做一次正式刷新。刷新应当恰好占满名额。
-///
-/// attach 的初始刷新会给系统分页的图标发起提取，名额满的进队列；这些残留键不属于
-/// 本分页，测试取不到它们的到达，会一直占着名额。清场分两步：先把档位翻倍再刷新
-/// 并逐轮到达——旧档位的残留键在补发时按「过期档位出队即弃」被丢弃，本分页的新键
-/// 正常消化到队空名额归零；随后恢复档位做正式刷新，此时队列是空的，在途恰好是
-/// 本分页的首批 4 个。
+/// 搭一个 12 条目的用户分页，清掉 attach 残留的图标队列后做一次干净刷新，刷新后恰好占满名额。
+/// 清场办法：先把档位翻倍再刷新，旧档位残留键在补发时因过期被丢弃，新键手动喂到达消化完；
+/// 最后恢复档位刷新，在途的正好就是本分页首批 4 个。
 fn setup_panel() -> (crate::App, tempfile::TempDir) {
     install_platform();
     let dir = tempfile::tempdir().expect("建临时目录不应失败");
     let (app, _windows, _platform) =
         build_panel(dir.path(), &layout_with(12), &Settings::default(), &[]);
     app.invoke_tab_selected(1);
-    // 清空缓存并翻倍档位：旧档位的排队残留全部过期
     dispatch(|st| {
         st.window_scale = 2.0;
         st.icon_cache = IconCache::new();
@@ -40,7 +26,6 @@ fn setup_panel() -> (crate::App, tempfile::TempDir) {
         st.icon_inflight = 0;
         st.refresh_rows();
     });
-    // 到达清场：消化本分页的新键，旧档位残留出队即弃
     let mut rounds = 0;
     loop {
         let inflight = dispatch(|st| st.icon_inflight).expect("状态应已就绪");
@@ -57,7 +42,6 @@ fn setup_panel() -> (crate::App, tempfile::TempDir) {
             }
         });
     }
-    // 恢复档位，做一次队列已空的正式刷新
     dispatch(|st| {
         st.window_scale = 1.0;
         st.refresh_rows();
@@ -65,7 +49,6 @@ fn setup_panel() -> (crate::App, tempfile::TempDir) {
     (app, dir)
 }
 
-/// 当前分页里处于在途的键（`identity_cells` 的键配当前物理尺寸，变体为空）。
 fn pending_keys(st: &UiState) -> Vec<IconKey> {
     let size = st.phys_icon_size();
     st.identity_cells
@@ -75,7 +58,6 @@ fn pending_keys(st: &UiState) -> Vec<IconKey> {
         .collect()
 }
 
-/// 一张 1x1 红色图标，当作提取成功的结果。
 fn red_icon() -> Option<RgbaIcon> {
     Some(RgbaIcon::new(1, 1, vec![255, 0, 0, 255]))
 }
@@ -87,7 +69,7 @@ fn 名额满的图标在到达后自动补发() {
     let inflight = dispatch(|st| st.icon_inflight).expect("状态应已就绪");
     assert_eq!(inflight, MAX_INFLIGHT, "刷新后名额应当占满（上限 4）");
 
-    // 让在途的逐个到达；名额腾出后应当自动从队列补发，全程不再 refresh_rows
+    // 只喂到达、不再调 refresh_rows，名额腾出后必须靠补发推进
     let mut rounds = 0;
     loop {
         let inflight = dispatch(|st| st.icon_inflight).expect("状态应已就绪");
@@ -108,7 +90,6 @@ fn 名额满的图标在到达后自动补发() {
         });
     }
 
-    // 12 个键全部进缓存：不补发的话只有首批 4 个，其余的到达后被丢弃
     let (cached, total) = dispatch(|st| {
         let size = st.phys_icon_size();
         let keys: Vec<IconKey> = st
@@ -126,7 +107,6 @@ fn 名额满的图标在到达后自动补发() {
     assert_eq!(total, 12, "当前分页应当有 12 个条目");
     assert_eq!(cached, 12, "到达后补发应当把 12 个键全部送进缓存");
 
-    // 行模型里每个有条目的格子都拿到了图标
     let 无图格子 = dispatch(|st| {
         let mut bad = 0;
         for r in 0..st.rows_model.row_count() {
@@ -154,12 +134,10 @@ fn 补发丢弃过期档位的键() {
     let inflight = dispatch(|st| st.icon_inflight).expect("状态应已就绪");
     assert_eq!(inflight, MAX_INFLIGHT, "刷新后名额应当占满（上限 4）");
 
-    // 先取在途的键（旧档位尺寸），再把档位翻倍：队列里的键全部过期
     let keys = dispatch(|st| pending_keys(st)).expect("状态应已就绪");
     assert_eq!(keys.len(), MAX_INFLIGHT, "在途的应当是首批发起的 4 个");
     dispatch(|st| st.window_scale = 2.0);
 
-    // 逐个到达：每个到达腾出的名额去消化队列，过期的键出队即弃，不该发起
     for key in keys {
         dispatch(|st| st.icon_arrived(key, Ok(red_icon())));
     }

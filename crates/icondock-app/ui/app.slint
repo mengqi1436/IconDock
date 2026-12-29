@@ -1,9 +1,5 @@
-// IconDock 面板（M4）。
-// 窗口属性（no-frame / always-on-top / transparent / 圆角 12 / 雅黑字体）来自 G2 探针实测。
-// 结构：标签栏（顶部或左侧，第一项固定"系统工具"）+ 行分组网格 + 搜索覆盖层 +
-// 右键菜单（三个自绘的弹出卡片，坐标全部手动换算成内容区坐标）+
-// 通用确认框与重命名框（PopupWindow，no-auto-close）+ 条目拖动排序（TouchArea 手写）。
-// 键盘：面板获得焦点后直接打字即搜索（4.5），Esc 先清搜索再隐藏面板。
+// 面板主窗口：标签栏（顶部或左侧，第一项固定为系统工具）+ 行分组图标网格 + 搜索覆盖层
+// + 自绘右键菜单、确认框与重命名框 + 触摸拖动排序。支持直接打字搜索，Esc 分层处理。
 
 import { EdgeHotzone } from "edge_zone.slint";
 import {
@@ -15,8 +11,7 @@ import { AddWindow } from "add_window.slint";
 import { PropsWindow } from "props_window.slint";
 import { SettingsPop } from "settings_pop.slint";
 
-// 热区窗口由 Rust 侧按显示器创建多份，转发导出让 include_modules! 生成组件；
-// 添加与属性窗口从 Rust 侧独立创建，也要从这里转发导出
+// 热区、添加、属性窗口由 Rust 独立创建，Theme 和列表类型也要给 Rust 用，所以统一在这里转发导出
 export { EdgeHotzone }
 export { Theme, UiTab, UiRow, UiEntry, SearchHit, AddItem, AddRow }
 export { AddWindow, PropsWindow }
@@ -26,10 +21,9 @@ export { AddWindow, PropsWindow }
 // 6 打开所在位置 7 属性 8 按名称排序 9 移出本分页 10 重新定位
 // 11 添加（打开添加窗口）12 新建分页 13 重命名分页 14 删除分页
 
-// 网格几何常量（与 Rust 侧 panel_ui::grid 的常量保持一致）
+// 网格几何常量由 Rust 侧 panel_ui::grid 写入下面的属性，这里只引用、不另写数值
 // PAD=12 SP=8 名称区 22（18 文字 + 4 间距）
 
-// 按键提示：键帽样式的按键名加一句说明（搜索覆盖层底部）。宽度随内容
 component KeyHint inherits Rectangle {
     in property <string> key;
     in property <string> label;
@@ -61,8 +55,9 @@ component KeyHint inherits Rectangle {
     }
 }
 
-// 面板空白处收搜索用的触摸区：左键按下后位移超 6px（与标签/条目拖动阈值一致），或手势被外层
-// 滚动 / 移动窗口接管（cancel）都算拖动，松手不触发；未按键的悬停 move 不算（move 须 self.pressed）。
+// 面板空白处的触摸区：区分"单击空白"和"拖动滚动"。左键按下后位移超过 6px（跟标签、条目拖动阈值一致），
+// 或手势被外层滚动/移动窗口接管（cancel），都算拖动，松手不触发 blank-tap；没按键时的悬停移动也不算。
+// 右键松手发 right-tap，用来弹空白处右键菜单。
 component BlankCollapseArea inherits TouchArea {
     callback blank-tap();
     callback right-tap(length, length);
@@ -92,8 +87,7 @@ component BlankCollapseArea inherits TouchArea {
     }
 }
 
-// 标签栏里的一页，与选项芯片同一副样子：胶囊形、素底，当前页的边框是操作蓝的实线。
-// 尺寸、间距与起点由 Rust 侧下发（App 的 tab-* 属性），拖动排序的落点按它们换算
+// 标签栏里的一页（胶囊芯片）：宽高、间距与位置由外层按 root.tab-* 属性给
 component TabButton inherits Rectangle {
     in property <string> label;
     in property <bool> is-system;
@@ -101,7 +95,6 @@ component TabButton inherits Rectangle {
     in property <int> index;
     in property <bool> drag-from;
     in property <bool> drag-target;
-    // 当前拖动的落点下标（App 传入 root.tab-drag-indicator）
     in property <int> drop-indicator;
     callback selected(int);
     callback context(int, length, length);
@@ -113,13 +106,11 @@ component TabButton inherits Rectangle {
     border-radius: 9999px;
     background: root.drag-target || ta.has-hover ? Theme.hover
         : root.current ? Theme.selected-bg : transparent;
-    // 正被拖动的那一个变淡
     opacity: root.drag-from ? 0.4 : 1.0;
     animate background, opacity { duration: 150ms; }
 
     ta := TouchArea {
         mouse-cursor: pointer;
-        // 拖动阈值 6px：超过即进入标签拖动排序
         property <length> press-x: 0px;
         property <length> press-y: 0px;
         property <bool> dragging: false;
@@ -129,8 +120,8 @@ component TabButton inherits Rectangle {
                 press-y = ta.mouse-y;
             }
             if (e.kind == PointerEventKind.cancel) {
-                // 手势被外层接管或系统中断：TouchArea 已释放 grab，之后不会再发 up，
-                // 必须在这里复位，否则下次单击会误入上面的 drag-commit 分支误换位
+                // 手势被外层抢走或系统打断时会收到 cancel，TouchArea 之后不会再发 up：
+                // 必须在这里复位拖动状态，否则下次单击会误入 drag-commit 分支误换位
                 if (dragging) {
                     dragging = false;
                     root.drag-cancelled();
@@ -150,7 +141,7 @@ component TabButton inherits Rectangle {
         }
         moved => {
             if (root.is-system) {
-                return; // 系统工具固定第一，不进入拖动排序
+                return; // 系统工具固定第一，不参与拖动排序
             }
             if (!dragging && Math.abs(ta.mouse-x - press-x) > 6px) {
                 dragging = true;
@@ -176,9 +167,8 @@ component TabButton inherits Rectangle {
     }
 }
 
-// 网格里的一个条目。格子宽 cell-w（不小于标签的最小阅读宽度），高是图标加名称区；
-// 图标绘制尺寸 icon-w 跟随图标档位，小图标档格子比图标宽（间距拉开、标签放得下）。
-// 格子的内边距、间距都由调用处给，这里不写数值
+// 网格条目：格子宽 cell-w 有最小阅读宽度保底，图标绘制宽 icon-w 单独按档位给。
+// 小图标档格子比图标宽，标签名称才截不断；格子高是图标宽加名称区高
 component EntryCell inherits Rectangle {
     in property <UiEntry> entry;
     in property <length> cell-w;
@@ -206,7 +196,7 @@ component EntryCell inherits Rectangle {
             }
             if (e.kind == PointerEventKind.up) {
                 if (e.button == PointerEventButton.left) {
-                    // App 侧按 root.drag-active 区分"拖动放手"与"普通点击"
+                    // 左键松手总是发 activated，由外层按 root.drag-active 区分拖动放手还是普通点击
                     root.activated(root.entry.entry-id);
                     root.is-dragging = false;
                 } else if (e.button == PointerEventButton.right) {
@@ -225,9 +215,7 @@ component EntryCell inherits Rectangle {
         }
     }
 
-    // 图标格：配件网格那样的圆角方卡，但平时不画底，让图标自己说话，只在鼠标悬停时
-    // 浮起一层。没有图标（还在提取，或取不到）时是浅色卡片加一个空心方框；
-    // 失效/置灰只让图标本身变淡，名称变次要色，角标保持醒目
+    // 图标底卡平时透明，悬停才浮起一层；图标没就绪时画占位底
     icon-box := Rectangle {
         y: 0;
         width: root.icon-w;
@@ -245,8 +233,7 @@ component EntryCell inherits Rectangle {
             height: 100%;
             opacity: root.entry.invalid || root.entry.dimmed ? 0.38 : 1.0;
         }
-        // 占位：居中的空心圆角方框，边长是格子的 44%；动作类系统工具没有系统图标，
-        // 在同一个占位底上画矢量图标
+        // 占位：居中的空心圆角方框；系统工具在框里画矢量图标
         if !root.entry.has-icon: Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -269,7 +256,6 @@ component EntryCell inherits Rectangle {
                 border-color: Theme.text-dim;
             }
         }
-        // 失效角标：右上角小圆点加叹号
         if root.entry.invalid: Rectangle {
             x: parent.width - 12px;
             y: 0;
@@ -303,10 +289,9 @@ component EntryCell inherits Rectangle {
     }
 }
 
-// 通用确认框（关机、重启、睡眠、休眠、注销等有后果的动作）。
-// 样式是官网的工具卡片：圆角 18、实底、一圈细线。
-// 封装成子组件：PopupWindow 内部元素不能从外部组件访问（slint#4438），
-// 焦点交给内部 FocusScope 也要借这里的 public function。
+// 通用确认框（关机、重启、删除分页等有后果的操作）。
+// 必须封装成独立子组件：PopupWindow 里的元素从外部组件直接访问不到（slint#4438），
+// 要把键盘焦点交给里面的 FocusScope，只能靠对外暴露的 public function。
 component ConfirmDialog inherits PopupWindow {
     callback accepted();
     callback cancelled();
@@ -372,7 +357,7 @@ component ConfirmDialog inherits PopupWindow {
     }
 }
 
-// 重命名框（分页与条目共用）。
+// 重命名框（分页与条目共用）
 component RenameDialog inherits PopupWindow {
     callback confirmed(string);
     callback cancelled();
@@ -445,20 +430,17 @@ export component App inherits Window {
     icon: @image-url("icon.png");
     default-font-family: "Microsoft YaHei UI";
 
-    // 外观。dark 由 Rust 按设置写入，与 Theme 双向同步
+    // dark 由 Rust 按设置写入，与 Theme 双向同步
     in-out property <bool> dark <=> Theme.dark;
 
-    // ---- 几何（Rust 侧按 panel_ui::grid 的常量写入，这里只引用，不另写数值） ----
-    // 网格四周的内边距、条目间距、图标下方的名称区高度
+    // ---- 网格与标签栏几何（Rust 按 panel_ui::grid 的常量写入，这里只引用） ----
     in property <length> grid-pad;
     in property <length> grid-gap;
     in property <length> cell-name-area;
-    // 标签栏的高（顶部模式）或宽（左侧模式）
     in property <length> tab-bar-h;
     in property <length> tab-bar-w;
-    // 网格格子的宽（Rust 侧按 max(图标尺寸, CELL_MIN_W) 写入；小图标档格子比图标宽）
+    // 格子宽由 Rust 按 max(图标尺寸, 最小格子宽) 写入，小图标档格子比图标宽
     in property <length> cell-w;
-    // 标签芯片的宽与高、芯片间距、标签栏首端留白
     in property <length> tab-w;
     in property <length> tab-h;
     in property <length> tab-gap;
@@ -470,34 +452,31 @@ export component App inherits Window {
     in property <[UiRow]> rows;
     in property <int> icon-size: 64;
     in property <bool> tab-bar-left;
-    // 搜索
     in-out property <string> search-query;
-    // 顶部标签栏的搜索入口是否展开：默认收起成放大镜图标，单击图标、直接打字或
-    // 单击面板空白处置真（内容为空时）；按 Esc（内容为空）或单击空白处收回；
-    // 查询词非空时始终保持展开
+    // 顶部搜索框是否展开：默认收起成放大镜图标，单击图标或直接打字展开；
+    // 查询词为空时按 Esc 或单击面板空白处收回；查询词非空时始终保持展开
     in-out property <bool> search-open;
     in property <[SearchHit]> search-hits;
     in-out property <int> search-selected;
-    // 菜单上下文（右键触发时 Rust 先设置，再同步弹出）
+    // 右键菜单的可用项与勾选状态：右键时由 Rust 先设置再同步弹出菜单
     in property <bool> menu-can-admin;
     in property <bool> menu-checked-admin;
     in property <bool> menu-invalid;
     in property <bool> menu-has-path;
     in property <bool> menu-can-props;
-    // 右键菜单的弹出位置（内容区坐标，弹出层就放在内容区里）。三个菜单共用：同时只会开一个
+    // 菜单弹出位置（内容区坐标）：三个右键菜单同时只开一个，共用这两个坐标
     in-out property <length> menu-x;
     in-out property <length> menu-y;
-    // 内容区的尺寸：菜单放不下时要贴它的边
+    // 内容区尺寸：菜单放不下时用来贴边
     property <length> content-w: root.width - (root.tab-bar-left ? root.tab-bar-w : 0px);
     property <length> content-h: root.height - (root.tab-bar-left ? 0px : root.tab-bar-h);
-    // 标签右键菜单的条目：由 Rust 在右键时按系统工具标签/普通标签生成
+    // 标签右键菜单项：Rust 在右键时按系统工具标签或普通标签生成
     in property <[MenuEntry]> tab-menu-entries;
-    // 弹出物文案
     in property <string> confirm-title;
     in property <string> confirm-message;
     in property <string> rename-title;
     in-out property <string> rename-value;
-    // 条目拖动（浮层与指示线在 viewport 坐标系）
+    // 条目拖动状态：浮层与指示线的坐标都在网格 viewport 坐标系里
     in-out property <bool> drag-active;
     in-out property <image> drag-icon;
     in-out property <length> drag-x;
@@ -506,29 +485,27 @@ export component App inherits Window {
     in-out property <length> drag-indicator-x;
     in-out property <length> drag-indicator-y;
     in-out property <int> drag-indicator-index;
-    // 标签拖动
     in-out property <bool> tab-drag-active;
     in-out property <int> tab-drag-from;
     in-out property <int> tab-drag-indicator;
-    // 顶部标签条带的横向滚动（左侧模式没有条带，属性恒为 0；条带把自己的几何报上来）
+    // 顶部标签条带的横向滚动量（左侧模式没有条带，恒为 0）
     in-out property <length> tab-strip-offset;
     out property <length> tab-strip-width;
     out property <length> tab-strip-content-width;
 
-    // ---- 设置（右上角三横线呼出的小气泡）----
-    // 主题值与 Rust 的 Theme 枚举对应：0 跟随系统 1 浅色 2 深色
+    // ---- 设置气泡 ----
+    // 主题值对应 Rust 的 Theme 枚举：0 跟随系统 1 浅色 2 深色
     in-out property <int> settings-theme;
-    // 配色行：十二张家族色卡的预览数据与当前选中家族（序号是家族在
-    // ColorFamily::ALL 里的位置，0 苹果蓝 1 紫丁香 …，见 icondock-core model.rs）
+    // 家族序号对应 core 的 ColorFamily::ALL 位置
     in property <[FamilySwatch]> color-families;
     in-out property <int> settings-color-family;
     in-out property <bool> settings-autostart;
     in-out property <bool> settings-tray-icon;
     in-out property <bool> settings-hide-icons;
-    // 热键行的显示组合；默认值与设置的默认组合一致，快照与文档截图不走生产组装也有合理显示
     in-out property <bool> settings-hotkey-recording;
+    // 默认值与设置默认热键一致，让不走完整生产组装的快照和文档截图也有正常显示
     in property <string> settings-hotkey-display: "Ctrl+Alt+Space";
-    // 红字状态（注册失败、不可用键），空串表示没有
+    // 热键报错文字（注册失败、不可用键），空串表示正常
     in property <string> settings-hotkey-status;
     callback settings-theme-changed(int);
     callback settings-family-changed(int);
@@ -536,9 +513,9 @@ export component App inherits Window {
     callback settings-tray-icon-changed(bool);
     callback settings-hide-icons-changed(bool);
     callback settings-icon-size-changed(int);
-    // 气泡打开时通知 Rust：点外面自动关掉的那条关闭路感知不到，重开即"上次录制已结束"
+    // 气泡打开时通知 Rust：点气泡外面自动关闭那条路触发不到关闭回调，重开一次就当"上次录制已结束"清掉残留状态
     callback settings-opened();
-    // 设置气泡的当前页：0 主题、1 配色、2 通用
+    // 设置气泡当前页：0 主题、1 配色、2 通用
     in-out property <int> settings-page;
     callback settings-hotkey-start();
     callback settings-hotkey-cancel();
@@ -571,7 +548,7 @@ export component App inherits Window {
 
     forward-focus: key-scope;
 
-    // 面板显示后由 Rust 侧调用，把键盘焦点交给 Esc 处理域
+    // 面板显示后由 Rust 调用，把键盘焦点交给处理全局按键的 key-scope
     public function focus-input() {
         key-scope.focus();
     }
@@ -584,27 +561,24 @@ export component App inherits Window {
     public function show-rename() {
         rename-pop.show();
     }
-    // 单击面板空白处：查询词为空时把搜索栏收回成图标。
-    // 输入框随收起被销毁，收回前先把键盘焦点交还给打字处理域，否则焦点落空、打字没反应
-    // （焦点不在主窗口上时，如重命名弹窗，focus() 作用于各自窗口，不打断弹窗输入）。
+    // 查询词为空时收起搜索框，并在输入框销毁前把焦点交还给 key-scope：
+    // 不然焦点落空，"打字即搜索"就没反应了（重命名弹窗开着时不会打断弹窗里的输入）
     public function collapse-search() {
         if (root.search-query == "") {
             key-scope.focus();
             root.search-open = false;
         }
     }
-    // 设置气泡的打开入口（快照测试用；正常由三横线按钮直接弹出）
+    // 打开设置气泡：弹窗后通知 Rust 同步录制态，清掉上次点外面关掉时可能残留的热键录制标志
     public function open-settings() {
         settings-pop.show();
-        // 打开即同步一次录制态：点外面自动关掉气泡的路感知不到关闭，
-        // 残留的录制标志会一直吞热键，重开就是明确的"上次录制已结束"信号
         root.settings-opened();
     }
     public function close-rename() {
         rename-pop.close();
     }
 
-    // 面板底：圆角 12、毛玻璃质感的半透明底，系统 Mica 从底下透出来；四周一圈细线
+    // 面板底：半透明让系统 Mica 透出来，外圈一圈细线
     Rectangle {
         border-radius: 12px;
         background: Theme.panel-bg;
@@ -613,7 +587,7 @@ export component App inherits Window {
         clip: true;
 
         // ---- 左侧标签栏模式 ----
-        // 坐标必须写明：只给尺寸不给坐标的元素，会被摆在父元素的正中间
+        // x、y 必须写明：只给尺寸不给坐标的元素会被 Slint 摆在父容器正中间
         if root.tab-bar-left: Rectangle {
             x: 0;
             y: 0;
@@ -646,8 +620,7 @@ export component App inherits Window {
                             root.tab-drag-active = true;
                             root.tab-drag-from = i;
                         }
-                        // 落点：按"芯片高加间距"换算成行号：(y - 首端留白) / (芯片高 + 间距)
-                        // 向下取整，clamp 到分页数内
+                        // 落点：按"标签高 + 间距"把纵坐标换算成行号，夹在有效范围内
                         root.tab-drag-indicator = Math.clamp(
                             Math.floor((y - root.tab-pad) / (root.tab-h + root.tab-gap)),
                             0, root.tabs.length - 1);
@@ -658,7 +631,6 @@ export component App inherits Window {
                     }
                     drag-cancelled => { root.tab-drag-active = false; }
                 }
-                // 新建分页
                 Rectangle {
                     height: root.tab-h;
                     border-radius: 9999px;
@@ -670,9 +642,7 @@ export component App inherits Window {
                     }
                     PlusIcon {}
                 }
-                // 弹性空白：把设置入口推到标签栏最右
                 Rectangle { horizontal-stretch: 1; }
-                // 设置入口（右上角）
                 Rectangle {
                     width: root.tab-h;
                     height: root.tab-h;
@@ -686,7 +656,6 @@ export component App inherits Window {
                     MenuIcon {}
                 }
             }
-            // 与内容区之间的分隔线
             Rectangle {
                 x: parent.width - 1px;
                 y: 0;
@@ -704,7 +673,7 @@ export component App inherits Window {
             height: root.tab-bar-h;
 
             WindowMoveArea {
-                // 条带外的顶部栏空白（间隙、内边距）：拖动移动窗口，单击收搜索
+                // 条带外的顶部栏空白：按住拖动移动窗口，单击收起搜索框
                 BlankCollapseArea {
                     width: 100%;
                     height: 100%;
@@ -718,36 +687,32 @@ export component App inherits Window {
                 padding-bottom: (root.tab-bar-h - root.tab-h) / 2;
                 spacing: root.tab-gap;
 
-                // 标签条带：分页多到放不下时横向滚动，芯片永远保持完整宽度。
-                // 随剩余宽度伸缩，右侧的弹性空白、搜索框与设置入口留在条带外面不动
+                // 标签条带：分页多到放不下时横向滚动，标签芯片保持完整宽度；搜索框与设置入口留在条带外不动
                 tab-flick := Flickable {
-                    // 条带要占满标签区：剩余宽度按 stretch 比例分给条带与右边的弹性空白，
-                    // 取一个悬殊的比例让空白缩到不足一像素（两者之和不变，搜索框位置不动）
+                    // 给悬殊的拉伸比例 1000：让右边弹性空白被压到不足一像素，
+                    // 剩余宽度几乎全给条带，同时搜索框的位置不被挤动
                     horizontal-stretch: 1000;
                     height: root.tab-h;
-                    // 内容宽度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
-                    // 下面的视口是手算坐标的 Rectangle，不算数。不写的话内容宽恒等于自身宽，
-                    // 滚轮与拖动都被当成无事可做。取"标签加加号的总宽"与条带宽的较大者：
-                    // 内容不满一屏时不该滚
+                    // content-width 必须显式写给 Flickable：它的自动宽度只认布局容器，
+                    // 下面的视口是手算坐标的 Rectangle，不算数。不写的话内容宽恒等于视口宽，滚轮与拖动全失效。
+                    // 内容不满一屏时取条带自身宽，避免空滚
                     content-width: Math.max(tab-flick.width,
                         root.tabs.length * (root.tab-w + root.tab-gap) + root.tab-h + root.tab-pad);
                     content-height: root.tab-h;
-                    // 拖动与滚轮都交给下面的 TouchArea：Flickable 自带的鼠标平移会在按下后
-                    // 延迟转发、超出 8 像素就抢走子元素的事件，标签的拖动排序会整个失效
+                    // 必须关掉 Flickable 自带的鼠标拖动与平移：它会在按下后延迟转发事件、
+                    // 移动超 8px 就抢走标签的事件，导致标签拖动排序失效。拖动与滚轮改由下面的 TouchArea 处理
                     interactive: false;
                     mouse-drag-pan-enabled: false;
                     content-x: -root.tab-strip-offset;
 
-                    // 条带的几何报给根组件：根的属性不能引用条件元素里的 id
+                    // 条带尺寸报给根组件：根组件的属性表达式访问不到 if 条件分支内部元素的 id
                     changed width => { root.tab-strip-width = tab-flick.width; }
                     changed content-width => { root.tab-strip-content-width = tab-flick.content-width; }
 
-                    // 当前分页的芯片在条带内容坐标系里的左右边界
                     private property <length> chip-left:
                         root.current-tab * (root.tab-w + root.tab-gap);
                     private property <length> chip-right: self.chip-left + root.tab-w;
-                    // 跟着当前分页走的变化：切到视野外的分页时把条带滚到让它的芯片完整可见，
-                    // 已经在视野里就原地不动
+                    // 切到视野外的分页时自动滚动条带让它的标签完整露出；已经在视野里就不动
                     private property <int> watched-tab: root.current-tab;
                     changed watched-tab => {
                         root.tab-strip-offset =
@@ -758,17 +723,15 @@ export component App inherits Window {
                                 : tab-flick.chip-left;
                     }
 
-                    // 视口：标签与加号同一坐标系，落点换算只认这一层。
-                    // x、y 必须写：只给尺寸的容器会被摆在视口正中
+                    // 视口：标签与加号共用的坐标系，落点换算以这层为准。x、y 必须写，否则会被摆在视口正中
                     tab-viewport := Rectangle {
                         x: 0;
                         y: 0;
                         width: tab-flick.content-width;
                         height: root.tab-h;
 
-                        // 条带的空白处（声明在标签循环之前，标签的 TouchArea 在上面先拿到
-                        // 点击与拖动）：拖动交给 WindowMoveArea 移动窗口，单击收搜索、
-                        // 滚轮平移留给 TouchArea
+                        // 条带空白处：拖动交给 WindowMoveArea 移窗口，单击收搜索，滚轮横向平移条带。
+                        // 必须声明在下面的标签循环之前：放在后面会盖在标签上面，吞掉标签的点击与拖动
                         WindowMoveArea {
                             tab-pan := BlankCollapseArea {
                                 x: 0;
@@ -811,8 +774,7 @@ export component App inherits Window {
                                     root.tab-drag-active = true;
                                     root.tab-drag-from = i;
                                 }
-                                // 落点：按"芯片宽加间距"换算成列号。x 是条带内容坐标系里的
-                                // 位置（相对条带内容左端），滚动量已经由视口的平移扣掉
+                                // x 已经在条带内容坐标系里（视口平移已扣掉滚动量），直接按"标签宽 + 间距"算列号
                                 root.tab-drag-indicator = Math.clamp(
                                     Math.floor(x / (root.tab-w + root.tab-gap)),
                                     0, root.tabs.length - 1);
@@ -823,7 +785,6 @@ export component App inherits Window {
                             }
                             drag-cancelled => { root.tab-drag-active = false; }
                         }
-                        // 新建分页：跟在最后一个标签后面，随标签一起滚动
                         Rectangle {
                             x: root.tabs.length * (root.tab-w + root.tab-gap);
                             y: 0;
@@ -840,22 +801,19 @@ export component App inherits Window {
                         }
                     }
                 }
-                // 弹性空白：把搜索栏与设置入口推到栏右
                 Rectangle { vertical-stretch: 1; }
-                // 搜索入口（仅顶部栏模式）：默认收起成一个放大镜图标，单击图标或直接打字才展开；
-                // 展开后保持展开，内容为空时按 Esc 收起。不按"失去焦点"收起：弹出物（设置气泡）
-                // 抢走焦点时收起会销毁输入框，弹出物关闭后界面库把焦点还给已销毁的元素，焦点落空，
-                // 「打字即搜索」在下次唤出面板前都用不了。
-                // 文本与 root.search-query 双向绑定，两条输入路汇聚到同一个搜索状态
+                // 展开的顶部搜索框。
+                // 绝不按"失去焦点"自动收起：设置气泡这类弹出窗抢走焦点时若销毁输入框，
+                // 弹出窗关闭后 Slint 会把焦点还给已销毁的元素，焦点落空，之后"打字即搜索"就失效了。
+                // 只在查询词为空时按 Esc（下面拦截）或单击空白处（collapse-search）收起
                 if root.search-open || root.search-query != "": FocusScope {
                     width: 240px;
                     height: root.tab-bar-h - 12px;
-                    // 展开即把键盘焦点交给输入框（用 FocusScope 包住才能在展开的那一拍聚焦）
+                    // 展开的那一拍把焦点交给输入框：必须用外层 FocusScope 包一下再 self.focus() 才能做到
                     forward-focus: search-field;
                     init => { self.focus(); }
-                    // 焦点在输入框里时 Esc 到不了铺满窗口的 Esc 处理域（它不是这里的祖先），
-                    // 由这一层先收搜索栏：内容为空就收起并把焦点还给 Esc 处理域，
-                    // 内容非空则原样上抛，交给原有的 Esc 分层去清搜索
+                    // 输入框持有焦点时 Esc 先到这一层（铺满窗口的 key-scope 不是它的祖先，收不到）：
+                    // 内容为空就收起搜索框并把焦点还给 key-scope；非空放行，交给原有 Esc 逻辑清查询词
                     key-pressed(e) => {
                         if (e.text == Key.Escape && root.search-query == "") {
                             root.search-open = false;
@@ -886,7 +844,6 @@ export component App inherits Window {
                     }
                     SearchIcon {}
                 }
-                // 设置入口（栏右端）
                 Rectangle {
                     width: root.tab-h;
                     height: root.tab-h;
@@ -900,7 +857,6 @@ export component App inherits Window {
                     MenuIcon {}
                 }
             }
-            // 与内容区之间的分隔线
             Rectangle {
                 x: 0;
                 y: parent.height - 1px;
@@ -917,15 +873,13 @@ export component App inherits Window {
             width: parent.width - (root.tab-bar-left ? root.tab-bar-w : 0px);
             height: parent.height - (root.tab-bar-left ? 0px : root.tab-bar-h);
 
-            // 宽度变化（缩放窗口）→ Rust 重算列数并重建行模型
+            // 窗口缩放导致宽度变化时通知 Rust 重算列数并重建行模型
             changed width => { root.grid-width-changed(self.width); }
 
-            // 三个右键菜单都是自绘的弹出卡片：界面库自带的菜单不跟随主题。
-            // 放不下时贴着内容区的边
-            // 分页空白处（添加 / 按名称排序 / 新建分页 / 退出）。
-            // 动作编号 21–24 是这个菜单专用的：它不经 Rust 就弹出，分派时不能依赖
-            // "上次右键的是谁"（编号定义在 panel_ui/menus.rs）。
-            // 退出不只在托盘菜单：设置里可以把托盘图标关掉，关掉之后从这里退出
+            // 三个自绘右键菜单的坐标都夹在内容区范围内，放不下时贴边。
+            // 空白处右键菜单的动作编号 21–24 是这里专用的（编号定义在 panel_ui/menus.rs）：
+            // 菜单不经 Rust 就直接弹出，分发时不能依赖"上次右键的是谁"；
+            // 退出也放在这里，是因为设置里可以关掉托盘图标
             blank-menu := ContextMenu {
                 x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
                 y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
@@ -938,7 +892,7 @@ export component App inherits Window {
                 ];
                 picked(act) => { root.menu-action(act); }
             }
-            // 条目右键菜单（4.7）。上下文属性由 Rust 在 menu-requested 回调里同步设置
+            // 条目右键菜单：可用项与勾选态由 Rust 在 menu-requested 回调里同步设置
             entry-menu := ContextMenu {
                 x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
                 y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
@@ -975,8 +929,8 @@ export component App inherits Window {
                 ];
                 picked(act) => { root.menu-action(act); }
             }
-            // 标签右键菜单：普通标签保持「重命名/删除/添加/新建分页」即点即关；
-            // 系统工具标签不放重命名/删除，改列 15 个工具勾选项（动作 31..=45，点中不收菜单）
+            // 标签右键菜单：普通标签即点即关；系统工具标签列出工具勾选项（动作 31..=45），
+            // 配合 keep-open-from: 31 做到点一下切换勾选、菜单不关，可以连续勾选
             tab-menu := ContextMenu {
                 x: Math.max(0px, Math.min(root.menu-x, root.content-w - self.width));
                 y: Math.max(0px, Math.min(root.menu-y, root.content-h - self.height));
@@ -985,7 +939,7 @@ export component App inherits Window {
                 picked(act) => { root.menu-action(act); }
             }
 
-            // 网格：行分组，Flickable 纵向滚动（G2 探针结构）。搜索时整个让位给覆盖层
+            // 图标网格：两层 for 按行展开；有查询词时隐藏，让位给搜索覆盖层
             flick := Flickable {
                 x: 0;
                 y: 0;
@@ -993,25 +947,22 @@ export component App inherits Window {
                 height: 100%;
                 visible: root.search-query == "";
 
-                // 内容高度必须显式写给 Flickable：它的自动算法只合并布局类型的子元素，
-                // 下面这个视口是手算坐标的 Rectangle，不算数。不写的话 content-height
-                // 恒等于自身高度，滚轮与拖动都被当成无事可做。
-                // 取值是"行总高"与视口高的较大者：内容不满一屏时不该滚
+                // content-height 必须显式写给 Flickable：它的自动高度只认布局容器，
+                // 下面手算坐标的 viewport 是 Rectangle 不算数，不写的话内容高恒等于视口高，滚轮全被丢弃。
+                // 不满一屏时取视口高，避免空滚
                 content-height: Math.max(flick.height,
                     2 * root.grid-pad + root.rows.length
                         * (root.icon-size * 1px + root.cell-name-area + root.grid-gap));
 
-                // viewport 容器：拖动浮层、指示线与网格同一坐标系，换算只在此一处。
-                // 高度跟着 content-height 走；行坐标手写（显式 y/height），避免布局循环。
-                // x、y 必须写：只给尺寸的容器会被摆在视口正中，条目多到要滚动时上下各溢出一半，
-                // 第一行就被标签栏挡住了
+                // viewport：拖动浮层、指示线与网格行共用的坐标系。行坐标手算（显式给 y/height），不走布局循环。
+                // x、y 必须写：只给尺寸的元素会被 Slint 摆在视口正中，条目多、需要滚动时第一行会被标签栏挡住
                 viewport := Rectangle {
                     x: 0;
                     y: 0;
                     width: flick.width;
                     height: flick.content-height;
 
-                    // 空白区域（行之外）：左键单击收搜索（拖动滚动网格后松手不收），右键弹空白菜单
+                    // 网格空白区域：左键单击收起搜索（拖动滚动后松手不算单击），右键弹空白处菜单
                     blank-touch := BlankCollapseArea {
                         width: 100%;
                         height: 100%;
@@ -1023,7 +974,6 @@ export component App inherits Window {
                         }
                     }
 
-                    // 插入位置指示线（拖动排序）：落在落点格子的左边界上，高到名称区为止
                     if root.drag-indicator-visible: Rectangle {
                         x: root.drag-indicator-x;
                         y: root.drag-indicator-y;
@@ -1046,9 +996,8 @@ export component App inherits Window {
                             name-area: root.cell-name-area;
                             activated(id) => {
                                 if (root.drag-active) {
-                                    // 拖动放手：提交落点（Rust 侧按记录的指示下标执行移动）。
-                                    // 先收拖动状态再提交：提交会重建行模型，发出这个回调的格子
-                                    // 随之被释放，之后再回头给根属性赋值会被整条跳过
+                                    // 必须先清拖动状态再调 entry-dropped：提交会重建行模型、销毁当前格子，
+                                    // 之后再给根属性赋值时，Slint 从已销毁格子往上找不到根组件，赋值会被静默跳过
                                     root.drag-active = false;
                                     root.drag-indicator-visible = false;
                                     root.entry-dropped(id);
@@ -1056,12 +1005,11 @@ export component App inherits Window {
                                     root.entry-activated(id);
                                 }
                             }
-                            // 鼠标在条目内的位置，加上条目在行内的位置、行在滚动区里的位置，
-                            // 才是滚动区内容系的坐标。漏掉行的那一段时，第二行往后的条目
-                            // 菜单会弹错位置、拖动的落点会算到上一行去
+                            // 位置要算"鼠标在条目内的位置 + 条目在行内的位置 + 行在滚动内容里的位置"：
+                            // 漏掉行的那一段，第二行往后右键菜单会弹错位置、拖动落点会算到上一行去
                             menu-requested(id, mx, my) => {
                                 root.entry-menu-requested(id);
-                                // 菜单挂在内容区上而不是滚动区里，再加上滚动偏移换到可视区
+                                // 菜单挂在内容区上（不在滚动区里），所以还要加上 flick.content-y 换成可视区坐标
                                 root.menu-x = row-item.x + cell-item.x + mx;
                                 root.menu-y = row-item.y + cell-item.y + my + flick.content-y;
                                 entry-menu.show();
@@ -1081,7 +1029,6 @@ export component App inherits Window {
                         }
                     }
 
-                    // 拖动浮层：跟随鼠标的图标，不带底
                     if root.drag-active: Rectangle {
                         x: root.drag-x - root.icon-size * 1px / 2;
                         y: root.drag-y - root.icon-size * 1px / 2;
@@ -1098,10 +1045,8 @@ export component App inherits Window {
                 }
             }
 
-            // 常显滚动条：叠在网格右侧的内边距空白里（条目右缘之外），纵向与
-            // Flickable 对齐。网格几何常量不动，滚动条落进右边距的留白。
-            // visible 写在外层容器上与网格一起让位给搜索覆盖层；不写实例上——
-            // 实例上的 visible 会覆盖组件内"不足一屏整根不画"的条件
+            // 网格滚动条叠在右侧内边距里，不收窄格子。
+            // visible 写在外层容器上跟网格一起让位给搜索：写在 ScrollBar 实例上会覆盖它内部"不足一屏不画"的条件
             Rectangle {
                 visible: root.search-query == "";
                 x: parent.width - root.grid-pad;
@@ -1117,21 +1062,19 @@ export component App inherits Window {
                 }
             }
 
-            // ---- 搜索覆盖层（4.5）：盖在当前分页内容上 ----
-            // 网格此时不显示，所以这里不再铺底：铺半透明底会让图标从下面透出来，
-            // 铺实底又会和面板其余部分（Mica）割裂
+            // ---- 搜索覆盖层：查询词非空时盖在当前分页上 ----
+            // 不铺底色：网格此时已隐藏，铺半透明底多余，铺实底又会挡住面板底下的 Mica 质感
             if root.search-query != "": Rectangle {
                 width: 100%;
                 height: 100%;
 
-                // 接住鼠标事件，不让它们落到下面已经不显示的网格上
+                // 空 TouchArea 接住鼠标事件，不让点击穿透到下面的层
                 TouchArea {}
 
                 VerticalLayout {
                     padding: root.grid-pad;
                     spacing: 12px;
 
-                    // 搜索框：胶囊形、44 高，放大镜、查询词、结果数
                     Rectangle {
                         height: 44px;
                         border-radius: 9999px;
@@ -1161,8 +1104,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    // 结果列表：最多 50 条，上下键选择，Enter 启动。
-                    // 每一行选中时换成亮一级的白底，靠底色表达选中，不画描边
+                    // 结果列表：选中项用浅底色区分；上下键与 Enter 由根上的 key-scope 统一处理
                     flick-results := Flickable {
                         VerticalLayout {
                             spacing: 4px;
@@ -1177,7 +1119,7 @@ export component App inherits Window {
                                 hit-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { root.search-confirm(); }
-                                    // 悬停即选中，键盘与鼠标的所见一致
+                                    // 鼠标移到哪项就选中哪项，键盘与鼠标看到的选中态一致
                                     changed has-hover => {
                                         if (self.has-hover) { root.search-selected = hit.index; }
                                     }
@@ -1188,8 +1130,7 @@ export component App inherits Window {
                                     width: parent.width - 24px;
                                     height: parent.height;
                                     spacing: 12px;
-                                    // 图标格：没有图标时是占位底。
-                                    // 布局里固定尺寸的元素默认贴着行顶，要在行内居中得明说
+                                    // 横排布局里的固定尺寸图标格默认贴着行顶，要居中必须显式写对齐属性
                                     Rectangle {
                                         cross-axis-self-alignment: center;
                                         width: 28px;
@@ -1224,7 +1165,6 @@ export component App inherits Window {
                             }
                         }
                     }
-                    // 底部的按键提示
                     HorizontalLayout {
                         height: 24px;
                         spacing: 16px;
@@ -1239,7 +1179,7 @@ export component App inherits Window {
         }
     }
 
-    // 设置气泡（右上角三横线呼出）：紧贴标签栏下方，宽 336，点外面或点叉收起
+    // 设置气泡：贴着标签栏下方弹出，点外面或点叉关闭
     settings-pop := SettingsPop {
         page <=> root.settings-page;
         avail-h: root.height - (root.tab-bar-left ? 0px : root.tab-bar-h) - 2 * Theme.space-8;
@@ -1269,7 +1209,6 @@ export component App inherits Window {
         hotkey-modifier-released(text) => { root.settings-hotkey-modifier-released(text); }
     }
 
-    // 通用确认框（关机、重启、睡眠、休眠、注销与删除分页等）
     confirm-pop := ConfirmDialog {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -1279,7 +1218,6 @@ export component App inherits Window {
         cancelled => { root.confirm-cancelled(); }
     }
 
-    // 重命名框（分页与条目共用）
     rename-pop := RenameDialog {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -1289,8 +1227,8 @@ export component App inherits Window {
         cancelled => { root.rename-cancelled(); }
     }
 
-    // Esc 处理域：铺满窗口。鼠标事件放行（EventIgnored），不挡标签栏拖动；
-    // 关掉 focus-on-click：否则空白处按下会先被本层吞掉并抢焦点，下层空白触摸区收不到 down
+    // 全局键盘处理域：铺满窗口接 Esc、退格、方向键和直接打字。
+    // 必须写 focus-on-click: false：否则空白处按下会先被这一层抢焦点并吞掉按下事件，下层 BlankCollapseArea 收不到 down
     key-scope := FocusScope {
         focus-on-click: false;
         width: 100%;
@@ -1313,8 +1251,8 @@ export component App inherits Window {
                 root.search-confirm();
                 accept
             } else if (e.text != "" && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta) {
-                // 带修饰键的按键（Alt/Ctrl/Win）不是打字：单击 Alt 也会带着字符走到这里，
-                // 进搜索路由会把搜索栏凭空弹出来
+                // 单按 Alt/Ctrl/Win 时 e.text 也可能带字符：必须过滤掉这些修饰键，
+                // 否则单击一下 Alt 会被当成打字，凭空弹出搜索栏（Shift 放行给大写字母用）
                 root.search-open = true;
                 root.search-query = root.search-query + e.text;
                 root.search-query-changed(root.search-query);
@@ -1326,9 +1264,7 @@ export component App inherits Window {
     }
 }
 
-// 托盘图标：顶级组件。左键单击唤出面板，右键弹菜单（Rust 侧接线）。
-// icon.png 是托盘图标，由 scripts/make-icons.py 生成（源图已移出仓库、在 git 历史里；32 像素：界面库把它
-// 原样交给系统，给大图反而会被系统缩糊）。菜单里其余条目与气泡通知由后续里程碑加。
+// 托盘图标：单击、右键菜单动作由 Rust 接线。icon.png 是 32×32——Slint 把它原样交给系统，给大图反而会被系统缩糊
 export component DockTray inherits SystemTrayIcon {
     icon: @image-url("icon.png");
     tooltip: "IconDock";
@@ -1338,7 +1274,7 @@ export component DockTray inherits SystemTrayIcon {
     callback quit-requested();
     clicked => { root.tray-clicked(); }
 
-    // 退出入口之一：托盘图标可以在设置里关掉，关掉之后从面板空白处的右键菜单退出
+    // 退出入口之一：托盘图标可在设置里隐藏，所以面板空白处右键菜单里另留了一个退出项
     Menu {
         MenuItem {
             title: "退出 IconDock";

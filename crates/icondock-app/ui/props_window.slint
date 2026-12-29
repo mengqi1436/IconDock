@@ -1,7 +1,5 @@
-// 属性窗口（M4，方案 4.7）：显示并修改条目的显示名、目标路径/参数/工作目录、
-// 是否始终以管理员身份运行。独立顶层窗口：打开期间面板靠"自有弹出物计数"不失焦。
-// 路径/参数/工作目录只对快捷方式与文件可编辑（Rust 侧按目标类型设置开关）。
-// 样式是苹果官网的工具卡片：圆角 18、实底、一圈细线，靠留白分组，不铺色条。
+// 属性窗口：修改条目的显示名、目标路径/参数/工作目录、是否始终以管理员运行。
+// 独立顶层窗口，打开期间由 Rust 侧靠弹出物计数让面板不失焦。
 
 import {
     Theme, ThemedButton, CheckBox, FieldLabel, TextInputField,
@@ -19,23 +17,21 @@ export component PropsWindow inherits Window {
 
     in-out property <bool> dark <=> Theme.dark;
 
-    // 标题与类型徽标（只读展示）
     in property <string> entry-name;
     in property <string> type-name;
-    // 表单字段
     in-out property <string> name;
     in-out property <string> path;
     in-out property <string> args;
     in-out property <string> working-dir;
     in-out property <bool> run-as-admin;
-    // 按目标类型的可编辑开关（Rust 设置）
+    // 由 Rust 按目标类型设置：路径类字段、管理员选项是否允许改
     in property <bool> path-editable;
     in property <bool> admin-editable;
 
     callback confirmed(string, string, string, string, bool);
     callback cancelled();
 
-    // Esc 取消（焦点默认在窗口根 FocusScope）
+    // 默认焦点交给下面的 FocusScope，让 Esc 随时能取消窗口
     forward-focus: key-scope;
 
     Rectangle {
@@ -45,7 +41,7 @@ export component PropsWindow inherits Window {
         border-color: Theme.border;
         clip: true;
 
-        // 顶部标题条：可拖动。y 必须写：只给尺寸的元素会被摆在父元素正中
+        // y 必须写：只给尺寸不写坐标的元素会被 Slint 摆在父容器正中间
         Rectangle {
             x: 0;
             y: 0;
@@ -66,7 +62,6 @@ export component PropsWindow inherits Window {
                     overflow: TextOverflow.elide;
                     wrap: no-wrap;
                 }
-                // 目标类型
                 Rectangle {
                     cross-axis-self-alignment: center;
                     width: type-text.preferred-width + 2 * Theme.space-8;
@@ -85,7 +80,6 @@ export component PropsWindow inherits Window {
                 }
             }
         }
-        // 标题与表单之间的分隔线
         Rectangle {
             y: 51px;
             width: 100%;
@@ -133,7 +127,6 @@ export component PropsWindow inherits Window {
                 }
             }
 
-            // 始终以管理员身份运行
             admin-ta := TouchArea {
                 height: 36px;
                 enabled: root.admin-editable;

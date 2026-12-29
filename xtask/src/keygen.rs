@@ -1,7 +1,5 @@
-//! `cargo xtask keygen`：生成一对 ed25519 签名密钥（方案 9.3）。
-//!
-//! 公钥贴进应用内嵌位置（`crates/icondock-app/src/update/public_key.rs`），
-//! 私钥存 GitHub Secrets 的 `ICONDOCK_SIGNING_KEY`，不写进仓库。
+//! `cargo xtask keygen`：生成一对 ed25519 密钥。
+//! 公钥贴进应用里，私钥只放 GitHub Secrets（ICONDOCK_SIGNING_KEY），绝不能提交进仓库。
 
 use std::process::ExitCode;
 

@@ -1,8 +1,5 @@
-//! 系统工具分页的拖动排序。
-//!
-//! `Settings::enabled_tools` 这个向量本身就是系统分页从左到右、从上到下的显示顺序，
-//! 拖动改的是它并落盘（普通分页的拖动改的是布局里的条目顺序）。画面上的效果由快照测试
-//! `系统分页拖动后第0格显示重启的矢量图标` 锁着，这里锁数据与落盘。
+//! 系统工具分页的显示顺序就是 `Settings::enabled_tools` 向量顺序，拖动改它并落盘
+//! （普通分页改的是布局条目顺序）。这里只锁数据与落盘，图标画面另有快照测试覆盖。
 
 use icondock_core::model::{Settings, SystemTool};
 use icondock_core::storage;
@@ -13,7 +10,6 @@ use super::grid;
 use super::snapshots::{build_panel, install_platform, show_window, PANEL_HEIGHT, PANEL_WIDTH};
 use super::test_support::layout_with;
 
-/// 行模型里从左到右、从上到下的条目名（一个格子一条）。
 fn visible_names() -> Vec<String> {
     super::dispatch(|st| {
         let mut names = Vec::new();
@@ -41,7 +37,6 @@ fn drag_reboot_to_first_cell() {
     .expect("面板应当已初始化");
 }
 
-/// 默认九个工具的显示顺序（枚举顺序，"重启"在末尾）。
 const DEFAULT_ORDER: [&str; 9] = [
     "此电脑",
     "回收站",
@@ -54,7 +49,6 @@ const DEFAULT_ORDER: [&str; 9] = [
     "重启",
 ];
 
-/// 拖动"重启"到第 0 格之后的期望顺序。
 const EXPECTED: [&str; 9] = [
     "重启",
     "此电脑",
@@ -67,8 +61,6 @@ const EXPECTED: [&str; 9] = [
     "关机",
 ];
 
-/// 系统分页里拖动工具：松手后停在新位置，行模型与设置里的
-/// `enabled_tools` 同步变成新顺序，勾选集合不变。
 #[test]
 fn 系统分页拖动工具后行模型与设置同步改变() {
     install_platform();
@@ -76,7 +68,6 @@ fn 系统分页拖动工具后行模型与设置同步改变() {
     let (_app, windows, _) = build_panel(dir.path(), &layout_with(3), &Settings::default(), &[]);
     show_window(&windows.main, PANEL_WIDTH, PANEL_HEIGHT);
 
-    // 默认九项按枚举顺序，"重启"排在末尾
     assert_eq!(visible_names(), DEFAULT_ORDER, "拖动前应当是默认顺序");
 
     drag_reboot_to_first_cell();
@@ -102,7 +93,6 @@ fn 系统分页拖动工具后行模型与设置同步改变() {
     );
 }
 
-/// 拖动后的顺序落盘：从磁盘读回 settings.json，`enabled_tools` 是新顺序。
 #[test]
 fn 系统分页拖动后的顺序写进设置文件() {
     install_platform();
@@ -124,7 +114,6 @@ fn 系统分页拖动后的顺序写进设置文件() {
     );
 }
 
-/// 用同一份设置再建一次面板（模拟重启），系统分页的条目顺序保持拖动后的样子。
 #[test]
 fn 重启后系统分页保持拖动过的顺序() {
     install_platform();
@@ -150,7 +139,6 @@ fn 重启后系统分页保持拖动过的顺序() {
     );
 }
 
-/// 普通分页的拖动行为不变：条目在布局里换位并照旧落盘，系统工具的勾选集与顺序不受影响
 #[test]
 fn 普通分页的拖动照旧改布局并落盘() {
     install_platform();
@@ -170,7 +158,6 @@ fn 普通分页的拖动照旧改布局并落盘() {
         .expect("面板应当已初始化");
     }
 
-    // 布局里的顺序：第一条从下标 0 挪到下标 2（先移除再插入）
     let reloaded = storage::load_layout(dir.path())
         .expect("读布局不应失败")
         .into_value();
