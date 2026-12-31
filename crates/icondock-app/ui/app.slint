@@ -501,7 +501,6 @@ export component App inherits Window {
     in-out property <int> settings-color-family;
     in-out property <bool> settings-autostart;
     in-out property <bool> settings-tray-icon;
-    in-out property <bool> settings-hide-icons;
     in-out property <bool> settings-hotkey-recording;
     // 默认值与设置默认热键一致，让不走完整生产组装的快照和文档截图也有正常显示
     in property <string> settings-hotkey-display: "Ctrl+Alt+Space";
@@ -511,7 +510,6 @@ export component App inherits Window {
     callback settings-family-changed(int);
     callback settings-autostart-changed(bool);
     callback settings-tray-icon-changed(bool);
-    callback settings-hide-icons-changed(bool);
     callback settings-icon-size-changed(int);
     // 气泡打开时通知 Rust：点气泡外面自动关闭那条路触发不到关闭回调，重开一次就当"上次录制已结束"清掉残留状态
     callback settings-opened();
@@ -1190,7 +1188,6 @@ export component App inherits Window {
         color-family <=> root.settings-color-family;
         autostart <=> root.settings-autostart;
         tray-icon <=> root.settings-tray-icon;
-        hide-icons <=> root.settings-hide-icons;
         icon-size: root.icon-size;
         hotkey-recording <=> root.settings-hotkey-recording;
         hotkey-display <=> root.settings-hotkey-display;
@@ -1199,7 +1196,6 @@ export component App inherits Window {
         family-picked(index) => { root.settings-family-changed(index); }
         autostart-toggled(on) => { root.settings-autostart-changed(on); }
         tray-icon-toggled(on) => { root.settings-tray-icon-changed(on); }
-        hide-icons-toggled(on) => { root.settings-hide-icons-changed(on); }
         icon-size-picked(size) => { root.settings-icon-size-changed(size); }
         hotkey-start => { root.settings-hotkey-start(); }
         hotkey-cancel => { root.settings-hotkey-cancel(); }

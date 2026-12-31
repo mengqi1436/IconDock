@@ -1,7 +1,7 @@
 //! 平台能力契约：核心逻辑和界面层只通过 [`Platform`] 调系统功能，不直接碰 Windows API。
 //!
 //! 方法都是同步的，扫描、取图标、启动这类慢操作要由调用方放到后台线程。
-//! 改系统状态的操作（启动、关机、隐藏桌面图标等）在这里直接执行，确认弹窗由界面层负责。
+//! 改系统状态的操作（启动、关机等）在这里直接执行，确认弹窗由界面层负责。
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -180,10 +180,6 @@ pub trait Platform: Send + Sync {
     fn cursor_position(&self) -> Option<Point>;
 
     // ---- 系统设置 ----
-
-    fn desktop_icons_hidden(&self) -> PlatformResult<bool>;
-
-    fn set_desktop_icons_hidden(&self, hidden: bool) -> PlatformResult<()>;
 
     fn autostart_enabled(&self) -> PlatformResult<bool>;
 

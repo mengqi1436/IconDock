@@ -15,7 +15,6 @@ export component SettingsPop inherits PopupWindow {
     in-out property <int> color-family;
     in-out property <bool> autostart;
     in-out property <bool> tray-icon;
-    in-out property <bool> hide-icons;
     // 当前生效的图标档位（逻辑像素）
     in property <int> icon-size;
     // 点气泡外面直接关掉时界面感知不到关闭，残留的录制态靠超时与面板显隐在 Rust 侧兜底清掉
@@ -33,7 +32,6 @@ export component SettingsPop inherits PopupWindow {
     callback family-picked(int);
     callback autostart-toggled(bool);
     callback tray-icon-toggled(bool);
-    callback hide-icons-toggled(bool);
     callback icon-size-picked(int);
     callback hotkey-start();
     callback hotkey-cancel();
@@ -142,13 +140,11 @@ export component SettingsPop inherits PopupWindow {
                     visible: root.page == 2;
                     autostart <=> root.autostart;
                     tray-icon <=> root.tray-icon;
-                    hide-icons <=> root.hide-icons;
                     hotkey-recording <=> root.hotkey-recording;
                     hotkey-display: root.hotkey-display;
                     hotkey-status: root.hotkey-status;
                     autostart-toggled(on) => { root.autostart-toggled(on); }
                     tray-icon-toggled(on) => { root.tray-icon-toggled(on); }
-                    hide-icons-toggled(on) => { root.hide-icons-toggled(on); }
                     hotkey-start => { root.hotkey-start(); }
                     hotkey-cancel => { root.hotkey-cancel(); }
                     hotkey-captured(text, ctrl, alt, shift, win) => {

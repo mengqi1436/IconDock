@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod autostart;
 mod com;
-mod desktop_icons;
 mod dialog;
 mod fullscreen;
 mod icon;

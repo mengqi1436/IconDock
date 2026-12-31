@@ -32,7 +32,6 @@ pub struct FakeState {
     pub foreground_ours: bool,
     pub monitors: Vec<Monitor>,
     pub cursor: Option<Point>,
-    pub desktop_icons_hidden: bool,
     pub autostart: bool,
     pub hibernate: bool,
     pub os_build: u32,
@@ -67,7 +66,6 @@ impl Default for FakeState {
                 is_primary: true,
             }],
             cursor: Some(Point { x: 960, y: 540 }),
-            desktop_icons_hidden: false,
             autostart: false,
             hibernate: true,
             // Windows 11 24H2，够新所以默认支持 Mica 背景
@@ -212,15 +210,6 @@ impl Platform for FakePlatform {
 
     fn cursor_position(&self) -> Option<Point> {
         lock(&self.state).cursor
-    }
-
-    fn desktop_icons_hidden(&self) -> PlatformResult<bool> {
-        Ok(lock(&self.state).desktop_icons_hidden)
-    }
-
-    fn set_desktop_icons_hidden(&self, hidden: bool) -> PlatformResult<()> {
-        lock(&self.state).desktop_icons_hidden = hidden;
-        Ok(())
     }
 
     fn autostart_enabled(&self) -> PlatformResult<bool> {
@@ -494,14 +483,11 @@ mod tests {
     }
 
     #[test]
-    fn toggles_round_trip_and_start_off() {
+    fn autostart_toggles_round_trip_and_starts_off() {
         let platform = FakePlatform::new(FakeState::default());
-        assert_eq!(platform.desktop_icons_hidden(), Ok(false));
         assert_eq!(platform.autostart_enabled(), Ok(false));
 
-        platform.set_desktop_icons_hidden(true).unwrap();
         platform.set_autostart_enabled(true).unwrap();
-        assert_eq!(platform.desktop_icons_hidden(), Ok(true));
         assert_eq!(platform.autostart_enabled(), Ok(true));
     }
 

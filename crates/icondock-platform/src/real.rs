@@ -69,14 +69,6 @@ impl Platform for RealPlatform {
         crate::sysinfo::cursor_position()
     }
 
-    fn desktop_icons_hidden(&self) -> PlatformResult<bool> {
-        crate::desktop_icons::desktop_icons_hidden()
-    }
-
-    fn set_desktop_icons_hidden(&self, hidden: bool) -> PlatformResult<()> {
-        crate::desktop_icons::set_desktop_icons_hidden(hidden)
-    }
-
     fn autostart_enabled(&self) -> PlatformResult<bool> {
         crate::autostart::autostart_enabled()
     }

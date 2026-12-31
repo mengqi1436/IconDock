@@ -1,20 +1,17 @@
-// 设置弹窗的通用页（第 2 页）：组合自启、托盘图标、隐藏桌面图标、全局热键四行；位置和显隐由外层设置
+// 设置弹窗的通用页（第 2 页）：组合自启、托盘图标、全局热键三行；位置和显隐由外层设置
 import { Theme } from "../common.slint";
 import { AutostartSetting } from "autostart_setting.slint";
 import { TrayIconSetting } from "tray_icon_setting.slint";
-import { HideIconsSetting } from "hide_icons_setting.slint";
 import { HotkeySetting } from "hotkey_setting.slint";
 
 export component GeneralPage inherits VerticalLayout {
     in-out property <bool> autostart;
     in-out property <bool> tray-icon;
-    in-out property <bool> hide-icons;
     in-out property <bool> hotkey-recording;
     in property <string> hotkey-display;
     in property <string> hotkey-status;
     callback autostart-toggled(bool);
     callback tray-icon-toggled(bool);
-    callback hide-icons-toggled(bool);
     callback hotkey-start();
     callback hotkey-cancel();
     callback hotkey-captured(string, bool, bool, bool, bool);
@@ -31,12 +28,6 @@ export component GeneralPage inherits VerticalLayout {
     TrayIconSetting {
         tray-icon <=> root.tray-icon;
         tray-icon-toggled(on) => { root.tray-icon-toggled(on); }
-    }
-    Rectangle { height: 1px; background: Theme.border; }
-
-    HideIconsSetting {
-        hide-icons <=> root.hide-icons;
-        hide-icons-toggled(on) => { root.hide-icons-toggled(on); }
     }
     Rectangle { height: 1px; background: Theme.border; }
 

@@ -138,7 +138,6 @@ fn 生成文档截图() {
         app.invoke_open_settings();
         app.set_settings_theme(0);
         app.set_settings_autostart(true);
-        app.set_settings_hide_icons(false);
         shot(&windows.main, &out, "settings", PANEL_WIDTH, PANEL_HEIGHT);
     }
 

@@ -759,7 +759,6 @@ fn render_panel_snapshots() {
             app.invoke_open_settings();
             app.set_settings_theme(0);
             app.set_settings_autostart(true);
-            app.set_settings_hide_icons(false);
             advance_clock();
             let shot = panel_shot(&windows.main, "15-settings-light", true);
             // 气泡在面板坐标 x 376..712、y 60..436：(536,88) 在标题与关闭按钮之间的空白，(100,460) 在气泡外

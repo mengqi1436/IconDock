@@ -176,19 +176,13 @@ IconDock 是一个常驻 Windows 后台的小工具。用户把鼠标碰到屏�
 - 设置里有开关"托盘图标"，默认开（2026-12-27 用户要求）。拨开关即时生效：关掉时图标从通知区域移除，再打开时重新出现。关掉后程序仍常驻，退出走面板空白处右键菜单的"退出 IconDock"。
 - 托盘气泡用于三种通知：热键被占用、更新进度、上次异常退出。
 
-### 4.10 隐藏桌面图标
+### 4.10 设置项
 
-- 设置里的开关，默认关。
-- 实现是写注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` 下的 `HideIcons`，再通知资源管理器刷新。
-- 程序记录"是否由自己隐藏"。处于该状态时，退出程序或卸载会自动恢复显示。
-
-### 4.11 设置项
-
-语言、主题、图标尺寸、标签栏位置、背景材质、热区位置与停留时间、热键、全屏时是否放开热键、热区是否仅主屏、开机自启、托盘图标、自动更新、隐藏桌面图标、系统工具勾选、应用库过滤规则开关、打开数据目录、导出布局、导入布局、检查更新、关于。
+语言、主题、图标尺寸、标签栏位置、背景材质、热区位置与停留时间、热键、全屏时是否放开热键、热区是否仅主屏、开机自启、托盘图标、自动更新、系统工具勾选、应用库过滤规则开关、打开数据目录、导出布局、导入布局、检查更新、关于。
 
 现状（2026-12-27）：只有一部分接进了设置弹窗，以 `ui/settings_pop.slint` 与 `ui/settings/` 为准。数据结构里预留了热区位置、停留时间等字段，但行为仍是写死的（热区固定在每台显示器顶边中央，停留 200 毫秒）。
 
-### 4.12 崩溃与恢复
+### 4.11 崩溃与恢复
 
 - 安装 panic 钩子和未处理异常过滤器，把 minidump 和日志写到 `%LOCALAPPDATA%\IconDock\logs\`。
 - 下次启动检测到上次异常退出，托盘提示，可"复制诊断信息"或"打开日志目录"。
@@ -302,7 +296,7 @@ Cargo workspace，三个 crate 加一个辅助 crate：
 | crate | 职责 | 依赖 |
 |---|---|---|
 | `icondock-core` | 数据模型、序列化与迁移、应用库扫描规则、过滤规则、搜索匹配、排序、布局操作 | 不依赖 UI，不依赖 Windows API |
-| `icondock-platform` | 所有 Win32 调用：应用库扫描、图标提取、启动条目、系统工具、全屏检测、隐藏桌面图标、开机自启、单实例、DWM 背景 | `windows` 0.101 |
+| `icondock-platform` | 所有 Win32 调用：应用库扫描、图标提取、启动条目、系统工具、全屏检测、开机自启、单实例、DWM 背景 | `windows` 0.101 |
 | `icondock-app` | Slint 界面、事件编排、托盘、热键、热区、更新 | Slint 1.19.1、`global-hotkey` 0.11 |
 | `xtask` | 开发辅助：生成签名密钥、给更新清单签名 | 不进发布产物 |
 
@@ -333,7 +327,7 @@ winit 失焦事件 ──────▶ 面板隐藏                    启动�
 
 `icondock-core`：`model`（数据结构）、`storage`（读写、迁移）、`library`（扫描规则、过滤）、`search`、`ordering`、`layout_ops`、`platform`（平台能力的 trait 定义）、`fake`（这个 trait 的内存假实现，供单元测试与界面层并行开发）。
 
-`icondock-platform`：`scan`（开始菜单与 AppsFolder）、`icon`（提取与缓存）、`launch`（启动、提权、系统工具）、`fullscreen`、`desktop_icons`、`autostart`、`single_instance`、`dwm`、`power`。
+`icondock-platform`：`scan`（开始菜单与 AppsFolder）、`icon`（提取与缓存）、`launch`（启动、提权、系统工具）、`fullscreen`、`autostart`、`single_instance`、`dwm`、`power`。
 
 `icondock-app`：`ui/*.slint`、`tray`、`hotkey`、`edge_zone`、`panel`（显隐、位置记忆）、`app.rs`（编排）、`update`、`crash`。
 
@@ -392,7 +386,6 @@ Inno Setup 6，要点：
 
 ### 9.2 卸载
 
-- 如果桌面图标处于"由本程序隐藏"的状态，恢复显示。
 - 删除开机自启的注册表值。
 - 默认保留配置。卸载向导里有"同时删除配置数据"复选框，勾选后删除 `%APPDATA%\IconDock` 与 `%LOCALAPPDATA%\IconDock`。
 - 安装目录的父目录（安装器可能创建过的 `<盘>:\Programs`）在 `{app}` 删空后一并删除；父目录里还有别的程序时 `RemoveDir` 直接失败，不会误删。

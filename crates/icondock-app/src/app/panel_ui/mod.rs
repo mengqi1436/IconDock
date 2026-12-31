@@ -1347,20 +1347,6 @@ impl UiState {
         self.with_app(|app| app.set_settings_autostart(actual));
     }
 
-    fn set_hide_icons_setting(&mut self, on: bool) {
-        if let Err(error) = self.platform.set_desktop_icons_hidden(on) {
-            eprintln!(
-                "[设置] {}桌面图标失败：{error}",
-                if on { "隐藏" } else { "恢复" }
-            );
-        } else {
-            self.settings.hide_desktop_icons = on;
-            self.persist_settings();
-        }
-        let actual = self.settings.hide_desktop_icons;
-        self.with_app(|app| app.set_settings_hide_icons(actual));
-    }
-
     /// 显示或隐藏托盘图标；切换失败时不改设置，把开关拨回原值。
     fn set_tray_icon_setting(&mut self, shown: bool) {
         let applied = TRAY.with(|cell| {
@@ -2267,7 +2253,6 @@ pub fn attach(
     app.set_settings_theme(theme_index(st.settings.theme));
     app.set_settings_color_family(family_index(st.settings.color_family));
     app.set_settings_autostart(st.settings.autostart);
-    app.set_settings_hide_icons(st.settings.hide_desktop_icons);
     app.set_settings_tray_icon(st.settings.tray_icon);
     // 设置里的热键组合解析失败时，程序实际注册的是默认组合；界面要显示实际生效的那个
     let display = if crate::hotkey::to_global(&st.settings.hotkey).is_some() {
@@ -2410,9 +2395,6 @@ fn install_callbacks(app: &App) {
     });
     app.on_settings_autostart_changed(|on| {
         dispatch(|st| st.set_autostart_setting(on));
-    });
-    app.on_settings_hide_icons_changed(|on| {
-        dispatch(|st| st.set_hide_icons_setting(on));
     });
     app.on_settings_tray_icon_changed(|on| {
         dispatch(|st| st.set_tray_icon_setting(on));

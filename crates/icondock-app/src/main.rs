@@ -20,7 +20,7 @@ slint::include_modules!();
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use icondock_core::platform::{Platform, PlatformResult};
+use icondock_core::platform::Platform;
 use icondock_platform::RealPlatform;
 
 fn main() -> ExitCode {
@@ -123,8 +123,7 @@ fn startup_failure(message: &str) {
     icondock_platform::show_error_box("IconDock 无法启动", message);
 }
 
-/// 卸载清理：取消开机自启；桌面图标若是本程序藏的则恢复显示。退出码 0 全部成功，1 有失败。
-/// 必须在卸载程序删掉配置之前调用，因为要读设置。
+/// 卸载清理：取消开机自启。退出码 0 全部成功，1 有失败。
 fn uninstall_cleanup() -> u8 {
     icondock_platform::init();
     let platform = RealPlatform;
@@ -134,41 +133,5 @@ fn uninstall_cleanup() -> u8 {
         eprintln!("[卸载清理] 取消开机自启失败：{error}");
         failed = true;
     }
-
-    let hiding = platform.data_dirs().ok().and_then(|dirs| {
-        icondock_core::storage::load_settings(&dirs.config)
-            .ok()
-            .map(|outcome| outcome.into_value().hide_desktop_icons)
-    });
-    if hidden_by_us(hiding, platform.desktop_icons_hidden()) {
-        if let Err(error) = platform.set_desktop_icons_hidden(false) {
-            eprintln!("[卸载清理] 恢复桌面图标失败：{error}");
-            failed = true;
-        }
-    }
     u8::from(failed)
-}
-
-/// 桌面图标是不是本程序藏的：设置里开了隐藏、且当前确实藏着才算。
-/// 读不到设置或查不到现状一律不算：宁可留着，也不乱动用户的桌面。
-fn hidden_by_us(setting: Option<bool>, currently_hidden: PlatformResult<bool>) -> bool {
-    setting == Some(true) && currently_hidden == Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use icondock_core::platform::PlatformError;
-
-    #[test]
-    fn desktop_icons_are_ours_only_when_setting_and_desktop_agree() {
-        assert!(hidden_by_us(Some(true), Ok(true)));
-        assert!(!hidden_by_us(Some(false), Ok(true)));
-        assert!(!hidden_by_us(None, Ok(true)));
-        assert!(!hidden_by_us(Some(true), Ok(false)));
-        assert!(!hidden_by_us(
-            Some(true),
-            Err(PlatformError::NotFound("桌面".to_owned()))
-        ));
-    }
 }

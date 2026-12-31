@@ -1,4 +1,4 @@
-//! 注册表读写的公共辅助，供 `desktop_icons` 与 `autostart` 使用。
+//! 注册表读写的公共辅助，供 `autostart` 与 `sysinfo` 使用。
 
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -106,18 +106,6 @@ pub(crate) fn read_string(hkey: HKEY, value: &str) -> Option<String> {
         .map(|c| u16::from_le_bytes(*c))
         .collect();
     Some(utf16_buf_to_string(&u16s))
-}
-
-/// 写一个 DWORD 值。
-pub(crate) fn write_dword(hkey: HKEY, value: &str, data: u32) -> PlatformResult<()> {
-    let name = HSTRING::from(value);
-    let bytes = data.to_le_bytes();
-    let err = unsafe { RegSetValueExW(hkey, &name, None, REG_DWORD, Some(&bytes)) };
-    if err == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(reg_error("写入注册表值", err, value))
-    }
 }
 
 /// 写一个字符串（REG_SZ）值。

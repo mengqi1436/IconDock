@@ -1,4 +1,4 @@
-﻿; IconDock 安装包脚本（Inno Setup 6）。
+; IconDock 安装包脚本（Inno Setup 6）。
 ; 本地编译：iscc /DAppVersion=1.2.3 installer\IconDock.iss
 ; 版本号由 CI 从根 Cargo.toml 读出来用 /DAppVersion 传进来。不能读 exe 的版本信息：Rust 编出的 exe 默认不带版本信息段，会读到空值。
 #ifndef AppVersion
@@ -227,7 +227,7 @@ var
   // "同时删除配置数据"复选框；静默卸载没有进度窗口，这个值保持 nil
   DeleteDataCheckBox: TNewCheckBox;
 
-// IconDock 平时挂在托盘没有主窗口，卸载直接 taskkill 强杀；桌面图标恢复交给后面的 --uninstall-cleanup 做。
+// IconDock 平时挂在托盘没有主窗口，卸载直接 taskkill 强杀；开机自启清理交给后面的 --uninstall-cleanup 做。
 procedure KillIconDockProcess();
 var
   ResultCode: Integer;
@@ -244,7 +244,7 @@ var
 begin
   Result := True;
   KillIconDockProcess();
-  // 调用程序自带的清理参数恢复桌面图标等（必须在删配置前调，程序要读设置；失败也不拦住卸载）。
+  // 调用程序自带的清理参数取消开机自启（失败也不拦住卸载）。
   Exec(ExpandConstant('{app}\{#MyAppExe}'), '--uninstall-cleanup',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   // 安装器自己再删一遍开机自启注册表项兜底，保证就算程序没跑成也不会留自启残留。

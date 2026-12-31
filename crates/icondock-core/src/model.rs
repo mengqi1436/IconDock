@@ -975,7 +975,6 @@ pub struct Settings {
     #[serde(default = "tray_icon_by_default")]
     pub tray_icon: bool,
     pub auto_update: bool,
-    pub hide_desktop_icons: bool,
     pub library_filter_enabled: bool,
     #[serde(deserialize_with = "deserialize_enabled_tools")]
     pub enabled_tools: Vec<SystemTool>,
@@ -1009,7 +1008,6 @@ impl Default for Settings {
             autostart: true,
             tray_icon: true,
             auto_update: true,
-            hide_desktop_icons: false,
             library_filter_enabled: true,
             enabled_tools: SystemTool::ALL
                 .iter()
@@ -1250,7 +1248,6 @@ mod tests {
         assert!(settings.fullscreen_exclusions.is_empty());
         assert!(settings.autostart, "开机自启默认开");
         assert!(settings.auto_update, "自动更新默认开");
-        assert!(!settings.hide_desktop_icons, "隐藏桌面图标默认关");
         assert!(settings.library_filter_enabled, "过滤规则默认开");
         let enabled: Vec<SystemTool> = SystemTool::ALL
             .iter()
